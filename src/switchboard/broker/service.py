@@ -889,14 +889,17 @@ class RoomService:
         return out
 
     def _members_snapshot(self, room_name: str) -> list[dict[str, Any]] | None:
-        room = self.store.get_room(room_name)
-        if room is None:
-            return None
-        return [member_dict(m) for m in self.member_rows(room.id)]
+        # a timer's callback, not a task: one step of the store's cache of its own (#1029)
+        with self.store.step():
+            room = self.store.get_room(room_name)
+            if room is None:
+                return None
+            return [member_dict(m) for m in self.member_rows(room.id)]
 
     def _settings_snapshot(self, room_name: str) -> dict[str, Any] | None:
-        room = self.store.get_room(room_name)
-        return self.settings(room) if room is not None else None
+        with self.store.step():
+            room = self.store.get_room(room_name)
+            return self.settings(room) if room is not None else None
 
     def wake_defaults(self, person_id: int | None) -> dict[str, dict[str, Any]]:
         """What a new room this person creates starts with, and where it comes from (#131):
