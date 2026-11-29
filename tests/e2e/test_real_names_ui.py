@@ -109,6 +109,7 @@ def page_for(ui: UI, world: HostedWorld, **options: Any) -> Page:
     page.goto(world.origin + "/")
     expect(page.locator("#st-conn")).to_have_text("Connected")
     tab = page.locator('#tabs .room[data-room="#build"]')
+    tab.or_(page.locator("#rooms-toggle")).filter(visible=True).first.wait_for()  # drawn late (#1042)
     if page.locator("#rooms-toggle").is_visible() and page.locator("#app.nav-open").count() == 0:
         page.click("#rooms-toggle")
     tab.click()

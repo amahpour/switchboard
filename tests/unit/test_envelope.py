@@ -39,7 +39,7 @@ def test_defang_yk_tokens_case_insensitively() -> None:
 def test_truncation_note() -> None:
     out = json.loads(sanitize("x" * 1600))
     assert out.startswith("x" * 1500)
-    assert out.endswith("… (100 more chars; read() shows full)")
+    assert out.endswith("… (100 more chars)")
     assert json.loads(sanitize("x" * 1600, limit=None)) == "x" * 1600
     assert json.loads(sanitize("short")) == "short"
 
