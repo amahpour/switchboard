@@ -185,7 +185,8 @@ class Disk:
         self.asked: list[tuple[Path, int]] = []
 
     def __call__(self, home: Path, size: int) -> bool:
-        self.asked.append((home, size))
+        # resolved: on macOS the app's home is /private/tmp/..., where the test's is /tmp/...
+        self.asked.append((home.resolve(), size))
         if isinstance(self.answer, Exception):
             raise self.answer
         return self.answer  # type: ignore[no-any-return]
@@ -238,7 +239,7 @@ def test_a_full_disk_refuses_a_persons_upload_before_a_byte_is_written(
         r = b.web.post("/api/rooms/build/files", content=body, headers=headers)
         assert r.status_code == 507, (answer, r.text)
         assert r.json() == {"error": "insufficient_storage", "message": web.DISK_FULL}
-    assert check.asked[-1] == (b.home, len(body))
+    assert check.asked[-1] == (b.home.resolve(), len(body))
     assert _left_on_disk(b) == [] and _file_rows(b) == 0
     check.answer = True
     ok = b.web.post("/api/rooms/build/files", content=body, headers=headers)
@@ -264,7 +265,7 @@ async def test_a_full_disk_refuses_an_agents_upload_and_leaves_its_link_unused(
         check.answer = False
         refused = httpx.put(url, content=body, timeout=10.0)
         assert refused.status_code == 507 and refused.text == web.DISK_FULL + "\n"
-        assert check.asked[-1] == (b.home, len(body))
+        assert check.asked[-1] == (b.home.resolve(), len(body))
         assert [n for n in _left_on_disk(b) if n.endswith(".part")] == []
         check.answer = True
         stored = httpx.put(url, content=body, timeout=10.0)
@@ -280,7 +281,7 @@ def test_a_full_disk_refuses_an_avatar(disk: tuple[InProcBroker, Disk]) -> None:
     check.answer = False
     r = b.web.put("/api/agent-icons/codex/light", content=png, headers=headers)
     assert (r.status_code, r.json()["error"]) == (507, "insufficient_storage"), r.text
-    assert check.asked[-1] == (b.home, len(png))
+    assert check.asked[-1] == (b.home.resolve(), len(png))
     assert b.web.get("/api/agent-icons").json()["icons"] == []
     check.answer = True
     assert b.web.put("/api/agent-icons/codex/light", content=png, headers=headers).status_code == 200
@@ -295,7 +296,7 @@ def test_a_full_disk_refuses_a_backup_before_it_starts(disk: tuple[InProcBroker,
     r = b.web.post("/api/backups", json={}, headers=b.write_headers())
     assert (r.status_code, r.json()["error"]) == (507, "insufficient_storage"), r.text
     home, size = check.asked[-1]
-    assert home == b.home and size >= 2 * b.paths.db.stat().st_size
+    assert home == b.home.resolve() and size >= 2 * b.paths.db.stat().st_size
     assert b.on_loop(lambda: b.state.backups.task) is None
     assert b.on_loop(lambda: b.state.store.recent_events(kinds=["backup"], limit=10)) == []
     backups = b.home / "backups"
