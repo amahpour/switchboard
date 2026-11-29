@@ -83,7 +83,10 @@ class BrokerServer(uvicorn.Server):
             await self.runner.drain(DRAIN_S)
             await super().shutdown(sockets)
         finally:
-            await self.runner.close()
+            try:
+                await self.runner.close()
+            except Exception:  # logged, as uvicorn's lifespan did with a failed cleanup
+                log.exception("broker shutdown failed")
 
 
 class RestartGate:
