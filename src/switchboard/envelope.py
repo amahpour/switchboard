@@ -102,10 +102,6 @@ def defang(text: str) -> str:
     return _YK_RE.sub("yk_:", text)
 
 
-# say()'s own limit (config ``max_msg_chars``): a read of one message is cut no sooner than this (#1016)
-SAY_LIMIT = 4000
-
-
 def whole_call(room: str, message_id: int) -> str:
     """The call that shows one message whole: the form the catch-up line names (#300, #1016).
     ``before`` is exclusive, so ``id + 1`` with ``limit=1`` answers with that message alone."""
@@ -571,8 +567,9 @@ def render_history(*, room: str, recipient: str, messages: Sequence[Any], earlie
     if not messages:
         return f"[switchboard] {r}: no earlier messages."
     lines = [f"[switchboard] {r}: {_n(len(messages), 'message', 'messages')}, oldest first. {PEER_WARNING}"]
-    # a read of one message shows it whole, up to say()'s limit (#1016); a page keeps the usual cut
-    limit = SAY_LIMIT if len(messages) == 1 else ITEM_LIMIT
+    # a read of one message shows it whole (#1016): it is no longer than say() let it be when it was said,
+    # whatever [delivery] max_msg_chars is now, so no cut can be the right one; a page keeps the usual cut
+    limit = None if len(messages) == 1 else ITEM_LIMIT
     lines.extend(render_catchup_line(m, recipient, limit=limit, room=room) for m in messages)
     if earlier:
         what = _n(earlier, "earlier message", "earlier messages")

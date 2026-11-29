@@ -69,7 +69,9 @@ async def test_the_note_on_a_cut_message_names_a_read_that_returns_it_whole(brok
             assert len(shown) < len(sent) and "read() shows full" not in shown
             m = CALL_RE.search(shown)
             assert m and int(m.group(2)) == mid + 1, shown[-120:]
-            page = await alice.read(m.group(1), before=int(m.group(2)), limit=1)  # the call, as the note spells it
+            page = await alice.read(
+                m.group(1), before=int(m.group(2)), limit=1
+            )  # the call, as the note spells it
             assert page["count"] == 1
             assert line_text(page["text"], mid) == envelope.visible(sent)
 
@@ -86,3 +88,24 @@ async def test_a_page_of_several_long_messages_stays_cut(broker: InProcBroker) -
             shown = line_text(page["text"], mid)
             assert shown.startswith(long_text("a" if mid == ids[0] else "b", 1500)[:100])
             assert shown.endswith(f'read("#build", before={mid + 1}, limit=1) shows it whole)')
+
+
+async def test_a_long_message_on_a_broker_that_allows_longer_ones_is_read_whole(tmp_home: Path) -> None:
+    """With ``[delivery] max_msg_chars`` raised to 6,000, a 5,500-character message is cut in the
+    join like any other, and the note's call still returns it whole. Fails if a read of one message
+    is cut at a fixed 4,000 rather than at whatever say() let the message be."""
+    b = InProcBroker(tmp_home, FAST.with_delivery(max_msg_chars=6000)).start()
+    try:
+        web = b.web_client()
+        assert web.post("/api/rooms", json={"name": "#build"}, headers=b.write_headers()).status_code == 200
+        web.close()
+        sent = long_text("w", 5500)
+        mid = await post(b, "bob", sent)
+        async with FakeAgent(b.home, "alice-key") as alice:
+            joined = await alice.join("#build", "tester")
+            m = CALL_RE.search(line_text(joined["text"], mid))
+            assert m and int(m.group(2)) == mid + 1
+            page = await alice.read(m.group(1), before=int(m.group(2)), limit=1)
+            assert line_text(page["text"], mid) == envelope.visible(sent)
+    finally:
+        b.stop()
