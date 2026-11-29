@@ -365,24 +365,43 @@ def test_every_old_home_upgrades_to_a_fresh_homes_schema(tmp_path: Path, fixture
         con.close()
 
 
-def test_a_home_at_65_is_stamped_and_schema_66_changes_only_its_version(tmp_path: Path) -> None:
-    """A home a release before the baseline left at 65 is stamped, not rebuilt, and schema 66 (Postgres's
-    search index, #1028) changes nothing on SQLite but the version: every table and row is byte for byte
-    what it was, after a verified ``.v65.bak`` of the home as it was, and a second start does nothing.
-    Fails if the revision touched SQLite's schema or its FTS5 index, or ran without its backup."""
+def test_a_home_at_65_is_stamped_and_schemas_66_and_67_change_only_what_they_add(tmp_path: Path) -> None:
+    """A home a release before the baseline left at 65 is stamped, not rebuilt. Schema 66 (Postgres's search
+    index, #1028) changes nothing on SQLite but the version, and schema 67 (cloud agents, §49.16, #1054) only
+    adds ``rooms.cloud_agents`` and ``agent_tokens.cloud``, each off for every row there, and ``cloud`` to
+    ``participants.harness``'s CHECK: every other table and row is byte for byte what it was, after a verified
+    ``.v65.bak`` of the home as it was, and a second start does nothing. Fails if a revision touched anything
+    else of SQLite's schema or its FTS5 index, turned a room or a token on, or ran without its backup."""
     path = tmp_path / "switchboard.db"
     home_at_65(path)
     before = dump(path)
     con = db.open_db(path)
     try:
-        assert recorded(con) == ["schema_66"]
-        assert db.schema_version(con) == 66
+        assert recorded(con) == [HEAD]
+        assert db.schema_version(con) == 67
+        assert [tuple(r) for r in con.execute("SELECT cloud_agents FROM rooms")] == [(0,)]
     finally:
         con.close()
     after = dump(path)
     version = [line for line in before if "schema_version" in line]
-    assert [line for line in after if line not in before] == [version[0].replace("'65'", "'66'")]
-    assert [line for line in before if line not in after] == version
+    added = {
+        "rooms": " cloud_agents INTEGER NOT NULL DEFAULT 0 CHECK(cloud_agents IN (0, 1))",
+        "agent_tokens": " cloud INTEGER NOT NULL DEFAULT 0 CHECK(cloud IN (0, 1))",
+    }
+    want = []
+    for line in before:
+        if line in version:
+            want.append(line.replace("'65'", "'67'"))
+        elif any(line.startswith(f"CREATE TABLE {t}(") for t in added):
+            table = line.split("(", 1)[0].removeprefix("CREATE TABLE ")
+            want.append(line.removesuffix(");") + "," + added[table] + ");")
+        elif line.startswith('INSERT INTO "rooms" VALUES('):
+            want.append(line.removesuffix(");") + ",0);")
+        elif line.startswith("CREATE TABLE participants("):
+            want.append(line.replace("'grok','test'", "'grok','cloud','test'", 1))
+        else:
+            want.append(line)
+    assert [_ws(x) for x in after] == [_ws(x) for x in want]
     assert [p.name for p in tmp_path.glob("*.bak*")] == ["switchboard.db.v65.bak"]
     assert dump(tmp_path / "switchboard.db.v65.bak") == before
     db.open_db(path).close()

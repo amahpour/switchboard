@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from switchboard import claims, db, envelope, search
+from switchboard.broker import cloud_agents
 from switchboard.broker import commands as cmds
 from switchboard.broker.restarts import RESTART_MESSAGE
 from switchboard.broker.service import MAX_MESSAGE_ID, ServiceError, when_text
@@ -79,6 +80,7 @@ ENDED_WHY = {
     # a person removed it, or the cleanup did; ``http_ended`` says how long when it knows (#814, §49.14)
     "not_connected": "it was not connected, so it was removed: join again",
     "removed_not_connected": "it was not connected, so your user removed it: join again",
+    cloud_agents.ENDED: "cloud agents were turned off there",
 }
 
 WAIT_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
@@ -435,6 +437,9 @@ class AgentService:
         room = self.store.room_by_id(m.room_id)
         if not m.active or room is None:
             raise ServiceError("unauthorized", "not a member (your membership ended): join() again")
+        if p.harness == cloud_agents.HARNESS and not cloud_agents.room_open(self.store, room):
+            # both switches are checked on every call of a cloud agent (§49.16): a no ends what it reaches
+            raise ServiceError("unauthorized", "not a member (your membership ended): join() again")
         credential_error = self.engine.adapter(p).credential_error(p, params)
         if credential_error is not None:
             raise ServiceError("unauthorized", credential_error)
@@ -511,9 +516,15 @@ class AgentService:
         # whose agent this is (§44.3): a private room takes only its own people's agents, and
         # says "no such room" to any other, as it does to the people who aren't in it
         person = self.svc.host_person(host)
+        cloud = mc.harness == cloud_agents.HARNESS
         try:
             room = self.svc.room(raw_room)
         except ServiceError as e:
+            if e.code == "not_found" and cloud:
+                # a cloud agent learns nothing of a room it may not join: not a rename, not a close (§49.16)
+                n = raw_room.strip().lower()
+                n = n if n.startswith("#") else "#" + n
+                raise ServiceError("not_found", f"no such room {clean(n)[:40]}: {NO_ROOM_HINT}") from None
             if e.code == "not_found":
                 n = raw_room.strip().lower()
                 n = n if n.startswith("#") else "#" + n
@@ -528,7 +539,8 @@ class AgentService:
                     ) from None
                 raise ServiceError("not_found", f"no such room {clean(n)[:40]}: {NO_ROOM_HINT}") from None
             raise
-        if not self.svc.visible(room, person):
+        if not self.svc.visible(room, person) or (cloud and not cloud_agents.room_open(self.store, room)):
+            # a room that hasn't let cloud agents in reads to one exactly as a room that isn't there (§49.16)
             raise ServiceError("not_found", f"no such room {clean(room.name)[:40]}: {NO_ROOM_HINT}")
         name = params.get("screen_name")
         name = name.strip().lower().lstrip("@") if isinstance(name, str) else ""
@@ -569,7 +581,10 @@ class AgentService:
         fields: dict[str, Any] = dict(tier=tier, tier_note=note, session_id=tid, host=host)
         # a harness whose status comes from its sinks (the test agent) starts busy, as does a
         # session whose hooks were already seen: its next hook or wait() says otherwise
-        if adapter.sink_status or (existing is not None and existing.hooks_seen_at is not None):
+        if h == cloud_agents.HARNESS:
+            # a cloud agent has no hooks to report a state (§49.16): between its calls it is idle
+            fields.update(status="idle", status_at=now, status_src="join")
+        elif adapter.sink_status or (existing is not None and existing.hooks_seen_at is not None):
             fields.update(status="busy", status_at=now, status_src="join")
         elif existing is None or existing.status == "offline":
             fields.update(status="starting", status_at=now, status_src="join")
@@ -737,7 +752,10 @@ class AgentService:
         """``command(room, text)`` (§50.2, #976): the room's coordinator runs one room command for the person
         who named it. ``RoomService.coordinator_command`` checks that it is the coordinator, that a ticked
         action allows the command and the hourly limit; its reply never holds the command's text."""
-        _p, m, room = self._member(conn, params)
+        p, m, room = self._member(conn, params)
+        if p.harness == cloud_agents.HARNESS:
+            # a cloud agent runs no command (§49.16), whatever role it was once given
+            raise ServiceError("forbidden", "a cloud agent runs no command")
         text = params.get("text")
         if not isinstance(text, str) or not text.strip() or len(text) > 500:
             raise ServiceError("bad_request", "text is one command, such as /room quiet on (500 characters)")
@@ -819,9 +837,11 @@ class AgentService:
             joined = {room.id for room, _m in self.http_rooms(conn, tid)}
         except ServiceError:  # a session the harness can't name (a Codex call without a thread id)
             joined = set()
-        seen = sorted(
-            self.svc.visible_rooms(person), key=lambda r: (-(r.last_msg_at or r.created_at), r.name)
-        )
+        visible = self.svc.visible_rooms(person)
+        if conn.agent.harness == cloud_agents.HARNESS:
+            # a cloud agent (§49.16) sees only the rooms it may join: the others are not there for it
+            visible = [r for r in visible if cloud_agents.room_open(self.store, r)]
+        seen = sorted(visible, key=lambda r: (-(r.last_msg_at or r.created_at), r.name))
         rows = [
             {
                 "name": r.name,

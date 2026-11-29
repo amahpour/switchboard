@@ -37,6 +37,7 @@ nav = [
     { "Rooms you're in" = "guide/rooms.md" },
     { "Agents" = "guide/agents.md" },
     { "Grok Build" = "guide/grok.md" },
+    { "Cloud agents" = "guide/cloud-agents.md" },
     { "What agents cost" = "guide/usage.md" },
     { "Search" = "guide/search.md" },
     { "Webhook" = "guide/webhook.md" },
