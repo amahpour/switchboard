@@ -171,12 +171,12 @@ SSO_DONE_PAGE = (
 )
 
 
-def _set_cookie(resp: Response, sid: str, *, secure: bool) -> None:
+def _set_cookie(resp: Response, sid: str, *, secure: bool, name: str) -> None:
     """The session cookie. ``secure`` is the web origin's (``state.web_origin.secure``), on every
     call: a refresh without it would replace an https page's Secure cookie with one a plain-http
     request to the same name would carry."""
     resp.set_cookie(
-        COOKIE_NAME,
+        name,
         sid,
         max_age=SESSION_TTL_S,
         path="/",
@@ -282,7 +282,7 @@ def install(app: FastAPI, state: "BrokerState") -> None:
         return stored is not None and matched
 
     def device_id(request: Request, account: str) -> str | None:
-        sealed = state.sealer.unseal(request.cookies.get(DEVICE_COOKIE))
+        sealed = state.sealer.unseal(request.cookies.get(cn(DEVICE_COOKIE)))
         if sealed is None or sealed.get("kind") != "signin_device" or sealed.get("account") != account:
             return None
         value = sealed.get("id")
@@ -291,7 +291,7 @@ def install(app: FastAPI, state: "BrokerState") -> None:
     def trust_device(resp: Response, account: str, current: str | None = None) -> None:
         value = current or secrets.token_urlsafe(16)
         resp.set_cookie(
-            DEVICE_COOKIE,
+            cn(DEVICE_COOKIE),
             state.sealer.seal({"kind": "signin_device", "account": account, "id": value}, DEVICE_TTL_S),
             max_age=DEVICE_TTL_S,
             path="/",
@@ -303,7 +303,7 @@ def install(app: FastAPI, state: "BrokerState") -> None:
     def who(request: Request) -> people.Who | None:
         """Whoever this request's session is, if it's a live one (a removed person's is not),
         even one that must choose its own password first."""
-        return people.who_of(state, state.sessions.check(request.cookies.get(COOKIE_NAME)))
+        return people.who_of(state, state.sessions.check(request.cookies.get(cn(COOKIE_NAME))))
 
     def session(request: Request) -> str | None:
         """The session's id hash, for a session that may use the app: signed in, and not
@@ -328,9 +328,9 @@ def install(app: FastAPI, state: "BrokerState") -> None:
         w = who(request)
         if w is not None and not w.must_reset:
             # an agent's sign-in (§49.9) sent this browser to sign in first: back to its consent page
-            pending = state.sealer.unseal(request.cookies.get(OAUTH_NEXT_COOKIE))
+            pending = state.sealer.unseal(request.cookies.get(cn(OAUTH_NEXT_COOKIE)))
             query = pending.get("q") if pending is not None and pending.get("kind") == "oauth_next" else None
-            if request.cookies.get(OAUTH_NEXT_COOKIE) is not None:
+            if request.cookies.get(cn(OAUTH_NEXT_COOKIE)) is not None:
                 back = RedirectResponse(
                     oauth.AUTHORIZE_PATH + "?" + query
                     if isinstance(query, str) and oauth.NEXT_QUERY_RE.fullmatch(query)
@@ -338,7 +338,7 @@ def install(app: FastAPI, state: "BrokerState") -> None:
                     status_code=303,
                     headers=NO_STORE,
                 )
-                _drop_cookie(back, OAUTH_NEXT_COOKIE, secure=state.web_origin.secure)
+                _drop_cookie(back, cn(OAUTH_NEXT_COOKIE), secure=state.web_origin.secure)
                 return back
         page = "login.html" if w is None else ("setup.html" if w.must_reset else "index.html")
         # the app page alone allows inline styles, for Mermaid's drawings (§33); SecurityHeaders
@@ -453,7 +453,7 @@ def install(app: FastAPI, state: "BrokerState") -> None:
         state.store.add_event("login", data={"what": "session", "via": "web"})
         state.hub.notice(None, "warn", "new web login")
         resp = RedirectResponse("/", status_code=303, headers=NO_STORE)
-        _set_cookie(resp, sid, secure=state.web_origin.secure)
+        _set_cookie(resp, sid, secure=state.web_origin.secure, name=cn(COOKIE_NAME))
         return resp
 
     @app.post("/logout", include_in_schema=False)
@@ -474,11 +474,11 @@ def install(app: FastAPI, state: "BrokerState") -> None:
             n = len(gone)
             state.store.add_event("login", data={"what": "logout_all", "via": "web", "revoked": n})
         else:
-            n = state.sessions.revoke(request.cookies.get(COOKIE_NAME))
+            n = state.sessions.revoke(request.cookies.get(cn(COOKIE_NAME)))
             state.hub.close_sessions(h)
         resp = _ok({"ok": True, "revoked": n})
         resp.delete_cookie(
-            COOKIE_NAME, path="/", httponly=True, samesite="strict", secure=state.web_origin.secure
+            cn(COOKIE_NAME), path="/", httponly=True, samesite="strict", secure=state.web_origin.secure
         )
         return resp
 
@@ -504,6 +504,12 @@ def install(app: FastAPI, state: "BrokerState") -> None:
 
     def secure() -> bool:
         return state.web_origin.secure
+
+    def host_cookies() -> bool:
+        return state.host_cookies
+
+    def cn(name: str) -> str:
+        return state.cookie_name(name)
 
     @app.get("/setup", include_in_schema=False)
     async def setup_page(request: Request) -> Response:
@@ -547,13 +553,15 @@ def install(app: FastAPI, state: "BrokerState") -> None:
         assert claim is not None
         cid = secrets.token_urlsafe(32)
         claim.bind(cid, {"fido": None, "handle": secrets.token_bytes(16).hex()})
-        _set_ceremony(resp, SETUP_COOKIE, cid, secure=secure())
+        _set_ceremony(resp, cn(SETUP_COOKIE), cid, secure=secure())
         return resp
 
     def claim_ceremony(request: Request) -> dict[str, Any] | None:
         claim = state.claim
         return (
-            claim.ceremony(request.cookies.get(SETUP_COOKIE)) if claim is not None and claim.active else None
+            claim.ceremony(request.cookies.get(cn(SETUP_COOKIE)))
+            if claim is not None and claim.active
+            else None
         )
 
     @app.post("/api/setup/begin")
@@ -567,7 +575,7 @@ def install(app: FastAPI, state: "BrokerState") -> None:
         claim, wa = state.claim, state.webauthn
         if wa is None:
             return _err(403, "no_passkeys", "passkeys don't work at this address; choose a password")
-        cid = request.cookies.get(SETUP_COOKIE)
+        cid = request.cookies.get(cn(SETUP_COOKIE))
         cer = claim_ceremony(request)
         if cer is None:
             if claim is None or not claim.active or not claim.check(body.get("token")):
@@ -592,7 +600,7 @@ def install(app: FastAPI, state: "BrokerState") -> None:
         options, fstate = wa.register_options(bytes.fromhex(cer["handle"]), state.cfg.human_name, [])
         claim.bind(cid, {**cer, "fido": fstate})
         resp = _ok({"options": options, "human": state.cfg.human_name})
-        _set_ceremony(resp, SETUP_COOKIE, cid, secure=secure())
+        _set_ceremony(resp, cn(SETUP_COOKIE), cid, secure=secure())
         return resp
 
     def claim_names(body: dict[str, Any]) -> tuple[str | None, str | None, JSONResponse | None]:
@@ -654,9 +662,9 @@ def install(app: FastAPI, state: "BrokerState") -> None:
         state.hub.notice(None, "warn", "switchboard set up (with a password)")
         log.warning("switchboard set up: the admin chose a password")
         resp = _ok({"ok": True, "human": state.cfg.human_name})
-        _set_cookie(resp, sid, secure=secure())
+        _set_cookie(resp, sid, secure=secure(), name=cn(COOKIE_NAME))
         trust_device(resp, "owner")
-        _drop_cookie(resp, SETUP_COOKIE, secure=secure())
+        _drop_cookie(resp, cn(SETUP_COOKIE), secure=secure())
         return resp
 
     @app.post("/api/setup/finish")
@@ -666,7 +674,7 @@ def install(app: FastAPI, state: "BrokerState") -> None:
         except ServiceError as e:
             return _svc_err(e)
         claim, wa = state.claim, state.webauthn
-        cer = claim.ceremony(request.cookies.get(SETUP_COOKIE)) if claim is not None else None
+        cer = claim.ceremony(request.cookies.get(cn(SETUP_COOKIE))) if claim is not None else None
         if claim is None or cer is None or wa is None or cer.get("fido") is None:
             failed("bad_claim")
             return _err(
@@ -705,8 +713,8 @@ def install(app: FastAPI, state: "BrokerState") -> None:
         state.hub.notice(None, "warn", f'switchboard claimed (passkey "{name}")')
         log.warning("switchboard claimed with a passkey named %r", name)
         resp = _ok({"ok": True, "name": name, "human": state.cfg.human_name})
-        _set_cookie(resp, sid, secure=secure())
-        _drop_cookie(resp, SETUP_COOKIE, secure=secure())
+        _set_cookie(resp, sid, secure=secure(), name=cn(COOKIE_NAME))
+        _drop_cookie(resp, cn(SETUP_COOKIE), secure=secure())
         return resp
 
     @app.post("/api/passkey/begin")
@@ -717,7 +725,7 @@ def install(app: FastAPI, state: "BrokerState") -> None:
             return _err(403, "no_passkeys", "no passkeys are set up here")
         options, fstate = wa.auth_options()
         resp = _ok({"options": options})
-        _set_ceremony(resp, PASSKEY_COOKIE, state.sealer.seal(fstate, CEREMONY_TTL_S), secure=secure())
+        _set_ceremony(resp, cn(PASSKEY_COOKIE), state.sealer.seal(fstate, CEREMONY_TTL_S), secure=secure())
         return resp
 
     @app.post("/api/passkey/finish")
@@ -729,7 +737,7 @@ def install(app: FastAPI, state: "BrokerState") -> None:
         wa = state.webauthn
         if wa is None or not passkeys_on():
             return _err(403, "no_passkeys", "no passkeys are set up here")
-        st = state.sealer.unseal(request.cookies.get(PASSKEY_COOKIE))
+        st = state.sealer.unseal(request.cookies.get(cn(PASSKEY_COOKIE)))
         if st is None:
             failed("bad_passkey")
             return _err(403, "no_ceremony", "the sign-in took too long, or its cookie is missing: try again")
@@ -778,9 +786,9 @@ def install(app: FastAPI, state: "BrokerState") -> None:
                 "login", data={"what": "session", "via": "passkey", "passkey": row.name, "person": name}
             )
             state.hub.notice(None, "warn", f'new web login: {name} (passkey "{row.name}")')
-            _set_cookie(resp, sid, secure=secure())
+            _set_cookie(resp, sid, secure=secure(), name=cn(COOKIE_NAME))
         trust_device(resp, password_bucket(row.person_id), device_id(request, password_bucket(row.person_id)))
-        _drop_cookie(resp, PASSKEY_COOKIE, secure=secure())
+        _drop_cookie(resp, cn(PASSKEY_COOKIE), secure=secure())
         return resp
 
     def add_refused(request: Request) -> tuple[people.Who | None, JSONResponse | None]:
@@ -824,7 +832,7 @@ def install(app: FastAPI, state: "BrokerState") -> None:
             handle_of(w), w.name, [pk.credential_id for pk in state.store.passkeys_of(w.person_id)]
         )
         resp = _ok({"options": options})
-        _set_ceremony(resp, ADD_COOKIE, state.sealer.seal(fstate, CEREMONY_TTL_S), secure=secure())
+        _set_ceremony(resp, cn(ADD_COOKIE), state.sealer.seal(fstate, CEREMONY_TTL_S), secure=secure())
         return resp
 
     @app.post("/api/passkeys")
@@ -839,7 +847,7 @@ def install(app: FastAPI, state: "BrokerState") -> None:
             return _svc_err(e)
         wa = state.webauthn
         assert wa is not None
-        st = state.sealer.unseal(request.cookies.get(ADD_COOKIE))
+        st = state.sealer.unseal(request.cookies.get(cn(ADD_COOKIE)))
         if st is None:
             return _err(
                 403, "no_ceremony", "adding the passkey took too long, or its cookie is missing: try again"
@@ -860,7 +868,7 @@ def install(app: FastAPI, state: "BrokerState") -> None:
         state.store.add_event("login", data={"what": "passkey_added", "passkey": name, "person": w.name})
         state.hub.notice(None, "info", f'passkey added by {w.name} ("{name}")')
         resp = _ok({"ok": True, "name": name, "passkeys": len(state.store.passkeys_of(w.person_id))})
-        _drop_cookie(resp, ADD_COOKIE, secure=secure())
+        _drop_cookie(resp, cn(ADD_COOKIE), secure=secure())
         return resp
 
     # ---------------------------------------------------------- passwords (§32.4)
@@ -920,7 +928,7 @@ def install(app: FastAPI, state: "BrokerState") -> None:
         resp: JSONResponse | None = None
         if kind == "owner":
             if state.claim is not None and state.claim.active and state.claim.check(pw):
-                if state.claim.ceremony_busy(request.cookies.get(SETUP_COOKIE)):
+                if state.claim.ceremony_busy(request.cookies.get(cn(SETUP_COOKIE))):
                     return _err(
                         409, "busy", "Someone is setting up this switchboard from another browser right now."
                     )
@@ -974,7 +982,7 @@ def install(app: FastAPI, state: "BrokerState") -> None:
                 "passkeys": state.webauthn is not None,
             }
         )
-        _set_cookie(resp, sid, secure=secure())
+        _set_cookie(resp, sid, secure=secure(), name=cn(COOKIE_NAME))
         return resp
 
     @app.post("/api/signin/check")
@@ -1289,10 +1297,10 @@ def install(app: FastAPI, state: "BrokerState") -> None:
         resp = RedirectResponse(url, status_code=303, headers=NO_STORE)
         # Lax, not Strict: the callback is a top-level navigation back from the provider
         resp.set_cookie(
-            OIDC_COOKIE,
+            cn(OIDC_COOKIE),
             bind,
             max_age=int(oidc.FLOW_TTL_S),
-            path=oidc.CALLBACK_PATH,
+            path="/" if host_cookies() else oidc.CALLBACK_PATH,  # __Host- needs Path=/
             httponly=True,
             samesite="lax",
             secure=secure(),
@@ -1306,7 +1314,7 @@ def install(app: FastAPI, state: "BrokerState") -> None:
         q = request.query_params
         if q.get("error"):
             return sso_fail("denied")
-        bind = request.cookies.get(OIDC_COOKIE) or ""
+        bind = request.cookies.get(cn(OIDC_COOKIE)) or ""
         try:
             email = await asyncio.to_thread(
                 state.oidc.finish,
@@ -1339,8 +1347,10 @@ def install(app: FastAPI, state: "BrokerState") -> None:
         # A page, not a redirect: the session cookie is SameSite=Strict, and a browser doesn't
         # send it on a redirect that a cross-site navigation (back from the provider) started.
         resp = HTMLResponse(SSO_DONE_PAGE, headers=NO_STORE)
-        _set_cookie(resp, sid, secure=secure())
-        resp.delete_cookie(OIDC_COOKIE, path=oidc.CALLBACK_PATH)
+        _set_cookie(resp, sid, secure=secure(), name=cn(COOKIE_NAME))
+        resp.delete_cookie(
+            cn(OIDC_COOKIE), path="/" if host_cookies() else oidc.CALLBACK_PATH, secure=host_cookies()
+        )
         return resp
 
     # -------------------------------------------------- agent tokens (#382, §49.1)
@@ -1468,7 +1478,7 @@ def install(app: FastAPI, state: "BrokerState") -> None:
             # signing in lands on "/": this brings the browser back here (the consent page checks
             # the request again, so the cookie is only a way back, never an approval)
             resp.set_cookie(
-                OAUTH_NEXT_COOKIE,
+                cn(OAUTH_NEXT_COOKIE),
                 state.sealer.seal({"kind": "oauth_next", "q": query}, oauth.NEXT_TTL_S),
                 max_age=int(oauth.NEXT_TTL_S),
                 path="/",
@@ -1590,7 +1600,12 @@ def install(app: FastAPI, state: "BrokerState") -> None:
             }
         )
         # Slide the browser cookie along with the server-side session.
-        _set_cookie(resp, request.cookies.get(COOKIE_NAME) or "", secure=state.web_origin.secure)
+        _set_cookie(
+            resp,
+            request.cookies.get(cn(COOKIE_NAME)) or "",
+            secure=state.web_origin.secure,
+            name=cn(COOKIE_NAME),
+        )
         return resp
 
     def rename_route(body: dict[str, Any], person_id: int | None, by: str) -> Response:
@@ -2764,7 +2779,7 @@ def install(app: FastAPI, state: "BrokerState") -> None:
     @app.websocket("/ws")
     async def ws_endpoint(ws: WebSocket) -> None:
         origin_ok = ws.headers.get("origin") == state.origin
-        w = people.who_of(state, state.sessions.check(ws.cookies.get(COOKIE_NAME))) if origin_ok else None
+        w = people.who_of(state, state.sessions.check(ws.cookies.get(cn(COOKIE_NAME)))) if origin_ok else None
         if not origin_ok or w is None or w.must_reset:
             await ws.close(code=1008)
             return

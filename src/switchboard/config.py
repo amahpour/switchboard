@@ -305,6 +305,16 @@ class NotifyCfg:
 
 
 @dataclass(frozen=True)
+class WebCfg:
+    """[web] (DESIGN.md §30.2, #1022): ``host_cookies`` names the session, browser-binding and ceremony
+    cookies ``__Host-<name>`` (``Secure``, ``Path=/``, no ``Domain``) when the origin is https, so a sibling
+    host under the same parent domain can't set a cookie of the same name over them. Off by default; it
+    does nothing on a desktop http origin, where the browser would refuse a ``__Host-`` cookie."""
+
+    host_cookies: bool = False
+
+
+@dataclass(frozen=True)
 class Config:
     human_name: str = field(default_factory=default_human_name)
     # SWITCHBOARD_HUMAN_NAME set it: then it wins over a rename in Settings too (#114, §41)
@@ -326,6 +336,7 @@ class Config:
     meeting: MeetingCfg = field(default_factory=MeetingCfg)
     notify: NotifyCfg = field(default_factory=NotifyCfg)
     files: FilesCfg = field(default_factory=FilesCfg)
+    web: WebCfg = field(default_factory=WebCfg)
     # the retired keys the file had (``section.key``), ignored: reported once when the broker starts
     retired: tuple[str, ...] = ()
 
@@ -349,6 +360,7 @@ _SECTIONS = {
     "meeting": MeetingCfg,
     "notify": NotifyCfg,
     "files": FilesCfg,
+    "web": WebCfg,
 }
 
 
