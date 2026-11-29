@@ -477,6 +477,208 @@ COUNT_EVENTS = {
 
 
 # ---- the delivery engine: deliveries, batches and offers, ported (#1027)
+# a delivery joined to its message, as the engine reads it (§8): a reply to this member's own message
+# addresses it, like an @mention (#137). SQLite's COALESCE of a comparison is a CASE here, which both
+# engines type (Postgres's comparison is a boolean, which COALESCE won't mix with 0)
+_ITEM_COLS = (
+    "SELECT d.membership_id, d.message_id, d.prio, d.mentioned, d.state, d.batch_id,"
+    " d.attempts, d.notified_at, d.redelivered, d.reminders, d.in_context_at,"
+    " m.ts, m.sender_name, m.sender_kind,"
+    " m.sender_harness, m.text, m.reply_to, m.mentions, m.sender_host, m.meeting_id,"
+    " CASE WHEN (SELECT r.sender_membership_id FROM messages r WHERE r.id=m.reply_to)"
+    "   = d.membership_id THEN 1 ELSE 0 END AS reply_to_me"
+)
+_ITEM_FROM = " FROM deliveries d JOIN messages m ON m.id=d.message_id"
+_ITEM_SQL = _ITEM_COLS + _ITEM_FROM
+ITEMS_PENDING = text(
+    _ITEM_SQL + " WHERE d.membership_id=:membership AND d.state='pending' ORDER BY d.message_id"
+)
+# system notices are not chat an agent was composing against. A meeting line is, and so is any kind this
+# code doesn't know: it makes the say stale (fail closed)
+ITEMS_VISIBLE_SINCE = text(
+    _ITEM_SQL + " WHERE d.membership_id=:membership AND d.message_id>:since AND m.kind='chat'"
+    " AND m.sender_kind != 'system' ORDER BY d.message_id LIMIT :n"
+)
+ANSWERS_TO = text(
+    "SELECT n.id, n.ts, n.sender_name, n.reply_to, n.mentions, d.in_context_at"
+    " FROM messages n JOIN deliveries d"
+    "   ON d.membership_id=n.sender_membership_id AND d.message_id=:question"
+    " WHERE n.room_id=:room AND n.id>:question AND n.kind='chat' AND n.sender_kind='agent'"
+    " AND n.sender_membership_id<>:not_membership ORDER BY n.id LIMIT :n"
+)
+ITEMS_OF_BATCH = text(_ITEM_SQL + " WHERE d.batch_id=:batch ORDER BY d.message_id")
+DELIVERY_STATE = text("SELECT state FROM deliveries WHERE membership_id=:membership AND message_id=:message")
+DELIVERIES_OF = text("SELECT * FROM deliveries WHERE membership_id=:membership ORDER BY message_id")
+UNHANDLED_PRIORITY = text(
+    "SELECT COUNT(*) FROM deliveries WHERE membership_id=:membership AND state='in_context' AND prio>=1"
+)
+# SQLite's COALESCE(comparison, 0) under OR is the comparison itself: NULL is false in a WHERE on both
+QUESTION_BATCH = text(
+    "SELECT b.id FROM batches b WHERE b.membership_id=:membership AND b.id=("
+    " SELECT MAX(id) FROM batches WHERE membership_id=:membership) AND EXISTS ("
+    " SELECT 1 FROM deliveries d JOIN messages m ON m.id=d.message_id"
+    " WHERE d.batch_id=b.id AND (d.mentioned=1 OR (SELECT r.sender_membership_id"
+    "   FROM messages r WHERE r.id=m.reply_to)=d.membership_id))"
+)
+BATCH_HAS_MESSAGE = text("SELECT 1 FROM deliveries WHERE batch_id=:batch AND message_id=:message")
+LAST_BATCH = text(
+    "SELECT b.id FROM batches b WHERE b.membership_id=:membership AND b.id=("
+    " SELECT MAX(id) FROM batches WHERE membership_id=:membership)"
+)
+LISTENED_CALL_LINES = text(
+    "SELECT m.text FROM deliveries d JOIN messages m ON m.id=d.message_id"
+    " JOIN memberships mb ON mb.id=d.membership_id"
+    " WHERE d.batch_id=:batch AND mb.listen=1 AND mb.listen_call_id IS NOT NULL"
+    " AND m.sender_kind='meeting' AND m.meeting_id=mb.listen_call_id ORDER BY m.id"
+)
+DELIVERIES_HANDLED = text(
+    "UPDATE deliveries SET state='handled', handled_at=:now WHERE membership_id=:membership"
+    " AND state='in_context'"
+)
+DELIVERIES_STUBS_ANSWERED = text(
+    "UPDATE deliveries SET reminders=:done WHERE membership_id=:membership AND state='pending'"
+    " AND notified_at IS NOT NULL AND mentioned=1 AND reminders<>:done"
+)
+DELIVERY_HANDLED = text(
+    "UPDATE deliveries SET state='handled', handled_at=:now WHERE membership_id=:membership"
+    " AND message_id=:message AND state='in_context'"
+)
+ITEMS_IN_CONTEXT = text(
+    _ITEM_SQL + " WHERE d.membership_id=:membership AND d.state='in_context' ORDER BY d.message_id"
+)
+ITEMS_REACHED = text(
+    _ITEM_SQL + " WHERE d.membership_id=:membership AND (d.state='in_context'"
+    " OR (d.state='pending' AND d.notified_at IS NOT NULL)) ORDER BY d.message_id"
+)
+ITEMS_REACHED_BY_OTHERS = text(
+    _ITEM_COLS
+    + ", mm.screen_name AS addressee_name"
+    + _ITEM_FROM
+    + " JOIN memberships mm ON mm.id=d.membership_id"
+    " WHERE m.room_id=:room AND m.sender_membership_id=:membership AND m.kind='chat'"
+    " AND d.membership_id<>:membership AND mm.left_at IS NULL"
+    " AND (d.state='in_context' OR (d.state='pending' AND d.notified_at IS NOT NULL))"
+    " ORDER BY m.id, mm.screen_name"
+)
+DELIVERY_REQUEUE = text(
+    "UPDATE deliveries SET state='pending', batch_id=NULL, notified_at=NULL,"
+    " redelivered=CASE WHEN :redeliver=1 THEN 1 ELSE redelivered END"
+    " WHERE membership_id=:membership AND message_id=:message AND state='in_context'"
+)
+MEMBERSHIPS_WITH_PENDING = text(
+    "SELECT DISTINCT d.membership_id FROM deliveries d JOIN memberships m"
+    " ON m.id=d.membership_id WHERE d.state='pending' AND m.left_at IS NULL"
+)
+# the watchdog's tick (§8.5): active members first, then their open deliveries by index. SQLite's CROSS
+# JOIN and INDEXED BY fix that plan; Postgres has neither, and plans the join itself
+_WATCH = (
+    _ITEM_COLS
+    + " FROM memberships mm {join} ON d.membership_id=mm.id AND d.state IN ('in_context','pending')"
+    " JOIN messages m ON m.id=d.message_id"
+    " WHERE mm.left_at IS NULL AND d.mentioned=1 AND d.reminders<:done"
+    " AND ((d.state='in_context' AND d.in_context_at<=:before)"
+    "   OR (d.state='pending' AND d.notified_at IS NOT NULL AND d.notified_at<=:before))"
+    " ORDER BY d.membership_id, d.message_id"
+)
+WATCH_ITEMS = PerEngine(
+    sqlite=text(_WATCH.format(join="CROSS JOIN deliveries d INDEXED BY deliveries_open")),
+    postgresql=text(_WATCH.format(join="JOIN deliveries d")),
+)
+LAST_ANSWER_AT = text(
+    "SELECT MAX(t) FROM ("
+    " SELECT MAX(ts) AS t FROM messages WHERE sender_membership_id=:membership AND kind='chat'"
+    " UNION ALL"
+    " SELECT MAX(ts) AS t FROM events WHERE kind='pass' AND membership_id=:membership) AS a"
+)
+WATCHDOG_REQUEUE = text(
+    "UPDATE deliveries SET state='pending', batch_id=NULL, notified_at=NULL,"
+    " reminders=reminders+1 WHERE membership_id=:membership AND message_id=:message AND reminders<:below"
+    " AND (state='in_context' OR (state='pending' AND notified_at IS NOT NULL))"
+)
+WATCHDOG_DONE_SET = text(
+    "UPDATE deliveries SET reminders=CASE WHEN :keep=1 THEN reminders+:done ELSE :done END,"
+    " redelivered=CASE WHEN :keep=1 THEN 1 ELSE redelivered END,"
+    " notified_at=CASE WHEN state='in_context' THEN :now ELSE notified_at END,"
+    " batch_id=CASE WHEN state='in_context' THEN NULL ELSE batch_id END,"
+    " state=CASE WHEN state='in_context' THEN 'pending' ELSE state END"
+    " WHERE membership_id=:membership AND message_id=:message AND reminders<:done"
+    " AND (state='in_context' OR (state='pending' AND notified_at IS NOT NULL))"
+)
+# a batch is made for an active membership only, and its room's budget is the one it spends
+BATCH_MEMBERSHIP = text("SELECT room_id, left_at FROM memberships WHERE id=:id")
+BATCH_INSERT = text(
+    "INSERT INTO batches(membership_id, path, kind, wake_kind, wake_reason, budget_counted, created_at)"
+    " VALUES(:membership, :path, :kind, :wake_kind, :wake_reason, :counted, :now) RETURNING id"
+)
+DELIVERY_OFFER = text(
+    "UPDATE deliveries SET state='offered', batch_id=:batch, offered_inline=:inline"
+    " WHERE membership_id=:membership AND message_id=:message AND state='pending'"
+)
+MEMBERSHIP_PEER_BOUNDARY = text("UPDATE memberships SET peer_batch_boundary=:boundary WHERE id=:id")
+# SQLite's two-argument MAX is Postgres's GREATEST: a CASE is both's (the column is NOT NULL)
+MEMBERSHIP_PEER_BOUNDARY_RAISE = text(
+    "UPDATE memberships SET peer_batch_boundary=CASE WHEN peer_batch_boundary>:boundary"
+    " THEN peer_batch_boundary ELSE :boundary END WHERE id=:id"
+)
+BATCH_BY_ID = text("SELECT * FROM batches WHERE id=:id")
+
+
+@functools.cache
+def _offered_batches(membership: bool, paths: int | None) -> TextClause:
+    """``offered_batches``'s statement: one member's or everyone's, of ``paths`` paths (None: any)."""
+    sql = "SELECT * FROM batches WHERE state='offered'"
+    if membership:
+        sql += " AND membership_id=:membership"
+    if paths is not None:
+        sql += f" AND path IN ({','.join(f':p{i}' for i in range(paths))})"
+    return text(sql + " ORDER BY id")
+
+
+INFLIGHT_OFFER = text("SELECT 1 FROM batches WHERE membership_id=:membership AND state='offered' LIMIT 1")
+BATCH_POSTED = text("UPDATE batches SET posted_at=:t WHERE id=:id AND posted_at IS NULL")
+BATCH_SET_TIME = {
+    col: text(f"UPDATE batches SET {col}=:t WHERE id=:id AND {col} IS NULL")
+    for col in ("turn_start_at", "first_action_at", "posted_at")
+}
+BATCH_CONFIRM = text(
+    "UPDATE batches SET state='confirmed', confirmed_at=:now, evidence=:evidence WHERE id=:id"
+)
+# inline chatter: straight to handled; other inline items: in context
+BATCH_CONFIRM_CHATTER = text(
+    "UPDATE deliveries SET state='handled', in_context_at=:now, handled_at=:now"
+    " WHERE batch_id=:batch AND state='offered' AND offered_inline=1 AND prio=0"
+)
+BATCH_CONFIRM_INLINE = text(
+    "UPDATE deliveries SET state='in_context', in_context_at=:now"
+    " WHERE batch_id=:batch AND state='offered' AND offered_inline=1"
+)
+# texts cut to fit: shown in part, so in context too; pending, so read() shows the rest
+BATCH_CONFIRM_CUT = text(
+    "UPDATE deliveries SET state='pending', notified_at=:now, in_context_at=:now, batch_id=NULL"
+    " WHERE batch_id=:batch AND state='offered' AND offered_inline=2"
+)
+# stubs: the agent was told to read(); they stay pending, pull-only
+BATCH_CONFIRM_STUBS = text(
+    "UPDATE deliveries SET state='pending', notified_at=:now, batch_id=NULL"
+    " WHERE batch_id=:batch AND state='offered'"
+)
+BATCH_EXPIRE = text("UPDATE batches SET state='expired', expired_at=:now, expire_reason=:reason WHERE id=:id")
+BATCH_EXPIRE_DELIVERIES = text(
+    "UPDATE deliveries SET state='pending', batch_id=NULL, attempts=attempts+1"
+    " WHERE batch_id=:batch AND state='offered'"
+)
+FIRST_OPEN_DELIVERY = text(
+    "SELECT MIN(message_id) FROM deliveries WHERE membership_id=:membership"
+    " AND state IN ('pending','offered')"
+)
+LAST_DELIVERY = text("SELECT MAX(message_id) FROM deliveries WHERE membership_id=:membership")
+LAST_DELIVERY_BEFORE = text(
+    "SELECT MAX(message_id) FROM deliveries WHERE membership_id=:membership AND message_id<:before"
+)
+# the cursor only moves forward (SQLite's two-argument MAX as a CASE; cursor_id is NOT NULL)
+MEMBERSHIP_CURSOR = text(
+    "UPDATE memberships SET cursor_id=CASE WHEN cursor_id>:top THEN cursor_id ELSE :top END WHERE id=:id"
+)
 # (end of area C)
 
 
@@ -3122,24 +3324,8 @@ class Store:
         return r is not None
 
     # ------------------------------------------------------------- deliveries
-    _ITEM_COLS = (
-        "SELECT d.membership_id, d.message_id, d.prio, d.mentioned, d.state, d.batch_id,"
-        " d.attempts, d.notified_at, d.redelivered, d.reminders, d.in_context_at,"
-        " m.ts, m.sender_name, m.sender_kind,"
-        " m.sender_harness, m.text, m.reply_to, m.mentions, m.sender_host, m.meeting_id,"
-        # a reply to this member's own message addresses it, like an @mention (#137)
-        " COALESCE((SELECT r.sender_membership_id FROM messages r WHERE r.id=m.reply_to)"
-        "   = d.membership_id, 0) AS reply_to_me"
-    )
-    _ITEM_FROM = " FROM deliveries d JOIN messages m ON m.id=d.message_id"
-    _ITEM_SQL = _ITEM_COLS + _ITEM_FROM
-
     def pending_items(self, membership_id: int) -> list[Item]:
-        rows = self.con.execute(
-            self._ITEM_SQL + " WHERE d.membership_id=? AND d.state='pending' ORDER BY d.message_id",
-            (membership_id,),
-        ).fetchall()
-        return [Item.from_row(r) for r in rows]
+        return [Item.from_row(r) for r in self.sql.all(ITEMS_PENDING, {"membership": membership_id})]
 
     def visible_items_since(self, membership_id: int, since: int, limit: int = 51) -> list[Item]:
         """Chat delivered to this member after an id, including messages already read.
@@ -3147,14 +3333,7 @@ class Store:
         Delivery rows exclude its own posts, notices, messages before it joined and any chat
         explicitly withheld from it (such as a /catchup request about it).
         """
-        rows = self.con.execute(
-            self._ITEM_SQL + " WHERE d.membership_id=? AND d.message_id>? AND m.kind='chat'"
-            # system notices are not chat an agent was composing against. A meeting line is,
-            # and so is any kind this code doesn't know: it makes the say stale (fail closed).
-            " AND m.sender_kind != 'system'"
-            " ORDER BY d.message_id LIMIT ?",
-            (membership_id, since, limit),
-        ).fetchall()
+        rows = self.sql.all(ITEMS_VISIBLE_SINCE, {"membership": membership_id, "since": since, "n": limit})
         return [Item.from_row(r) for r in rows]
 
     def answers_to(
@@ -3163,14 +3342,10 @@ class Store:
         """The agent chat posts after a person's message, other than one member's own, whose author was
         sent that message (§8.8), oldest first, with when the author had it in context. An author that
         never was sent it (it joined later, or a /catchup request withheld it) isn't answering it."""
-        rows = self.con.execute(
-            "SELECT n.id, n.ts, n.sender_name, n.reply_to, n.mentions, d.in_context_at"
-            " FROM messages n JOIN deliveries d"
-            "   ON d.membership_id=n.sender_membership_id AND d.message_id=?"
-            " WHERE n.room_id=? AND n.id>? AND n.kind='chat' AND n.sender_kind='agent'"
-            " AND n.sender_membership_id<>? ORDER BY n.id LIMIT ?",
-            (question_id, room_id, question_id, not_membership_id, limit),
-        ).fetchall()
+        rows = self.sql.all(
+            ANSWERS_TO,
+            {"question": question_id, "room": room_id, "not_membership": not_membership_id, "n": limit},
+        )
         out = []
         for r in rows:
             try:
@@ -3183,73 +3358,39 @@ class Store:
         return out
 
     def batch_items(self, batch_id: int) -> list[Item]:
-        rows = self.con.execute(
-            self._ITEM_SQL + " WHERE d.batch_id=? ORDER BY d.message_id", (batch_id,)
-        ).fetchall()
-        return [Item.from_row(r) for r in rows]
+        return [Item.from_row(r) for r in self.sql.all(ITEMS_OF_BATCH, {"batch": batch_id})]
 
     def delivery_state(self, membership_id: int, message_id: int) -> str | None:
-        r = self.con.execute(
-            "SELECT state FROM deliveries WHERE membership_id=? AND message_id=?",
-            (membership_id, message_id),
-        ).fetchone()
+        r = self.sql.one(DELIVERY_STATE, {"membership": membership_id, "message": message_id})
         return r[0] if r else None
 
     def deliveries(self, membership_id: int) -> list[dict[str, Any]]:
-        rows = self.con.execute(
-            "SELECT * FROM deliveries WHERE membership_id=? ORDER BY message_id", (membership_id,)
-        ).fetchall()
+        rows = self.sql.all(DELIVERIES_OF, {"membership": membership_id})
         return [{k: r[k] for k in r.keys()} for r in rows]
 
     def unhandled_priority(self, membership_id: int) -> int:
-        r = self.con.execute(
-            "SELECT COUNT(*) FROM deliveries WHERE membership_id=? AND state='in_context' AND prio>=1",
-            (membership_id,),
-        ).fetchone()
-        return int(r[0])
+        return int(self.sql.all(UNHANDLED_PRIORITY, {"membership": membership_id})[0][0])
 
     def question_batch(self, membership_id: int) -> int | None:
         """The id of this member's last batch when it holds a message that @mentions the member or replies
         to its own message, else None: a line it says now answers a question put to it (§52.2). Decided
         from rows, never from a line's text. Chatter that replies to the member arrives already handled
         (§8.2), so any delivery state counts."""
-        r = self.con.execute(
-            "SELECT b.id FROM batches b WHERE b.membership_id=? AND b.id=("
-            " SELECT MAX(id) FROM batches WHERE membership_id=?) AND EXISTS ("
-            " SELECT 1 FROM deliveries d JOIN messages m ON m.id=d.message_id"
-            " WHERE d.batch_id=b.id AND (d.mentioned=1 OR COALESCE((SELECT r.sender_membership_id"
-            "   FROM messages r WHERE r.id=m.reply_to)=d.membership_id, 0)))",
-            (membership_id, membership_id),
-        ).fetchone()
+        r = self.sql.one(QUESTION_BATCH, {"membership": membership_id})
         return int(r[0]) if r else None
 
     def batch_has_message(self, batch_id: int, message_id: int) -> bool:
         """Whether this batch delivered that message (a reply to one of its lines, §52.2)."""
-        return (
-            self.con.execute(
-                "SELECT 1 FROM deliveries WHERE batch_id=? AND message_id=?", (batch_id, message_id)
-            ).fetchone()
-            is not None
-        )
+        return self.sql.one(BATCH_HAS_MESSAGE, {"batch": batch_id, "message": message_id}) is not None
 
     def listened_call_lines(self, membership_id: int) -> tuple[int, list[str]] | None:
         """The last batch's id and the texts of its lines from the call this member is listening to
         (§52.1), or None when it isn't listening or the batch holds none. The caller decides which of
         them ask (``rules.asks``): this stays SQL."""
-        r = self.con.execute(
-            "SELECT b.id FROM batches b WHERE b.membership_id=? AND b.id=("
-            " SELECT MAX(id) FROM batches WHERE membership_id=?)",
-            (membership_id, membership_id),
-        ).fetchone()
+        r = self.sql.one(LAST_BATCH, {"membership": membership_id})
         if r is None:
             return None
-        rows = self.con.execute(
-            "SELECT m.text FROM deliveries d JOIN messages m ON m.id=d.message_id"
-            " JOIN memberships mb ON mb.id=d.membership_id"
-            " WHERE d.batch_id=? AND mb.listen=1 AND mb.listen_call_id IS NOT NULL"
-            " AND m.sender_kind='meeting' AND m.meeting_id=mb.listen_call_id ORDER BY m.id",
-            (int(r[0]),),
-        ).fetchall()
+        rows = self.sql.all(LISTENED_CALL_LINES, {"batch": int(r[0])})
         return (int(r[0]), [x[0] for x in rows]) if rows else None
 
     def mark_handled(self, membership_id: int) -> int:
@@ -3260,17 +3401,9 @@ class Store:
         ``reminders = WATCHDOG_DONE``, also for one already escalated (so it no
         longer shows ``reminder=yes``)."""
         now = self.clock.now()
-        with db.tx(self.con):
-            n = self.con.execute(
-                "UPDATE deliveries SET state='handled', handled_at=? WHERE membership_id=?"
-                " AND state='in_context'",
-                (now, membership_id),
-            ).rowcount
-            self.con.execute(
-                "UPDATE deliveries SET reminders=? WHERE membership_id=? AND state='pending'"
-                " AND notified_at IS NOT NULL AND mentioned=1 AND reminders<>?",
-                (WATCHDOG_DONE, membership_id, WATCHDOG_DONE),
-            )
+        with self.sql.tx():
+            n = self.sql.run(DELIVERIES_HANDLED, {"now": now, "membership": membership_id})
+            self.sql.run(DELIVERIES_STUBS_ANSWERED, {"done": WATCHDOG_DONE, "membership": membership_id})
             self._advance_cursor(membership_id)
         return n
 
@@ -3279,34 +3412,23 @@ class Store:
         them (a reply held because another agent had already answered, §8.8). Returns how many."""
         now = self.clock.now()
         n = 0
-        with db.tx(self.con):
+        with self.sql.tx():
             for message_id in sorted(set(message_ids)):  # a question or two: one statement each
-                n += self.con.execute(
-                    "UPDATE deliveries SET state='handled', handled_at=? WHERE membership_id=?"
-                    " AND message_id=? AND state='in_context'",
-                    (now, membership_id, message_id),
-                ).rowcount
+                n += self.sql.run(
+                    DELIVERY_HANDLED, {"now": now, "membership": membership_id, "message": message_id}
+                )
             self._advance_cursor(membership_id)
         return n
 
     def in_context_items(self, membership_id: int) -> list[Item]:
         """Deliveries that reached this member's context and aren't handled yet."""
-        rows = self.con.execute(
-            self._ITEM_SQL + " WHERE d.membership_id=? AND d.state='in_context' ORDER BY d.message_id",
-            (membership_id,),
-        ).fetchall()
-        return [Item.from_row(r) for r in rows]
+        return [Item.from_row(r) for r in self.sql.all(ITEMS_IN_CONTEXT, {"membership": membership_id})]
 
     def reached_items(self, membership_id: int) -> list[Item]:
         """Deliveries that reached this member and aren't handled yet (#542): in context, or a
         notified stub. Oldest first. Pending items not yet notified are new, so ``read()``
         returns them instead of listing them here."""
-        rows = self.con.execute(
-            self._ITEM_SQL + " WHERE d.membership_id=? AND (d.state='in_context'"
-            " OR (d.state='pending' AND d.notified_at IS NOT NULL)) ORDER BY d.message_id",
-            (membership_id,),
-        ).fetchall()
-        return [Item.from_row(r) for r in rows]
+        return [Item.from_row(r) for r in self.sql.all(ITEMS_REACHED, {"membership": membership_id})]
 
     def reached_by_others(self, room_id: int, membership_id: int) -> list[tuple[Item, str]]:
         """Deliveries of this member's own chat that reached another current member and
@@ -3314,17 +3436,7 @@ class Store:
         that addressee's screen name. ``mentioned`` and ``reply_to_me`` are theirs.
         Whether the message is addressed to them is ``rules.waiting_on``, not this query.
         No new index: ``room_id`` keeps the scan to this room's messages (messages_room_id)."""
-        rows = self.con.execute(
-            self._ITEM_COLS
-            + ", mm.screen_name AS addressee_name"
-            + self._ITEM_FROM
-            + " JOIN memberships mm ON mm.id=d.membership_id"
-            " WHERE m.room_id=? AND m.sender_membership_id=? AND m.kind='chat' AND d.membership_id<>?"
-            " AND mm.left_at IS NULL"
-            " AND (d.state='in_context' OR (d.state='pending' AND d.notified_at IS NOT NULL))"
-            " ORDER BY m.id, mm.screen_name",
-            (room_id, membership_id, membership_id),
-        ).fetchall()
+        rows = self.sql.all(ITEMS_REACHED_BY_OTHERS, {"room": room_id, "membership": membership_id})
         return [(Item.from_row(r), str(r["addressee_name"])) for r in rows]
 
     def requeue(self, membership_id: int, message_ids: Iterable[int], *, redeliver: bool = False) -> int:
@@ -3336,52 +3448,29 @@ class Store:
         ids = list(message_ids)
         if not ids:
             return 0
-        with db.tx(self.con):
+        with self.sql.tx():
             n = 0
             for mid in ids:
-                n += self.con.execute(
-                    "UPDATE deliveries SET state='pending', batch_id=NULL, notified_at=NULL,"
-                    " redelivered=CASE WHEN ? THEN 1 ELSE redelivered END"
-                    " WHERE membership_id=? AND message_id=? AND state='in_context'",
-                    (int(redeliver), membership_id, mid),
-                ).rowcount
+                n += self.sql.run(
+                    DELIVERY_REQUEUE,
+                    {"redeliver": int(redeliver), "membership": membership_id, "message": mid},
+                )
         return n
 
     def memberships_with_pending(self) -> list[int]:
-        rows = self.con.execute(
-            "SELECT DISTINCT d.membership_id FROM deliveries d JOIN memberships m"
-            " ON m.id=d.membership_id WHERE d.state='pending' AND m.left_at IS NULL"
-        ).fetchall()
-        return [r[0] for r in rows]
+        return [r[0] for r in self.sql.all(MEMBERSHIPS_WITH_PENDING)]
 
     # ---------------------------------------------------------------- watchdog
     def watch_items(self, before: float) -> list[Item]:
         """@mentions of active members that reached the model (in context) or
         were notified as a stub at or before ``before``, and that the watchdog
         isn't done with yet (DESIGN.md §8.5)."""
-        # active members first, then their open deliveries by index: this runs every tick
-        cols = self._ITEM_SQL.rsplit(" FROM deliveries", 1)[0]
-        rows = self.con.execute(
-            cols + " FROM memberships mm CROSS JOIN deliveries d INDEXED BY deliveries_open"
-            " ON d.membership_id=mm.id AND d.state IN ('in_context','pending')"
-            " JOIN messages m ON m.id=d.message_id"
-            " WHERE mm.left_at IS NULL AND d.mentioned=1 AND d.reminders<?"
-            " AND ((d.state='in_context' AND d.in_context_at<=?)"
-            "   OR (d.state='pending' AND d.notified_at IS NOT NULL AND d.notified_at<=?))"
-            " ORDER BY d.membership_id, d.message_id",
-            (WATCHDOG_DONE, before, before),
-        ).fetchall()
+        rows = self.sql.all(WATCH_ITEMS, {"done": WATCHDOG_DONE, "before": before})
         return [Item.from_row(r) for r in rows]
 
     def last_answer_at(self, membership_id: int) -> float | None:
         """When this member last said something in its room, or passed (say/pass)."""
-        r = self.con.execute(
-            "SELECT MAX(t) FROM ("
-            " SELECT MAX(ts) AS t FROM messages WHERE sender_membership_id=? AND kind='chat'"
-            " UNION ALL"
-            " SELECT MAX(ts) AS t FROM events WHERE kind='pass' AND membership_id=?)",
-            (membership_id, membership_id),
-        ).fetchone()
+        r = self.sql.one(LAST_ANSWER_AT, {"membership": membership_id})
         return r[0] if r and r[0] is not None else None
 
     def watchdog_requeue(self, membership_id: int, message_ids: Iterable[int]) -> int:
@@ -3390,14 +3479,12 @@ class Store:
         again (notified_at cleared), with ``reminders + 1``."""
         ids = list(message_ids)
         n = 0
-        with db.tx(self.con):
+        with self.sql.tx():
             for mid in ids:
-                n += self.con.execute(
-                    "UPDATE deliveries SET state='pending', batch_id=NULL, notified_at=NULL,"
-                    " reminders=reminders+1 WHERE membership_id=? AND message_id=? AND reminders<?"
-                    " AND (state='in_context' OR (state='pending' AND notified_at IS NOT NULL))",
-                    (membership_id, mid, WATCHDOG_DONE - 1),
-                ).rowcount
+                n += self.sql.run(
+                    WATCHDOG_REQUEUE,
+                    {"membership": membership_id, "message": mid, "below": WATCHDOG_DONE - 1},
+                )
         return n
 
     def watchdog_done(self, membership_id: int, message_ids: Iterable[int], *, keep_count: bool) -> int:
@@ -3410,27 +3497,18 @@ class Store:
         ids = list(message_ids)
         now = self.clock.now()
         n = 0
-        with db.tx(self.con):
+        with self.sql.tx():
             for mid in ids:
-                n += self.con.execute(
-                    "UPDATE deliveries SET reminders=CASE WHEN ? THEN reminders+? ELSE ? END,"
-                    " redelivered=CASE WHEN ? THEN 1 ELSE redelivered END,"
-                    " notified_at=CASE WHEN state='in_context' THEN ? ELSE notified_at END,"
-                    " batch_id=CASE WHEN state='in_context' THEN NULL ELSE batch_id END,"
-                    " state=CASE WHEN state='in_context' THEN 'pending' ELSE state END"
-                    " WHERE membership_id=? AND message_id=? AND reminders<?"
-                    " AND (state='in_context' OR (state='pending' AND notified_at IS NOT NULL))",
-                    (
-                        int(keep_count),
-                        WATCHDOG_DONE,
-                        WATCHDOG_DONE,
-                        int(keep_count),
-                        now,
-                        membership_id,
-                        mid,
-                        WATCHDOG_DONE,
-                    ),
-                ).rowcount
+                n += self.sql.run(
+                    WATCHDOG_DONE_SET,
+                    {
+                        "keep": int(keep_count),
+                        "done": WATCHDOG_DONE,
+                        "now": now,
+                        "membership": membership_id,
+                        "message": mid,
+                    },
+                )
         return n
 
     # ---------------------------------------------------------------- batches
@@ -3449,37 +3527,35 @@ class Store:
         """One transaction: batch row, deliveries offered, budget decrement,
         peer_batch_boundary when chatter is included (DESIGN.md §8.2)."""
         now = self.clock.now()
-        with db.tx(self.con):
-            m = self.get_membership(membership_id)
-            if m is None or m.left_at is not None:
+        with self.sql.tx():
+            m = self.sql.one(BATCH_MEMBERSHIP, {"id": membership_id})
+            if m is None or m["left_at"] is not None:
                 raise NotFound(f"membership {membership_id} is not active")
-            cur = self.con.execute(
-                "INSERT INTO batches(membership_id, path, kind, wake_kind, wake_reason,"
-                " budget_counted, created_at) VALUES(?,?,?,?,?,?,?)",
-                (membership_id, path, kind, wake_kind, wake_reason, int(counted), now),
+            bid = int(
+                self.sql.all(
+                    BATCH_INSERT,
+                    {
+                        "membership": membership_id,
+                        "path": path,
+                        "kind": kind,
+                        "wake_kind": wake_kind,
+                        "wake_reason": wake_reason,
+                        "counted": int(counted),
+                        "now": now,
+                    },
+                )[0][0]
             )
-            if cur.lastrowid is None:
-                raise StoreError("batch insert returned no id")
-            bid = cur.lastrowid
             for message_id, inline in items:
-                n = self.con.execute(
-                    "UPDATE deliveries SET state='offered', batch_id=?, offered_inline=?"
-                    " WHERE membership_id=? AND message_id=? AND state='pending'",
-                    (bid, int(inline), membership_id, message_id),
-                ).rowcount
+                n = self.sql.run(
+                    DELIVERY_OFFER,
+                    {"batch": bid, "inline": int(inline), "membership": membership_id, "message": message_id},
+                )
                 if n != 1:
                     raise StoreError(f"delivery {membership_id}/{message_id} is not pending")
             if counted:
-                self.con.execute(
-                    "UPDATE rooms SET budget_remaining=MAX(budget_remaining-1, 0)"
-                    " WHERE id=? AND budget_per_hour > 0",
-                    (m.room_id,),
-                )
+                self.sql.run(ROOM_SPEND_BUDGET, {"id": m["room_id"]})
             if peer_boundary is not None:
-                self.con.execute(
-                    "UPDATE memberships SET peer_batch_boundary=? WHERE id=?",
-                    (peer_boundary, membership_id),
-                )
+                self.sql.run(MEMBERSHIP_PEER_BOUNDARY, {"boundary": peer_boundary, "id": membership_id})
         got = self.get_batch(bid)
         assert got is not None
         return got
@@ -3487,130 +3563,78 @@ class Store:
     def mark_peer_batch(self, membership_id: int, boundary: int) -> None:
         """A peer (chatter) batch made at turn boundary ``boundary`` was confirmed:
         the next one waits for a later boundary (DESIGN.md §8.2)."""
-        with db.tx(self.con):
-            self.con.execute(
-                "UPDATE memberships SET peer_batch_boundary=MAX(peer_batch_boundary, ?) WHERE id=?",
-                (int(boundary), membership_id),
-            )
+        with self.sql.tx():
+            self.sql.run(MEMBERSHIP_PEER_BOUNDARY_RAISE, {"boundary": int(boundary), "id": membership_id})
 
     def get_batch(self, batch_id: int) -> Batch | None:
-        r = self.con.execute("SELECT * FROM batches WHERE id=?", (batch_id,)).fetchone()
+        r = self.sql.one(BATCH_BY_ID, {"id": batch_id})
         return Batch.from_row(r) if r else None
 
     def offered_batches(
         self, membership_id: int | None = None, paths: Iterable[str] | None = None
     ) -> list[Batch]:
-        sql = "SELECT * FROM batches WHERE state='offered'"
-        args: list[Any] = []
+        args: dict[str, Any] = {}
         if membership_id is not None:
-            sql += " AND membership_id=?"
-            args.append(membership_id)
-        if paths is not None:
-            ps = list(paths)
-            sql += f" AND path IN ({','.join('?' * len(ps))})"
-            args.extend(ps)
-        sql += " ORDER BY id"
-        return [Batch.from_row(r) for r in self.con.execute(sql, args).fetchall()]
+            args["membership"] = membership_id
+        ps = None if paths is None else list(paths)
+        if ps is not None:
+            if not ps:  # no path is offered on none (SQLite's IN (), which Postgres can't parse)
+                return []
+            args.update({f"p{i}": p for i, p in enumerate(ps)})
+        stmt = _offered_batches(membership_id is not None, None if ps is None else len(ps))
+        return [Batch.from_row(r) for r in self.sql.all(stmt, args)]
 
     def inflight_offer(self, membership_id: int) -> bool:
-        r = self.con.execute(
-            "SELECT 1 FROM batches WHERE membership_id=? AND state='offered' LIMIT 1",
-            (membership_id,),
-        ).fetchone()
-        return r is not None
+        return self.sql.one(INFLIGHT_OFFER, {"membership": membership_id}) is not None
 
     def mark_posted(self, batch_id: int, t: float | None = None) -> None:
-        with db.tx(self.con):
-            self.con.execute(
-                "UPDATE batches SET posted_at=? WHERE id=? AND posted_at IS NULL",
-                (self.clock.now() if t is None else t, batch_id),
-            )
+        with self.sql.tx():
+            self.sql.run(BATCH_POSTED, {"t": self.clock.now() if t is None else t, "id": batch_id})
 
     def set_batch_times(self, batch_id: int, **fields: float) -> None:
-        allowed = {"turn_start_at", "first_action_at", "posted_at"}
-        if set(fields) - allowed:
+        if set(fields) - set(BATCH_SET_TIME):
             raise ValueError("bad batch time field")
-        with db.tx(self.con):
+        with self.sql.tx():
             for k, v in fields.items():
-                self.con.execute(f"UPDATE batches SET {k}=? WHERE id=? AND {k} IS NULL", (v, batch_id))
+                self.sql.run(BATCH_SET_TIME[k], {"t": v, "id": batch_id})
 
     def confirm_batch(self, batch_id: int, evidence: str) -> Batch | None:
         """The only writer of cursor_id (DESIGN.md §8.7). None if the batch isn't offered."""
         now = self.clock.now()
-        with db.tx(self.con):
+        with self.sql.tx():
             b = self.get_batch(batch_id)
             if b is None or b.state != "offered":
                 return None
-            self.con.execute(
-                "UPDATE batches SET state='confirmed', confirmed_at=?, evidence=? WHERE id=?",
-                (now, evidence, batch_id),
-            )
-            # inline chatter: straight to handled; other inline items: in context
-            self.con.execute(
-                "UPDATE deliveries SET state='handled', in_context_at=?, handled_at=?"
-                " WHERE batch_id=? AND state='offered' AND offered_inline=1 AND prio=0",
-                (now, now, batch_id),
-            )
-            self.con.execute(
-                "UPDATE deliveries SET state='in_context', in_context_at=?"
-                " WHERE batch_id=? AND state='offered' AND offered_inline=1",
-                (now, batch_id),
-            )
-            # texts cut to fit: shown in part, so in context too; pending, so read() shows the rest
-            self.con.execute(
-                "UPDATE deliveries SET state='pending', notified_at=?, in_context_at=?, batch_id=NULL"
-                " WHERE batch_id=? AND state='offered' AND offered_inline=2",
-                (now, now, batch_id),
-            )
-            # stubs: the agent was told to read(); they stay pending, pull-only
-            self.con.execute(
-                "UPDATE deliveries SET state='pending', notified_at=?, batch_id=NULL"
-                " WHERE batch_id=? AND state='offered'",
-                (now, batch_id),
-            )
+            self.sql.run(BATCH_CONFIRM, {"now": now, "evidence": evidence, "id": batch_id})
+            at = {"now": now, "batch": batch_id}
+            self.sql.run(BATCH_CONFIRM_CHATTER, at)
+            self.sql.run(BATCH_CONFIRM_INLINE, at)
+            self.sql.run(BATCH_CONFIRM_CUT, at)
+            self.sql.run(BATCH_CONFIRM_STUBS, at)
             self._advance_cursor(b.membership_id)
         return self.get_batch(batch_id)
 
     def expire_batch(self, batch_id: int, reason: str) -> Batch | None:
         """Offer failed: its deliveries go back to pending, and the failed offer counts as an attempt."""
         now = self.clock.now()
-        with db.tx(self.con):
+        with self.sql.tx():
             b = self.get_batch(batch_id)
             if b is None or b.state != "offered":
                 return None
-            self.con.execute(
-                "UPDATE batches SET state='expired', expired_at=?, expire_reason=? WHERE id=?",
-                (now, reason, batch_id),
-            )
-            self.con.execute(
-                "UPDATE deliveries SET state='pending', batch_id=NULL, attempts=attempts+1"
-                " WHERE batch_id=? AND state='offered'",
-                (batch_id,),
-            )
+            self.sql.run(BATCH_EXPIRE, {"now": now, "reason": reason, "id": batch_id})
+            self.sql.run(BATCH_EXPIRE_DELIVERIES, {"batch": batch_id})
         return self.get_batch(batch_id)
 
     def _advance_cursor(self, membership_id: int) -> None:
         """cursor_id = highest message id with every delivery <= it confirmed."""
-        r = self.con.execute(
-            "SELECT MIN(message_id) FROM deliveries WHERE membership_id=? AND state IN ('pending','offered')",
-            (membership_id,),
-        ).fetchone()
-        first_open = r[0]
+        first_open = self.sql.all(FIRST_OPEN_DELIVERY, {"membership": membership_id})[0][0]
         if first_open is None:
-            r = self.con.execute(
-                "SELECT MAX(message_id) FROM deliveries WHERE membership_id=?", (membership_id,)
-            ).fetchone()
+            r = self.sql.all(LAST_DELIVERY, {"membership": membership_id})
         else:
-            r = self.con.execute(
-                "SELECT MAX(message_id) FROM deliveries WHERE membership_id=? AND message_id<?",
-                (membership_id, first_open),
-            ).fetchone()
-        top = r[0]
+            r = self.sql.all(LAST_DELIVERY_BEFORE, {"membership": membership_id, "before": first_open})
+        top = r[0][0]
         if top is not None:
-            self.con.execute(
-                "UPDATE memberships SET cursor_id=MAX(cursor_id, ?) WHERE id=?",
-                (top, membership_id),
-            )
+            self.sql.run(MEMBERSHIP_CURSOR, {"top": top, "id": membership_id})
 
     # ------------------------------------------------------------------ rooms
     def mark_budget_notice(self, room_id: int, window: float) -> bool:

@@ -50,6 +50,13 @@ PORTED = {
     # (#1027, area B)
     # (end of area B)
     # (#1027, area C)
+    # the delivery engine: deliveries, batches and offers, the watchdog (#1027)
+    "pending_items", "visible_items_since", "answers_to", "batch_items", "delivery_state", "deliveries",
+    "unhandled_priority", "question_batch", "batch_has_message", "listened_call_lines", "mark_handled",
+    "handle_items", "in_context_items", "reached_items", "reached_by_others", "requeue",
+    "memberships_with_pending", "watch_items", "last_answer_at", "watchdog_requeue", "watchdog_done",
+    "create_batch", "mark_peer_batch", "get_batch", "offered_batches", "inflight_offer", "mark_posted",
+    "set_batch_times", "confirm_batch", "expire_batch", "_advance_cursor",
     # (end of area C)
     # (#1027, area D)
     # (end of area D)
