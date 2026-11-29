@@ -198,3 +198,31 @@ def test_the_page_opens_only_the_site_the_card_named(
         expect(page.locator("#consent-error")).to_contain_text("won’t open")
         assert page.url.startswith(origin + "/oauth/authorize") and got == [], decoy
     allow(b, False, [])
+
+
+def test_the_page_opens_the_named_site_however_its_callback_is_written(
+    ui: UI,  # noqa: F811
+    hosted: tuple[InProcBroker, str],  # noqa: F811
+) -> None:
+    """A callback the broker matched to the list after parsing (capitals in the host, the default port
+    written out) answers at the same site, and the page opens it as the browser reads it. Fails if the page
+    compares the address as it was typed and refuses, after Approve, a callback the broker accepted."""
+    b, cookie = hosted
+    revoke_all(hosted)
+    checked_now(hosted)
+    allow(b, True, [CALLBACK])
+    origin = b.state.web_origin.origin
+    agent = Agent(origin, redirect="https://Claude.AI:443/api/mcp/auth_callback", name="Claude")
+    ctx = ui.context()
+    ctx.add_cookies([{"name": "switchboard_session", "value": cookie, "url": origin}])
+    got: list[str] = []
+    answer_the_site(ctx, got)
+    page = ctx.new_page()
+    page.goto(agent.url())
+    expect(page.locator("#oauth-title")).to_have_text("Sign in a cloud agent")
+    page.fill("#consent-device", "phone-chat")
+    page.click("#consent-approve")
+    expect(page).to_have_url(AT_THE_SITE)
+    assert len(got) == 1 and got[0].startswith(CALLBACK + "?"), got
+    revoke_all(hosted)
+    allow(b, False, [])

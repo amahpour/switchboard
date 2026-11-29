@@ -19,7 +19,6 @@
   const QUERY = location.search.replace(/^\?/, '');
   // the only place the broker ever sends the browser on: the agent's own machine
   const LOOPBACK = /^http:\/\/(localhost|127\.0\.0\.1|\[::1\]):[0-9]{1,5}\/[^\s]*$/;
-  const HTTPS = /^https:\/\/([a-z0-9.-]+(?::[0-9]{1,5})?)\/[^\s?#]*(\?[^\s#]*)?$/;
   const POLL_MS = 3000;
   const DEVICE_NAME = /^[a-z][a-z0-9-]{0,23}$/;  // models.HOST_RE: a device is a host, as in Settings → Agents
 
@@ -59,11 +58,20 @@
     return { status: r.status, data: data };
   }
 
+  // Where the browser would go for an https address, as the broker's host_of names it: the browser's own
+  // parse lower-cases the host and drops the default port, so a callback the broker matched after parsing
+  // (`https://Claude.AI:443/...`) is the site the card named. None for anything else, or with user info.
+  function httpsHost(url) {
+    let u;
+    try { u = new URL(url); } catch (e) { return null; }
+    if (u.protocol !== 'https:' || u.username || u.password) return null;
+    return u.port ? u.hostname + ':' + u.port : u.hostname;
+  }
+
   function goBack(url) {
     // belt and braces: the broker only builds this from a redirect the agent registered, and an https one only
     // on the host the card named
-    const m = typeof url === 'string' ? HTTPS.exec(url) : null;
-    const ok = site ? !!(m && m[1] === site) : (typeof url === 'string' && LOOPBACK.test(url));
+    const ok = site ? httpsHost(url) === site : (typeof url === 'string' && LOOPBACK.test(url));
     if (!ok) throw new Error('the broker sent an address this page won’t open');
     title('Back to the agent');
     show('step-error');

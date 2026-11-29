@@ -55,6 +55,8 @@ def test_an_address_is_compared_by_its_parts_never_as_a_prefix() -> None:
         "https://claude.ai:/cb",
         "https://claude.ai:0/cb",
         "https://[::1]/cb",
+        "https://8.8.8.8/cb",
+        "https://claude.123/cb",
         "https://claude.ai/a b",
         "https://claude.ai\\@evil.example/cb",
         "https://claude.ai/" + "a" * 200,

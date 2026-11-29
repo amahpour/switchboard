@@ -62,6 +62,9 @@ def parse(uri: object) -> tuple[str, int, str] | None:
     host = u.hostname or ""
     if u.scheme != "https" or not HOST_RE.fullmatch(host) or len(host) > 253:
         return None
+    # a DNS name, never an IP literal: a browser reads a host whose last label is all digits as IPv4
+    if host.rsplit(".", 1)[-1].isdigit():
+        return None
     # the authority is the host and a port, nothing else (no user info, no empty port, no stray characters)
     if u.netloc.lower() not in (host, f"{host}:{port}"):
         return None
