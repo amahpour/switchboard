@@ -134,8 +134,8 @@ def test_open_db_through_the_engine_is_the_connection_it_always_was(tmp_path: Pa
         finally:
             plain.close()
         assert _shape(con)["file"] == path.resolve()
-        assert "regexp" not in _shape(con)["functions"]  # type: ignore[operator]
-        assert con.execute("SELECT floor(-2.5)").fetchone()[0] == -3.0
+        # SQLAlchemy's stock SQLite dialect adds a regexp function and replaces floor with Python's
+        assert not {"regexp", "floor"} & _shape(con)["functions"]  # type: ignore[operator]
         out: list[object] = []
         t = threading.Thread(target=lambda: out.append(con.execute("SELECT 1").fetchone()[0]))
         t.start()
