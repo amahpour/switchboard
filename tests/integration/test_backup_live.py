@@ -149,9 +149,15 @@ def test_newer_archive_refuses_start_and_keeps_the_current_db(
     before = paths.db.read_bytes()
     source = Paths.from_home(tmp_path / "future")
     source.ensure()
+    db.open_db(source.db).close()
+    # what a newer release's revision leaves (schema_revisions.set_version, #1025): the next version
+    newer = db.SCHEMA_VERSION + 1
+    con = sqlite3.connect(source.db, isolation_level=None)
+    con.execute("UPDATE meta SET value=? WHERE key='schema_version'", (str(newer),))
+    con.execute("UPDATE alembic_version SET version_num=?", (f"schema_{newer}",))
+    con.close()
     with monkeypatch.context() as mp:
-        mp.setattr(db, "SCHEMA_VERSION", db.SCHEMA_VERSION + 1)
-        db.open_db(source.db).close()
+        mp.setattr(db, "SCHEMA_VERSION", newer)  # this archive is made by that release
         paths.restore_dir.mkdir(mode=0o700)
         backup.create(source, paths.restore_dir / "future.tar")
     with pytest.raises(RuntimeError, match="schema"):

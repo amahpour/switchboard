@@ -30,6 +30,7 @@ dependencies = [
     "truststore==0.10.4",
     "httpx==0.28.1",  # the meeting talker's model client (meeting/talker.py, §52.11)
     "sqlalchemy==2.1.8",  # the store's one engine, Core only (store_engine.py, §4.1, #1018)
+    "alembic==1.20.1",  # the schema's revisions from 65 on, for both engines (schema.py, §4.2, #1025)
 ]
 
 [project.optional-dependencies]

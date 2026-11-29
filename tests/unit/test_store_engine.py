@@ -12,7 +12,7 @@ import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
-from switchboard import db, store_engine
+from switchboard import db, schema, store_engine
 from switchboard.broker import daemon
 from switchboard.broker.app import create_app
 from switchboard.config import Config
@@ -192,9 +192,9 @@ def test_the_seam_compiles_for_sqlite_once_and_converts_typed_binds(tmp_path: Pa
             sql.all(
                 sa.text("SELECT 1 WHERE 1 IN :xs").bindparams(sa.bindparam("xs", expanding=True)), {"xs": [1]}
             )
-        ins = sa.insert(db.META).values(key=sa.bindparam("k"), value="v")
+        ins = sa.insert(schema.META).values(key=sa.bindparam("k"), value="v")
         assert sql.run(ins, {"k": "a"}) == 1
-        rows = sql.all(sa.select(db.META.c.key, db.META.c.value).where(db.META.c.key == "a"))
+        rows = sql.all(sa.select(schema.META.c.key, schema.META.c.value).where(schema.META.c.key == "a"))
         assert [(r["key"], r["value"]) for r in rows] == [("a", "v")]
         assert sql.run(sa.text("DELETE FROM meta WHERE key LIKE :p"), {"p": "zz%"}) == 0
     finally:
@@ -202,12 +202,12 @@ def test_the_seam_compiles_for_sqlite_once_and_converts_typed_binds(tmp_path: Pa
 
 
 def test_the_metadata_matches_sqlites_schema(tmp_path: Path) -> None:
-    """Each table ``db.METADATA`` has (the ones ported to Postgres so far) has SQLite's columns, in
+    """Each table ``schema.METADATA`` has (the ones ported to Postgres so far) has SQLite's columns, in
     order, with the same primary key and NOT NULLs. Fails when one side changes alone."""
     con = db.open_db(tmp_path / "switchboard.db")
     try:
-        assert db.METADATA.tables, "nothing ported"
-        for name, table in db.METADATA.tables.items():
+        assert schema.METADATA.tables, "nothing ported"
+        for name, table in schema.METADATA.tables.items():
             info = con.execute(f"PRAGMA table_info({name})").fetchall()
             sqlite_cols = [(r["name"], bool(r["notnull"]) or bool(r["pk"]), bool(r["pk"])) for r in info]
             meta_cols = [(c.name, not c.nullable, c.primary_key) for c in table.columns]

@@ -37,8 +37,12 @@ survives a restart (§49.2); 59 (#914) indexes the messages that name someone or
 room's Mentions filter (§64); 65 (#976) adds a room's coordinator (§50.2).
 An older database is migrated once, after a verified 0600 backup (``migrate``), through
 every step up to the current version in one transaction; a newer one is refused.
-``open_db``'s connection comes from the store's SQLAlchemy engine (``store_engine``, §4.1), and
-``METADATA`` declares the tables ported to Postgres so far (#1018).
+``open_db``'s connection comes from the store's SQLAlchemy engine (``store_engine``, §4.1).
+
+**65 is the last of these steps** (§4.2, #1025): this module is SQLite's history up to it. The schema is
+declared once in ``schema.METADATA``, and from 65 on it moves by Alembic revisions for both engines
+(``schema_revisions``): ``migrate`` runs this module's steps to 65, then stamps the home at the baseline
+and runs any revision it lacks, after the same verified backup.
 """
 
 from __future__ import annotations
@@ -56,15 +60,23 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import NamedTuple
 
-import sqlalchemy as sa
-
 from switchboard import reviews
 from switchboard.models import Room, room_slug
 from switchboard.redact import redact
+from switchboard.schema import SCHEMA_BASELINE
 
 log = logging.getLogger("switchboard.db")
 
+# The schema this release makes: the newest Alembic revision's (``schema_revisions``; a test holds the two
+# equal). The steps below end at ``SCHEMA_BASELINE`` (65), and every later version is a revision.
 SCHEMA_VERSION = 65
+
+
+def last_step() -> int:
+    """Where this module's steps end: the baseline, or ``SCHEMA_VERSION`` when that is lower (a step's
+    test lowers it to stop the steps at the version before its own)."""
+    return min(SCHEMA_VERSION, SCHEMA_BASELINE)
+
 
 # ``reviews.held_fixes`` (#984, DESIGN.md §37.20): the column's text, which the fresh schema and the step from
 # 63 both use, since an ALTER leaves the table's text as ``..., <column>`` and a fresh one must read the same.
@@ -1763,7 +1775,7 @@ def _steps(frm: int) -> list[MigrationStep]:
     }
     out = []
     v = frm
-    while v < SCHEMA_VERSION:
+    while v < last_step():
         step = all_steps[v]
         out.append(step)
         v = step.to
@@ -1857,17 +1869,6 @@ SCHEMA_STATEMENTS = [
     *WEBHOOKS_DDL,
     *ROOM_COORDINATORS_DDL,
 ]
-
-# The schema as SQLAlchemy MetaData, for a store on Postgres (§4.1, #1018). It grows a table at a time
-# as the store's areas are ported; today it is ``meta`` alone, and a test holds each table here to the
-# columns SQLite's DDL above gives it. SQLite's schema still comes from the statements above.
-METADATA = sa.MetaData()
-META = sa.Table(
-    "meta",
-    METADATA,
-    sa.Column("key", sa.Text, primary_key=True),
-    sa.Column("value", sa.Text, nullable=False),
-)
 
 
 def connect(path: str | os.PathLike, *, readonly: bool = False) -> sqlite3.Connection:
@@ -2016,12 +2017,12 @@ def _migrate(con: sqlite3.Connection, backup_to: str | os.PathLike | None, frm: 
     counts. Any failure rolls back and leaves the database as it was."""
     if backup_to is None:
         raise SchemaError(
-            f"schema version {frm} needs a migration to version {SCHEMA_VERSION}, and a migration"
+            f"schema version {frm} needs a migration to version {last_step()}, and a migration"
             " needs a backup path"
         )
     old_tables = tables_of(frm)
     dest, counts = backup_verified(con, backup_to, tables=old_tables)
-    log.warning("schema migration %d -> %d: backup written to %s", frm, SCHEMA_VERSION, dest.name)
+    log.warning("schema migration %d -> %d: backup written to %s", frm, last_step(), dest.name)
     # a rewrite zeroes the bytes it replaces, and leaves none in a free page (#890)
     secure = con.execute("PRAGMA secure_delete").fetchone()[0]
     con.execute("PRAGMA secure_delete=ON")
@@ -2069,11 +2070,11 @@ def _migrate(con: sqlite3.Connection, backup_to: str | os.PathLike | None, frm: 
         empty = {t: moved.get(t, 0) for t in made}  # a new table holds only what a move put in it
         if after != {t: counts[t] + moved.get(t, 0) for t in survivors} or row_counts(con, made) != empty:
             raise SchemaError(f"row counts changed in the migration ({after} != {counts})")
-        if schema_version(con) != SCHEMA_VERSION:
-            raise SchemaError(f"the migration did not set schema version {SCHEMA_VERSION}")
+        if schema_version(con) != last_step():
+            raise SchemaError(f"the migration did not set schema version {last_step()}")
         # always owed by the upgrade to 55 or 56, whatever survives: a room deleted before the upgrade left
         # its board's text in free pages or the log (DESIGN §28.6), and cleaning rows cannot reach that
-        owed = (SCHEMA_VERSION >= 55 and frm < 55) or (SCHEMA_VERSION >= 56 and frm < 56)
+        owed = (last_step() >= 55 and frm < 55) or (last_step() >= 56 and frm < 56)
         if owed:
             # a rewrite can't zero what earlier edits left in free pages: a VACUUM after the commit does,
             # and this row (written with it, after the counts above) says it is still owed
@@ -2087,13 +2088,13 @@ def _migrate(con: sqlite3.Connection, backup_to: str | os.PathLike | None, frm: 
             ) from None
         if isinstance(e, sqlite3.Error):
             raise SchemaError(
-                f"migration to schema version {SCHEMA_VERSION} failed: {e} (the database is"
+                f"migration to schema version {last_step()} failed: {e} (the database is"
                 f" unchanged, still schema version {frm}; backup: {dest.name})"
             ) from e
         raise
     con.execute("COMMIT")
     con.execute(f"PRAGMA secure_delete={int(secure)}")
-    log.warning("schema migration %d -> %d done", frm, SCHEMA_VERSION)
+    log.warning("schema migration %d -> %d done", frm, last_step())
     return dest  # the cleanup it owes is finished by ``migrate``, once for the start
 
 
@@ -2132,20 +2133,29 @@ def finish_review_clean(con: sqlite3.Connection) -> bool:
 
 def migrate(con: sqlite3.Connection, backup_to: str | os.PathLike | None = None) -> int:
     """Create the full schema on an empty database, migrate an older one (after a
-    verified backup to ``backup_to``, never overwritten), refuse unknown versions."""
+    verified backup to ``backup_to``, never overwritten), refuse unknown versions.
+    This module's steps end at the baseline (65); then the home is stamped at the Alembic baseline and
+    runs every revision it lacks, after a backup unless one was just taken (``schema_revisions``, §4.2)."""
+    from switchboard import schema_revisions  # it imports this module
+
+    target = last_step()
     with tx(con):
         v = schema_version(con)
+        fresh = v is None
         if v is None:
             for stmt in SCHEMA_STATEMENTS:
                 con.execute(stmt)
-            con.execute(
-                "INSERT INTO meta(key, value) VALUES('schema_version', ?)",
-                (str(SCHEMA_VERSION),),
-            )
-            return SCHEMA_VERSION
-    if 1 <= v < SCHEMA_VERSION:
+            con.execute("INSERT INTO meta(key, value) VALUES('schema_version', ?)", (str(target),))
+            v = target
+    stepped = False
+    if 1 <= v < target:
         _migrate(con, backup_to, v)
+        stepped = True
         v = schema_version(con)
+    if v is None or not target <= v <= SCHEMA_VERSION:
+        raise SchemaError(f"database schema version {v} is not supported (expected {SCHEMA_VERSION})")
+    if target == SCHEMA_BASELINE:  # below it only in a step's own test, which stops short of the revisions
+        v = schema_revisions.upgrade_sqlite(con, backup_to=backup_to, backed_up=fresh or stepped)
     if v != SCHEMA_VERSION:
         raise SchemaError(f"database schema version {v} is not supported (expected {SCHEMA_VERSION})")
     finish_review_clean(con)  # owed by an upgrade whose checkpoint was busy or whose VACUUM failed
