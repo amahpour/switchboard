@@ -202,6 +202,7 @@ def run_foreground(
             before_lock=pin_btime,
             after_lock=lambda: setup_logging(paths, stdout=log_stdout),
             on_restored=restored_note,
+            from_another_server=os.environ.get(backup.ANOTHER_SERVER_ENV) == "1",
         )
     except homelock.HomeBusy:
         print("switchboard: another broker already runs from this home", file=sys.stderr)

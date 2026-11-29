@@ -47,6 +47,7 @@ import logging
 import math
 import os
 import re
+import secrets
 import sqlite3
 import time
 from collections.abc import Callable, Iterator
@@ -2151,6 +2152,23 @@ def delete_backup_path(db_path: str | os.PathLike, room: Room) -> Path:
     ``.<epoch>-<n>`` (``_create_backup_file``)."""
     p = Path(db_path)
     return p.with_name(f"{p.name}.delete-{room_slug(room.display_name)}-{room.id}.bak")
+
+
+def ensure_instance_id(con: sqlite3.Connection) -> str:
+    """The home's instance id (DESIGN.md §57.3): made once, the first time the broker opens its
+    database (the daemon and the app's lifespan call this), as a ``meta`` row (a row, so no
+    schema bump), and never changed after, but by a restore that installs another server's archive."""
+    with tx(con):
+        row = con.execute("SELECT value FROM meta WHERE key='instance_id'").fetchone()
+        if row and re.fullmatch(r"[0-9a-f]{32}", str(row[0])):
+            return str(row[0])
+        made = secrets.token_hex(16)
+        con.execute(
+            "INSERT INTO meta(key, value) VALUES('instance_id', ?)"
+            " ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (made,),
+        )
+        return made
 
 
 def open_db(path: str | os.PathLike) -> sqlite3.Connection:
