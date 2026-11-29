@@ -4,6 +4,7 @@ refuses a Postgres store until #1018 is done."""
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import threading
 from pathlib import Path
@@ -133,8 +134,8 @@ def test_open_db_through_the_engine_is_the_connection_it_always_was(tmp_path: Pa
         finally:
             plain.close()
         assert _shape(con)["file"] == path.resolve()
-        assert "regexp" not in _shape(con)["functions"]  # type: ignore[operator]
-        assert con.execute("SELECT floor(-2.5)").fetchone()[0] == -3.0
+        # SQLAlchemy's stock SQLite dialect adds a regexp function and replaces floor with Python's
+        assert not {"regexp", "floor"} & _shape(con)["functions"]  # type: ignore[operator]
         out: list[object] = []
         t = threading.Thread(target=lambda: out.append(con.execute("SELECT 1").fetchone()[0]))
         t.start()
@@ -241,6 +242,14 @@ def test_a_postgres_row_reads_by_name_and_position() -> None:
 def test_a_postgres_engine_is_only_for_a_postgres_url(tmp_path: Path) -> None:
     with pytest.raises(ValueError):
         store_engine.postgres_engine(store_engine.resolve("", tmp_path / "switchboard.db"))
+
+
+@pytest.mark.postgres
+def test_a_postgres_url_makes_a_psycopg_engine(tmp_path: Path) -> None:
+    """Making the engine imports psycopg, which only the `postgres` extra installs: the CI job that has
+    it runs this (and fails it without the driver, SWITCHBOARD_REQUIRE_POSTGRES=1); elsewhere it skips."""
+    if os.environ.get("SWITCHBOARD_REQUIRE_POSTGRES") != "1":
+        pytest.importorskip("psycopg")
     engine = store_engine.postgres_engine(store_engine.resolve(PG, tmp_path / "x.db"))
     try:
         assert engine.dialect.name == "postgresql" and engine.dialect.driver == "psycopg"
