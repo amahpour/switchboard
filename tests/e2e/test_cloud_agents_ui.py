@@ -1,7 +1,8 @@
-"""Cloud agents in the page (#1054, DESIGN.md §49.16): the admin's switch in Settings → Agents, a cloud agent's
-token made there with its own connect steps, and a room's "Cloud agents may join" in Wake settings, which Save
-types as the person's own ``/room cloud on|off``. Each is offered only while the admin's switch is on. A
-console error, a page error or a CSP violation fails the test, through the watcher in ``test_web_ui.UI``.
+"""Cloud agents in the page (#1054, DESIGN.md §49.16): the admin's switch in Settings → Agents, a cloud
+agent's token made there with its own connect steps, and a room's "Cloud agents may join" in Wake settings,
+which Save types as the person's own ``/room cloud on|off``. Each is offered only while the admin's switch is
+on. A console error, a page error or a CSP violation fails the test, through the watcher in
+``test_web_ui.UI``.
 """
 
 from __future__ import annotations
@@ -32,8 +33,8 @@ def test_the_admin_turns_cloud_agents_on_and_makes_a_cloud_agents_token(
     calls: InProcBroker,  # noqa: F811
     scheme: str,
 ) -> None:
-    """Settings → Agents has the admin's Cloud agents box, off; the token form offers no cloud token until Save
-    turns it on. Then a token made with "For a cloud agent" ticked shows the MCP address and the bearer
+    """Settings → Agents has the admin's Cloud agents box, off; the token form offers no cloud token until
+    Save turns it on. Then a token made with "For a cloud agent" ticked shows the MCP address and the bearer
     header to give the client, not the coding agents' steps, and its row says it is a cloud agent's. Fails if
     a cloud token can be asked for while cloud agents are off, or the new token's steps are a coding
     agent's."""
@@ -48,7 +49,8 @@ def test_the_admin_turns_cloud_agents_on_and_makes_a_cloud_agents_token(
 
     box.check()
     page.click("#settings-cloud-save")
-    expect(page.locator("#settings-cloud-status")).to_have_text("Saved. Cloud agents may join rooms that allow them.")
+    saved = "Saved. Cloud agents may join rooms that allow them."
+    expect(page.locator("#settings-cloud-status")).to_have_text(saved)
     cloud = page.get_by_label("For a cloud agent")
     expect(cloud).not_to_be_checked()
     page.fill("#agent-token-device", "phone-chat")
@@ -73,10 +75,10 @@ def test_a_rooms_wake_settings_let_cloud_agents_in_only_while_the_admin_has_them
     ui: UI,
     calls: InProcBroker,  # noqa: F811
 ) -> None:
-    """With the admin's switch off, Wake settings has no Cloud agents box. On, the box is there, unticked, with
-    its hint; Save types the person's own command, the room's log names who did it, and a second page sees
-    the box ticked. On a phone the dialog with the box stays inside the screen. Fails if a room can be opened
-    to cloud agents while they are off, or the box doesn't follow the room."""
+    """With the admin's switch off, Wake settings has no Cloud agents box. On, the box is there, unticked,
+    with its hint; Save types the person's own command, the room's log names who did it, and a second page
+    sees the box ticked. On a phone the dialog with the box stays inside the screen. Fails if a room can be
+    opened to cloud agents while they are off, or the box doesn't follow the room."""
     _admin(calls, False)
     assert _post(calls, "/api/rooms", {"name": "#handoff"}).status_code == 200
     page = _open(ui, calls, room="handoff")

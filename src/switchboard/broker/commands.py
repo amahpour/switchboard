@@ -1386,8 +1386,10 @@ def _coordinator(cmd: Command, room: Room, actor: Actor, svc: "RoomService") -> 
     if member is None:
         raise CommandError("not_found", f"no such member in {room.name}: {target}")
     if member.harness == cloud_agents.HARNESS:
-        # a cloud agent runs no command (§49.16): it reads the web, and a room action is a person's to hand out
-        raise CommandError("forbidden", f"{member.name} is a cloud agent: a cloud agent can't be a coordinator")
+        # a cloud agent runs no command (§49.16): it reads the web; a room action is a person's
+        raise CommandError(
+            "forbidden", f"{member.name} is a cloud agent: a cloud agent can't be a coordinator"
+        )
     if current is not None and current.membership_id == member.membership_id and current.actions == actions:
         return Result(True, f"{member.name} is already the coordinator with those actions")
     store.set_coordinator(room.id, member.membership_id, actions, who, actor.person_id)

@@ -161,7 +161,8 @@ def test_a_cloud_agent_is_refused_until_both_switches_are_on(build: InProcBroker
         assert members(build, "#build") == {"chat-1": ("cloud", "phone-chat")}
         room = build.on_loop(build.state.store.get_room, "#build")
         (member,) = build.on_loop(build.state.store.members, room.id)
-        assert member.status == "idle" and member.tier == "cloud"  # never "starting": no hook will say otherwise
+        # never "starting": no hook will ever say otherwise
+        assert member.status == "idle" and member.tier == "cloud"
         listed = cloud.call("rooms")["text"]
         assert "#build" in listed and "#ops" not in listed
         # the other room is still shut to it, and says so as a missing room does

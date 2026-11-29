@@ -582,7 +582,7 @@ class AgentService:
         # a harness whose status comes from its sinks (the test agent) starts busy, as does a
         # session whose hooks were already seen: its next hook or wait() says otherwise
         if h == cloud_agents.HARNESS:
-            # a cloud agent has no hooks to report a state (§49.16): between its calls it is idle, never starting
+            # a cloud agent has no hooks to report a state (§49.16): between its calls it is idle
             fields.update(status="idle", status_at=now, status_src="join")
         elif adapter.sink_status or (existing is not None and existing.hooks_seen_at is not None):
             fields.update(status="busy", status_at=now, status_src="join")
