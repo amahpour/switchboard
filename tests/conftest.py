@@ -29,6 +29,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import gc
 import os
 import shutil
@@ -492,7 +493,8 @@ class InProcBroker:
     def start(self) -> "InProcBroker":
         import uvicorn
 
-        from switchboard.broker.app import create_app
+        from switchboard.broker import oidc
+        from switchboard.broker.app import RESET_OWNER_ENV, create_app
         from switchboard.broker.daemon import loopback_listener
         from switchboard.broker.restarts import BrokerServer
 
@@ -500,6 +502,11 @@ class InProcBroker:
         self.port = tcp.getsockname()[1]
         self.tcp = tcp
         origin = self.web_origin(self.port) if callable(self.web_origin) else self.web_origin
+        # the daemon's part (#1019): it reads the environment and hands what it read to the app
+        oidc_config = None
+        if origin is not None and origin.public:
+            with contextlib.suppress(ValueError):
+                oidc_config = oidc.from_env()
         self.app = create_app(
             self.paths,
             self.cfg,
@@ -508,6 +515,8 @@ class InProcBroker:
             port=self.port,
             clock=self.clock,
             web_origin=origin,
+            reset_owner=os.environ.get(RESET_OWNER_ENV) or None,
+            oidc_config=oidc_config,
         )
         self.server = BrokerServer(
             uvicorn.Config(

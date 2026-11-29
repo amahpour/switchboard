@@ -6,8 +6,9 @@
   switchboard/__init__.py, and the wheel's metadata saying the same;
 - the wheel carries what a running broker reads from its own package: the web UI's files and
   the table of hook replies (`broker/hook_replies.py`);
-- the sdist carries only what builds the wheel (src/switchboard, pyproject.toml) and the README,
-  LICENSE and CHANGELOG: not the screenshots, the docs or the tests;
+- the sdist carries only what builds the wheel (src/switchboard, pyproject.toml) and the README
+  and LICENSE: not the screenshots, the docs, the tests or the CHANGELOG (it grows with every
+  release, and the project's metadata links it);
 - the wheel installs into a fresh environment, and its `switchboard --version` says the version.
 
 CI runs it on every pull request (the lint job) and release.yml before an upload. Standard
@@ -41,7 +42,6 @@ SDIST_MAY = (
     "PKG-INFO",
     "README.md",
     "LICENSE",
-    "CHANGELOG.md",
     ".gitignore",
 )
 SDIST_MAX_BYTES = 4_000_000  # it was 11 MB with docs/media and the tests in it
