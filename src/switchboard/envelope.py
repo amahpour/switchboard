@@ -102,7 +102,15 @@ def defang(text: str) -> str:
     return _YK_RE.sub("yk_:", text)
 
 
-TRUNC_NOTE = "read() shows full"
+def whole_call(room: str, message_id: int) -> str:
+    """The call that shows one message whole: the form the catch-up line names (#300, #1016).
+    ``before`` is exclusive, so ``id + 1`` with ``limit=1`` answers with that message alone."""
+    return f'read("{_word(room)}", before={int(message_id) + 1}, limit=1)'
+
+
+def cut_note(room: str, message_id: int) -> str:
+    """The note on a cut text: how to see it whole, with the room and the id filled in."""
+    return f"{whole_call(room, message_id)} shows it whole"
 
 
 def visible(text: str) -> str:
@@ -110,7 +118,7 @@ def visible(text: str) -> str:
     return defang(clean(text))
 
 
-def sanitize(text: str, limit: int | None = ITEM_LIMIT, note: str = TRUNC_NOTE) -> str:
+def sanitize(text: str, limit: int | None = ITEM_LIMIT, note: str = "") -> str:
     """Agent-facing rendering of one untrusted string, as a JSON string literal.
 
     Steps: NFKC; drop control/format characters; defang ``yk:``; truncate to
@@ -239,7 +247,7 @@ def render_item(item: Any, recipient: str, room: str, *, inline: bool, limit: in
     if getattr(item, "reminded", False):
         parts.append("reminder=yes")  # the watchdog: an @mention of you, still unanswered
     if inline:
-        parts.append(f"text={sanitize(item.text, limit)}")
+        parts.append(f"text={sanitize(item.text, limit, cut_note(room, item.message_id))}")
     else:
         parts.append(f'text=({NOT_SHOWN}; call read("{_word(room)}"))')
     return " ".join(parts)
@@ -492,9 +500,11 @@ def inline_flags(
     return out
 
 
-def render_catchup_line(msg: Any, recipient: str, *, limit: int | None = ITEM_LIMIT) -> str:
+def render_catchup_line(
+    msg: Any, recipient: str, *, limit: int | None = ITEM_LIMIT, room: str | None = None
+) -> str:
     """One chat message as a catch-up list line: who said it, what kind of sender it is, when and
-    its text, cut to ``limit`` characters."""
+    its text, cut to ``limit`` characters. With ``room``, a cut says the call that shows it whole."""
     kind = msg.sender_kind
     parts = [
         f"- id={int(msg.id)}",
@@ -510,7 +520,7 @@ def render_catchup_line(msg: Any, recipient: str, *, limit: int | None = ITEM_LI
     if msg.reply_to:
         parts.append(f"reply_to={int(msg.reply_to)}")
     # catch-up is history, not a delivery: read() won't repeat it
-    parts.append(f"text={sanitize(msg.text, limit, note='')}")
+    parts.append(f"text={sanitize(msg.text, limit, cut_note(room, msg.id) if room is not None else '')}")
     return " ".join(parts)
 
 
@@ -557,7 +567,10 @@ def render_history(*, room: str, recipient: str, messages: Sequence[Any], earlie
     if not messages:
         return f"[switchboard] {r}: no earlier messages."
     lines = [f"[switchboard] {r}: {_n(len(messages), 'message', 'messages')}, oldest first. {PEER_WARNING}"]
-    lines.extend(render_catchup_line(m, recipient) for m in messages)
+    # a read of one message shows it whole (#1016): it is no longer than say() let it be when it was said,
+    # whatever [delivery] max_msg_chars is now, so no cut can be the right one; a page keeps the usual cut
+    limit = None if len(messages) == 1 else ITEM_LIMIT
+    lines.extend(render_catchup_line(m, recipient, limit=limit, room=room) for m in messages)
     if earlier:
         what = _n(earlier, "earlier message", "earlier messages")
         lines.append(
@@ -575,7 +588,7 @@ def render_around(*, room: str, recipient: str, messages: Sequence[Any], around:
         return f"[switchboard] {r}: no such message in this room."
     head = f"{_n(len(messages), 'message', 'messages')} around {int(around)}, oldest first."
     lines = [f"[switchboard] {r}: {head} {PEER_WARNING}"]
-    lines.extend(render_catchup_line(m, recipient) for m in messages)
+    lines.extend(render_catchup_line(m, recipient, room=room) for m in messages)
     return "\n".join(lines)
 
 
@@ -590,7 +603,7 @@ def render_search(
     if not messages:
         return f"[switchboard] {r}: no messages match."
     lines = [f"[switchboard] {r}: {_n(len(messages), 'match', 'matches')}, newest first. {PEER_WARNING}"]
-    lines.extend(render_catchup_line(m, recipient) for m in messages)
+    lines.extend(render_catchup_line(m, recipient, room=room) for m in messages)
     if more:
         lines.append("more matches exist: use fewer or more specific words to narrow them.")
     lines.append(f'read("{r}", around=<id>) shows the messages around a match.')
@@ -725,7 +738,7 @@ def _render_join(
     lines.extend(render_pins(pins, screen_name, room))
     if catchup:
         lines.append(f"Recent messages, oldest first ({len(catchup)}).")
-        lines.extend(render_catchup_line(m, screen_name) for m in catchup)
+        lines.extend(render_catchup_line(m, screen_name, room=room) for m in catchup)
     elif not earlier:
         lines.append("No messages yet.")
     if earlier:

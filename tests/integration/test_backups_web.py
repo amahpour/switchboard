@@ -137,7 +137,7 @@ def test_background_backup_does_not_block_rooms_and_notices_reach_only_admins(
         copy.write_bytes(result.content)
         stage = tmp_path / "stage"
         stage.mkdir()
-        assert backup._unpack(copy, stage)["schema"]
+        assert backup._unpack(copy, stage)[0]["schema"]
         events = broker.on_loop(lambda: broker.state.store.recent_events(kinds=["backup"], limit=20))
         assert {e.data["what"] for e in events} >= {"started", "ready", "download"}
         assert all("person" in e.data and "id" in e.data for e in events)

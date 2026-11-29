@@ -1892,6 +1892,14 @@ class Store:
                 (key, value),
             )
 
+    INSTANCE_KEY = "instance_id"
+
+    def instance_id(self) -> str | None:
+        """This home's immutable instance id (§57.3), or None before ``db.ensure_instance_id`` ran (a
+        database an older release made)."""
+        v = self.meta_get(self.INSTANCE_KEY)
+        return v if v and re.fullmatch(r"[0-9a-f]{32}", v) else None
+
     def meta_delete(self, key: str) -> None:
         with db.tx(self.con):
             self.con.execute("DELETE FROM meta WHERE key=?", (key,))
