@@ -48,6 +48,29 @@ PORTED = {
     # (#1027, area A)
     # (end of area A)
     # (#1027, area B)
+    # agent tokens
+    "agent_token_add", "agent_tokens_of", "agent_token_for_device", "agent_token_by_id",
+    "agent_token_by_hash", "agent_token_revoke", "agent_token_revoke_id", "agent_token_used",
+    # MCP sessions
+    "mcp_session_opened", "mcp_session", "mcp_session_reopened", "mcp_session_forget",
+    # listener keys
+    "listener_key_claim", "listener_key", "listener_key_used", "listener_key_bind",
+    "listener_key_name_session", "listener_key_name_codex_session",
+    # OAuth clients
+    "oauth_client_add", "oauth_client", "oauth_client_count",
+    # agent avatars
+    "_icon_row", "agent_icon_set", "agent_icon", "agent_icons", "agent_icon_reset",
+    # broker settings
+    "setting_get", "setting_set", "setting_delete", "settings_with_prefix", "settings_replace_prefix",
+    # webhooks
+    "webhook_get", "webhook_people", "webhook_ids", "webhook_set", "_webhook_lane", "webhook_status_set",
+    "webhook_sent_keys", "webhook_keep_sent", "webhook_remove",
+    # files and their grants
+    "file_insert", "file_get", "stored_file_named", "backup_files", "file_ids_of_room", "room_stored_bytes",
+    "grant_insert", "grant_get", "grant_use", "bind_files", "bind_file_refs", "files_by_message",
+    "files_for_message", "file_mark_stored", "delete_file", "files_for_sweep", "delete_expired_grants",
+    # the report's Codex holds; whiteboards
+    "report_codex_hold_count", "board_load", "board_changes", "board_write",
     # (end of area B)
     # (#1027, area C)
     # (end of area C)
