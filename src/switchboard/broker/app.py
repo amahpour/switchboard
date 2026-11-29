@@ -289,6 +289,7 @@ def create_app(
         # reverse order: the calls and the MCP streams first, the store last.
         async with contextlib.AsyncExitStack() as stack:
             con = db.open_db(paths.db)  # a version-1 database is migrated here, after a backup (§27.6)
+            db.ensure_instance_id(con)  # the home's immutable id, made once (§57.3)
             state.store = Store(con, clock)
             stack.callback(_close_store, state)
             state.host.calls.register(state, state.store.count_open_meetings)

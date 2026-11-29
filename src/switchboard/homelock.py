@@ -82,6 +82,7 @@ def prepare(
     before_lock: Callable[[], None] | None = None,
     after_lock: Callable[[], None] | None = None,
     on_restored: Callable[[backup.Restored], None] | None = None,
+    from_another_server: bool = False,
 ) -> PreparedHome:
     """Take the home's lock and get the home ready, in the daemon's order: ``paths.ensure``,
     ``before_lock``, the lock (``HomeBusy`` when held), ``after_lock``, a pending restore
@@ -96,17 +97,21 @@ def prepare(
     try:
         if after_lock is not None:
             after_lock()
-        restored = backup.restore_pending(paths, hostname)
+        restored = backup.restore_pending(paths, hostname, from_another_server=from_another_server)
         if restored and on_restored is not None:
             on_restored(restored)
-        db.open_db(paths.db).close()
+        con = db.open_db(paths.db)
+        try:
+            db.ensure_instance_id(con)  # the home's immutable id, made once (§57.3)
+        finally:
+            con.close()
     except BaseException:
         lock.release()
         raise
     return PreparedHome(paths, lock, restored)
 
 
-async def prepare_async(paths: Paths, hostname: str, **kwargs: Callable[..., None] | None) -> PreparedHome:
+async def prepare_async(paths: Paths, hostname: str, **kwargs: object) -> PreparedHome:
     """``prepare`` on a worker thread, so a large migration doesn't hold the host's loop. A thread can't
     be stopped, so a cancel while it runs doesn't drop what it took: once the thread finishes, the home
     it prepared is released (its lock first of all), instead of staying locked until the process ends."""
