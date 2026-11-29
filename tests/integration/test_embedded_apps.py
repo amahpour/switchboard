@@ -56,7 +56,7 @@ def test_two_apps_in_one_process_leave_the_process_alone(
     root.addHandler(sentinel)
     handlers = list(root.handlers)
     before_umask = os.umask(0o022)
-    prints: list[str] = []
+    claimed: list[str] = []
 
     async def go() -> list[tuple[str | None, str | None, str | None]]:
         seen = []
@@ -67,13 +67,13 @@ def test_two_apps_in_one_process_leave_the_process_alone(
                 AllowAllHumans(),
                 True,
                 web_origin=WebOrigin.parse("https://sb.example.com"),
+                claim_out=claimed.append,
             )
             for h in two_homes
         ]
         async with running(apps[0]) as s0, running(apps[1]) as s1:
             for s in (s0, s1):
                 seen.append((s.store.reset_owner_applied(), s.cfg.human_name, s.store.owner_name()))
-                assert s.claim_out is not None
         return seen
 
     try:
@@ -84,7 +84,8 @@ def test_two_apps_in_one_process_leave_the_process_alone(
         os.umask(before_umask)
         root.removeHandler(sentinel)
     assert seen == [(None, "alice", None)] * 2
-    assert prints == []
+    # each fresh home is unclaimed: its one-time password went to its own app's callback, not stdout
+    assert len(claimed) == 2 and all("one-time password" in line for line in claimed)
 
 
 def test_the_app_prints_nothing_unless_given_a_claim_callback(
@@ -188,3 +189,32 @@ def test_the_daemon_reads_the_environment_and_hands_it_to_the_app(
     assert seen["oidc_config"] is not None and seen["oidc_config"].client_id == "id-for-test"
     seen["claim_out"]("one line")
     assert capsys.readouterr().out == "one line\n"
+
+
+def test_a_failed_start_unregisters_from_the_shared_call_cap(
+    two_homes: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A start that raises after the app registered its call counter (here in ``attachments.ensure``,
+    before the lifespan yields) leaves nothing in the HostPolicy's CallCap. Before the fix only a
+    failed ``rpc.start`` unregistered, so the dead app's store kept counting its open calls toward
+    every other app's ``[meeting] max_calls`` and kept its connection alive."""
+    from switchboard.files import Attachments
+
+    host = HostPolicy()
+
+    def boom(self: Any) -> None:
+        raise RuntimeError("start failed")
+
+    monkeypatch.setattr(Attachments, "ensure", boom)
+
+    async def go() -> None:
+        app = create_app(
+            Paths.from_home(two_homes[0]), Config(human_name="alice"), AllowAllHumans(), True, host=host
+        )
+        with pytest.raises(RuntimeError, match="start failed"):
+            async with running(app):
+                pass
+
+    asyncio.run(go())
+    assert host.calls.total() == 0
+    assert host.calls._counters == {}, "the failed app's counter stayed registered"
