@@ -49,6 +49,7 @@ def test_the_owner_makes_lists_and_revokes_a_token_on_a_desktop_broker(broker: I
             **{k: made[k] for k in ("id", "device", "created_at", "last_used_at")},
             "via": "token",
             "client": None,
+            "cloud": False,  # a coding agent's token unless made as a cloud agent's (§49.16)
         }
     ]
     st = broker.state
