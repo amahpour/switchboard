@@ -157,9 +157,10 @@ def test_a_redirect_off_the_list_is_refused_at_registration_and_at_authorization
     broker: InProcBroker, web: httpx.Client, connector: Agent
 ) -> None:
     """An https address that isn't on the list doesn't register, and one taken off the list after it
-    registered is refused at authorization: a 400 page with no Location, the consent API, Approve and Deny
-    all refuse, and no code is made. Fails if registration or authorization trusts what was stored at
-    registration instead of the list as it is now."""
+    registered is refused at the token exchange (for a code approved before) and at authorization: a 400 page
+    with no Location, the consent API, Approve and Deny all refuse, and no code is made. Fails if
+    registration, authorization or the exchange trusts what was stored at registration instead of the list as
+    it is now."""
     admin_switch(broker, True)
     assert set_list(broker, web, [CALLBACK]).status_code == 200
     other = Agent(connector.c, broker.base, redirect="https://chat.example.com/oauth/callback")
@@ -168,7 +169,13 @@ def test_a_redirect_off_the_list_is_refused_at_registration_and_at_authorization
     assert "admin" in r.json()["error_description"]
 
     assert connector.register().status_code == 201
+    early = approve(broker, web, connector, DEVICE)
+    assert early.status_code == 200, early.text
+    code = code_of(early.json()["redirect"], CALLBACK, connector.state)
     assert set_list(broker, web, ["https://claude.com/api/mcp/auth_callback"]).status_code == 200
+    t = connector.exchange(code)  # approved while it was on the list, swapped after it was taken off
+    assert t.status_code == 400 and t.json()["error"] == "invalid_grant", t.text
+    assert not web.get("/api/agent-tokens").json()["tokens"]
     q = connector.query()
     page = web.get("/oauth/authorize?" + q, follow_redirects=False)
     assert page.status_code == 400 and "location" not in page.headers
