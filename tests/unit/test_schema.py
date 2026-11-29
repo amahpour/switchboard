@@ -1,0 +1,555 @@
+"""The schema declared once as MetaData, and its Alembic baseline for both engines (DESIGN.md §4.2, #1025).
+
+Each engine's database is reflected through SQLAlchemy's inspector and brought to one shape (``Shape``):
+per table its columns (in order, with the type the engine names, NOT NULL, default and collation), primary
+key, foreign keys (with ON DELETE), uniques, indexes (with a partial index's WHERE) and CHECKs; and on
+SQLite what only SQLite has (AUTOINCREMENT, WITHOUT ROWID, the search index's objects). The MetaData is
+brought to the same shape for that engine, so a column, an index or a CHECK on one side only fails.
+"""
+
+from __future__ import annotations
+
+import re
+import shutil
+import sqlite3
+from collections import Counter
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import pytest
+import sqlalchemy as sa
+
+from switchboard import db, schema, schema_revisions
+
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "db"
+OLD_HOMES = sorted(FIXTURES.glob("v*.sql"))
+
+
+# ----------------------------------------------------------------------------------- one shape
+
+
+@dataclass(frozen=True)
+class Table:
+    columns: tuple[
+        tuple[str, str, bool, str | None, str | None], ...
+    ]  # name, type, not null, default, collation
+    pk: tuple[str, ...]
+    fks: frozenset[tuple[tuple[str, ...], str, tuple[str, ...], str]]
+    uniques: frozenset[tuple[str, ...]]
+    indexes: frozenset[tuple[str, tuple[str, ...], bool, str]]
+    checks: Any  # SQLite: the texts (a Counter); Postgres: how many (it rewrites a CHECK's text)
+    sqlite_flags: tuple[bool, bool] | None = None  # (AUTOINCREMENT, WITHOUT ROWID)
+
+
+Shape = dict[str, Table]
+
+
+def _ws(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _where(text: str | None) -> str:
+    """A partial index's WHERE as both engines report it: Postgres adds casts and parentheses."""
+    if text is None:
+        return ""
+    t = re.sub(r"::[a-z ]+", "", str(getattr(text, "text", text)).lower()).replace("<>", "!=")
+    return re.sub(r"[\s()]", "", t)
+
+
+def _default(raw: Any, pk: bool) -> str | None:
+    if raw is None:
+        return None
+    t = str(getattr(raw, "text", raw)).strip()
+    if pk and t.startswith("nextval("):
+        return None  # Postgres's sequence behind an integer key: SQLite's rowid
+    t = re.sub(r"::[a-z ]+$", "", t)
+    m = re.fullmatch(r"'(-?[0-9.]+)'", t)
+    return m.group(1) if m else t
+
+
+def _type(t: sa.types.TypeEngine, dialect: sa.Dialect) -> str:
+    plain = t._variant_mapping.get(dialect.name, t)  # with_variant's type for this engine, as created
+    if getattr(plain, "collation", None):
+        plain = plain.copy()
+        plain.collation = None
+    return plain.compile(dialect=dialect)
+
+
+def _collation(t: sa.types.TypeEngine) -> str | None:
+    c = getattr(t, "collation", None)
+    return c.lower() if c else None
+
+
+def metadata_shape(dialect: sa.Dialect) -> Shape:
+    """``schema.METADATA`` for one engine: what it creates there."""
+    out: Shape = {}
+    name = dialect.name
+    for t in schema.METADATA.sorted_tables:
+        pk = tuple(c.name for c in t.primary_key.columns)
+        uniques = {
+            tuple(c.name for c in u.columns) for u in t.constraints if isinstance(u, sa.UniqueConstraint)
+        }
+        uniques |= {(c.name,) for c in t.columns if c.unique}
+        indexes = set()
+        for ix in t.indexes:
+            w = ix.dialect_options[name]._non_defaults.get("where")
+            indexes.add((ix.name, tuple(c.name for c in ix.columns), bool(ix.unique), _where(w)))
+        checks = [_ws(str(c.sqltext)) for c in schema.checks_for(t, name)]
+        flags = None
+        if name == "sqlite":
+            opts = t.dialect_options["sqlite"]
+            flags = (bool(opts["autoincrement"]), opts["with_rowid"] is False)
+        out[t.name] = Table(
+            columns=tuple(
+                (
+                    c.name,
+                    _type(c.type, dialect),
+                    not c.nullable or c.primary_key,
+                    _default(c.server_default.arg if c.server_default is not None else None, c.primary_key),
+                    _collation(c.type),
+                )
+                for c in t.columns
+            ),
+            pk=pk,
+            fks=frozenset(
+                (
+                    tuple(e.parent.name for e in fk.elements),
+                    fk.referred_table.name,
+                    tuple(e.column.name for e in fk.elements),
+                    (fk.ondelete or "NO ACTION").upper(),
+                )
+                for fk in t.foreign_key_constraints
+            ),
+            uniques=frozenset(uniques),
+            indexes=frozenset(indexes),
+            checks=Counter(checks) if name == "sqlite" else len(checks),
+            sqlite_flags=flags,
+        )
+    return out
+
+
+def _sqlite_extras(con: sqlite3.Connection, table: str) -> tuple[dict[str, str], Any, Any, tuple[bool, bool]]:
+    """What the inspector leaves out on SQLite: a column's collation, ON DELETE, the uniques a column
+    declares, and the table's AUTOINCREMENT and WITHOUT ROWID."""
+    sql = con.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()[0]
+    collations = {m[0]: m[1].lower() for m in re.findall(r"\b(\w+) TEXT NOT NULL COLLATE (\w+)", sql)}
+    fks = frozenset(
+        ((r[3],), r[2], (r[4],), r[6].upper()) for r in con.execute(f"PRAGMA foreign_key_list({table})")
+    )
+    uniques = frozenset(
+        tuple(r[2] for r in con.execute(f"PRAGMA index_info({il[1]})"))
+        for il in con.execute(f"PRAGMA index_list({table})").fetchall()
+        if il[3] == "u"
+    )
+    return collations, fks, uniques, ("AUTOINCREMENT" in sql, "WITHOUT ROWID" in sql)
+
+
+def reflected_shape(engine: sa.Engine, con: sqlite3.Connection | None = None) -> Shape:
+    """A database as the inspector (and, on SQLite, ``con``'s pragmas) report it. Alembic's table and
+    SQLite's search index are left out: neither is in the MetaData."""
+    insp = sa.inspect(engine)
+    dialect = engine.dialect
+    sqlite = dialect.name == "sqlite"
+    out: Shape = {}
+    for name in insp.get_table_names():
+        if name == schema.ALEMBIC_TABLE or (sqlite and name in schema.SQLITE_ONLY_TABLES):
+            continue
+        pk = tuple(insp.get_pk_constraint(name)["constrained_columns"])
+        collations: dict[str, str] = {}
+        flags = None
+        if sqlite:
+            assert con is not None
+            collations, fks, uniques, flags = _sqlite_extras(con, name)
+        else:
+            fks = frozenset(
+                (
+                    tuple(f["constrained_columns"]),
+                    f["referred_table"],
+                    tuple(f["referred_columns"]),
+                    f["options"].get("ondelete", "NO ACTION").upper(),
+                )
+                for f in insp.get_foreign_keys(name)
+            )
+            uniques = frozenset(tuple(u["column_names"]) for u in insp.get_unique_constraints(name))
+        indexes = frozenset(
+            (
+                ix["name"],
+                tuple(ix["column_names"]),
+                bool(ix["unique"]),
+                _where(ix.get("dialect_options", {}).get(f"{dialect.name}_where")),
+            )
+            for ix in insp.get_indexes(name)
+            if "duplicates_constraint" not in ix
+        )
+        checks = [_ws(c["sqltext"]) for c in insp.get_check_constraints(name)]
+        out[name] = Table(
+            columns=tuple(
+                (
+                    c["name"],
+                    _type(c["type"], dialect),
+                    not c["nullable"] or c["name"] in pk,
+                    _default(c["default"], c["name"] in pk),
+                    collations.get(c["name"]) or _collation(c["type"]),
+                )
+                for c in insp.get_columns(name)
+            ),
+            pk=pk,
+            fks=fks,
+            uniques=uniques,
+            indexes=indexes,
+            checks=Counter(checks) if sqlite else len(checks),
+            sqlite_flags=flags,
+        )
+    return out
+
+
+def assert_same(got: Shape, want: Shape) -> None:
+    assert sorted(got) == sorted(want), "the tables differ"
+    for name in want:
+        assert got[name] == want[name], name
+
+
+def _between(text: str) -> str:
+    """``x BETWEEN a AND b`` as ``x >= a AND x <= b``. An old step wrote ``preferences``' two CHECKs the
+    second way and a fresh home has the first: the same CHECK, so an upgraded home is compared with it."""
+    return re.sub(r"(\w+(?:\(\w+\))?) BETWEEN (-?\w+) AND (-?\w+)", r"\1 >= \2 AND \1 <= \3", text)
+
+
+def sqlite_objects(con: sqlite3.Connection) -> dict[str, str]:
+    """Every object SQLite has, by name, with its text: the search index's view and triggers included."""
+    return {
+        f"{r[0]} {r[1]}": _ws(r[2] or "")
+        for r in con.execute(
+            "SELECT type, name, sql FROM sqlite_master WHERE name != ?", (schema.ALEMBIC_TABLE,)
+        )
+    }
+
+
+def sqlite_engine(path: Path) -> sa.Engine:
+    return sa.create_engine(f"sqlite:///{path}")
+
+
+def recorded(con: sqlite3.Connection) -> list[str]:
+    return [r[0] for r in con.execute(f"SELECT version_num FROM {schema.ALEMBIC_TABLE}")]
+
+
+def home_at_65(path: Path) -> None:
+    """A home as release 1.21.0 left it: schema 65 from db.py's statements, and no Alembic table."""
+    con = sqlite3.connect(path, isolation_level=None)
+    try:
+        con.execute("BEGIN")
+        for stmt in db.SCHEMA_STATEMENTS:
+            con.execute(stmt)
+        con.execute("INSERT INTO meta(key, value) VALUES('schema_version', '65')")
+        con.execute(
+            "INSERT INTO rooms(name, created_at, created_by, budget_per_hour, budget_remaining,"
+            " budget_window_start, hop_limit) VALUES('#build', 1, 'alice', 0, 0, 0, 20)"
+        )
+        con.execute("COMMIT")
+    finally:
+        con.close()
+
+
+def dump(path: Path) -> list[str]:
+    con = sqlite3.connect(path)
+    try:
+        return [line for line in con.iterdump() if schema.ALEMBIC_TABLE not in line]
+    finally:
+        con.close()
+
+
+# ------------------------------------------------------------------------------------- SQLite
+
+
+def test_a_fresh_sqlite_home_matches_the_metadata(tmp_path: Path) -> None:
+    """db.py's schema 65 and ``schema.METADATA`` are one schema: every table, column (in order, type,
+    NOT NULL, default, NOCASE), key, foreign key, unique, index and CHECK. Fails when a column, an
+    index or a CHECK is dropped from (or added to) either side alone."""
+    path = tmp_path / "switchboard.db"
+    con = db.open_db(path)
+    engine = sqlite_engine(path)
+    try:
+        assert_same(reflected_shape(engine, con), metadata_shape(engine.dialect))
+        # what is SQLite's alone is there, by name, and it is all the MetaData leaves out
+        objects = sqlite_objects(con)
+        for kind, names in schema.SQLITE_ONLY.items():
+            for n in names:
+                assert f"{kind} {n}" in objects, n
+        tables = {k.split(" ", 1)[1] for k in objects if k.startswith("table ")}
+        assert tables - set(schema.METADATA.tables) == {*schema.SQLITE_ONLY_TABLES, "sqlite_sequence"}
+        assert recorded(con) == [schema_revisions.BASELINE]
+    finally:
+        engine.dispose()
+        con.close()
+
+
+def test_the_shape_sees_a_dropped_column_index_and_check(tmp_path: Path) -> None:
+    """The comparison above is not blind: the same home differs from a copy of the MetaData that lacks
+    a column, an index or a CHECK, and from one whose name loses NOCASE."""
+    path = tmp_path / "switchboard.db"
+    con = db.open_db(path)
+    engine = sqlite_engine(path)
+    try:
+        got = reflected_shape(engine, con)
+        want = metadata_shape(engine.dialect)
+        t = want["memberships"]
+        for broken in (
+            Table(t.columns[:-1], t.pk, t.fks, t.uniques, t.indexes, t.checks, t.sqlite_flags),
+            Table(
+                t.columns, t.pk, t.fks, t.uniques, frozenset(list(t.indexes)[1:]), t.checks, t.sqlite_flags
+            ),
+            Table(
+                t.columns,
+                t.pk,
+                t.fks,
+                t.uniques,
+                t.indexes,
+                t.checks - Counter(["quiet IN (0, 1)"]),
+                t.sqlite_flags,
+            ),
+            Table(
+                tuple(c[:4] + (None,) for c in t.columns),
+                t.pk,
+                t.fks,
+                t.uniques,
+                t.indexes,
+                t.checks,
+                t.sqlite_flags,
+            ),
+        ):
+            assert got["memberships"] != broken
+    finally:
+        engine.dispose()
+        con.close()
+
+
+@pytest.mark.parametrize("fixture", OLD_HOMES, ids=lambda p: p.stem)
+def test_every_old_home_upgrades_to_a_fresh_homes_schema(tmp_path: Path, fixture: Path) -> None:
+    """An old release's home (``tests/fixtures/db``) runs db.py's steps to 65 after its verified
+    backup, is stamped at the baseline, and ends with exactly a fresh home's schema: the same shape and
+    every SQLite object's text, the search index included."""
+    fresh = tmp_path / "fresh.db"
+    db.open_db(fresh).close()
+    old = tmp_path / "switchboard.db"
+    con = sqlite3.connect(old)
+    con.executescript(fixture.read_text(encoding="utf-8"))
+    v = db.schema_version(con)
+    con.close()
+    assert v is not None and v < schema.SCHEMA_BASELINE
+    con = db.open_db(old)
+    fcon = db.connect(fresh)
+    e_old, e_fresh = sqlite_engine(old), sqlite_engine(fresh)
+    try:
+        assert (tmp_path / f"switchboard.db.v{v}.bak").is_file()
+        assert db.schema_version(con) == db.SCHEMA_VERSION
+        assert recorded(con) == [schema_revisions.BASELINE]
+        got, want = reflected_shape(e_old, con), reflected_shape(e_fresh, fcon)
+        for shape in (got, want):
+            for name, t in shape.items():
+                checks = Counter({_between(k): n for k, n in t.checks.items()})
+                shape[name] = Table(t.columns, t.pk, t.fks, t.uniques, t.indexes, checks, t.sqlite_flags)
+        assert_same(got, want)
+        assert {k: _between(v) for k, v in sqlite_objects(con).items()} == {
+            k: _between(v) for k, v in sqlite_objects(fcon).items()
+        }
+    finally:
+        e_old.dispose()
+        e_fresh.dispose()
+        fcon.close()
+        con.close()
+
+
+def test_a_home_at_65_is_stamped_and_nothing_else_changes(tmp_path: Path) -> None:
+    """A home a release before the baseline left at 65 is stamped, not rebuilt: its tables and rows are
+    byte for byte what they were, no backup is taken (nothing ran), and a second start finds it stamped."""
+    path = tmp_path / "switchboard.db"
+    home_at_65(path)
+    before = dump(path)
+    con = db.open_db(path)
+    try:
+        assert recorded(con) == [schema_revisions.BASELINE]
+        assert db.schema_version(con) == 65
+    finally:
+        con.close()
+    assert dump(path) == before
+    assert not list(tmp_path.glob("*.bak*"))
+    db.open_db(path).close()
+    assert dump(path) == before
+
+
+# ---------------------------------------------------------------- revisions after the baseline
+
+
+def test_this_release_is_its_newest_revision() -> None:
+    """``db.SCHEMA_VERSION`` is the newest revision's, every revision is ``schema_<N>`` one after the one
+    before it from the baseline, and the chain has one head: what makes an old binary's check right."""
+    script = schema_revisions.script()
+    revs = list(reversed(list(script.walk_revisions())))
+    assert revs[0].revision == schema_revisions.BASELINE and revs[0].down_revision is None
+    for prev, rev in zip(revs, revs[1:], strict=False):
+        assert schema_revisions.version_of(rev.revision) == schema_revisions.version_of(prev.revision) + 1
+        assert rev.down_revision == prev.revision
+    assert schema_revisions.head_version() == db.SCHEMA_VERSION
+    with pytest.raises(db.SchemaError):
+        schema_revisions.version_of("ae1027a6acf")
+
+
+NEXT = '''"""A stand-in for the next revision, in a copy of the revisions (tests/unit/test_schema.py)."""
+
+from alembic import op
+import sqlalchemy as sa
+
+from switchboard.schema_revisions import set_version
+
+revision = "schema_66"
+down_revision = "schema_65"
+branch_labels = None
+depends_on = None
+
+
+def upgrade() -> None:
+    op.add_column("rooms", sa.Column("topic", sa.Text(), nullable=False, server_default=""))
+    {fail}
+    set_version({version})
+
+
+def downgrade() -> None:
+    raise NotImplementedError
+'''
+
+
+def revisions_with_66(tmp_path: Path, *, fail: bool = False, version: int = 66) -> Path:
+    """The package's revisions copied, plus a schema 66 that adds ``rooms.topic``."""
+    loc = tmp_path / "revisions"
+    shutil.copytree(schema_revisions.SCRIPT_LOCATION, loc, ignore=shutil.ignore_patterns("__pycache__"))
+    body = NEXT.replace("{fail}", "raise RuntimeError('boom')" if fail else "").replace(
+        "{version}", str(version)
+    )
+    (loc / "versions" / "schema_66_topic.py").write_text(body, encoding="utf-8")
+    return loc
+
+
+def test_a_revision_runs_after_a_verified_backup_and_an_old_release_refuses_it(tmp_path: Path) -> None:
+    """A home at 65 meets revision 66: a verified 0600 ``.v65.bak`` first, then the revision and its
+    ``set_version`` in one transaction, so ``meta.schema_version`` is 66 and an older switchboard (this
+    one, whose newest is 65) refuses the database. Fails if a revision skipped the backup or left the
+    version an old binary checks behind."""
+    path = tmp_path / "switchboard.db"
+    db.open_db(path).close()
+    before = dump(path)
+    loc = revisions_with_66(tmp_path)
+    con = db.connect(path)
+    try:
+        bak = tmp_path / "switchboard.db.v65.bak"
+        assert schema_revisions.upgrade_sqlite(con, backup_to=bak, location=loc) == 66
+        assert (bak.stat().st_mode & 0o777) == 0o600 and dump(bak) == before
+        assert db.schema_version(con) == 66 and recorded(con) == ["schema_66"]
+        assert "topic" in {r[1] for r in con.execute("PRAGMA table_info(rooms)")}
+        # nothing is owed: a second run at 66 neither backs up nor changes anything
+        assert schema_revisions.upgrade_sqlite(con, backup_to=None, location=loc) == 66
+    finally:
+        con.close()
+    with pytest.raises(db.SchemaError, match="schema version 66 is not supported"):
+        db.open_db(path)
+
+
+def test_a_revision_needs_a_backup_path(tmp_path: Path) -> None:
+    path = tmp_path / "switchboard.db"
+    db.open_db(path).close()
+    con = db.connect(path)
+    try:
+        with pytest.raises(db.SchemaError, match="need a backup path"):
+            schema_revisions.upgrade_sqlite(con, backup_to=None, location=revisions_with_66(tmp_path))
+        assert db.schema_version(con) == 65
+    finally:
+        con.close()
+
+
+@pytest.mark.parametrize("fail", [True, False], ids=["raises", "forgets set_version"])
+def test_a_failed_revision_leaves_the_home_as_it_was(tmp_path: Path, fail: bool) -> None:
+    """A revision that raises, or one that forgets ``set_version``, rolls back whole: the home is still
+    65, stamped at the baseline, with its tables as they were; the backup it took stays."""
+    path = tmp_path / "switchboard.db"
+    db.open_db(path).close()
+    before = dump(path)
+    loc = revisions_with_66(tmp_path, fail=fail, version=65)
+    con = db.connect(path)
+    try:
+        with pytest.raises(db.SchemaError, match="still schema version 65"):
+            schema_revisions.upgrade_sqlite(con, backup_to=tmp_path / "switchboard.db.v65.bak", location=loc)
+        assert not con.in_transaction
+        assert db.schema_version(con) == 65 and recorded(con) == [schema_revisions.BASELINE]
+    finally:
+        con.close()
+    assert dump(path) == before and dump(tmp_path / "switchboard.db.v65.bak") == before
+
+
+def test_a_recorded_revision_that_disagrees_with_the_version_is_refused(tmp_path: Path) -> None:
+    """``alembic_version`` and ``meta.schema_version`` must name the same schema; when they don't (a
+    hand edit, a half-restored file), the home is refused rather than guessed at."""
+    path = tmp_path / "switchboard.db"
+    db.open_db(path).close()
+    con = sqlite3.connect(path, isolation_level=None)
+    con.execute("UPDATE alembic_version SET version_num='schema_66'")
+    con.close()
+    with pytest.raises(db.SchemaError, match="recorded revision is schema_66"):
+        db.open_db(path)
+
+
+# ------------------------------------------------------------------------------------ Postgres
+
+
+@pytest.mark.postgres
+def test_the_baseline_creates_the_metadatas_schema_on_postgres(postgres_engine: sa.Engine) -> None:
+    """On an empty Postgres database the baseline creates every table of the MetaData, as declared (the
+    types Postgres names: BIGINT, DOUBLE PRECISION, TEXT, BYTEA; the nocase collation; every key, index
+    and CHECK), records the revision and writes schema 65; a second upgrade does nothing."""
+    assert schema_revisions.upgrade_postgres(postgres_engine) == db.SCHEMA_VERSION
+    assert_same(reflected_shape(postgres_engine), metadata_shape(postgres_engine.dialect))
+    with postgres_engine.connect() as c:
+        assert c.execute(sa.text("SELECT version_num FROM alembic_version")).scalar() == "schema_65"
+        assert c.execute(sa.text("SELECT value FROM meta WHERE key='schema_version'")).scalar() == "65"
+    assert schema_revisions.upgrade_postgres(postgres_engine) == db.SCHEMA_VERSION
+
+
+def _insert(engine: sa.Engine, table: sa.Table, **values: Any) -> bool:
+    try:
+        with engine.begin() as c:
+            c.execute(table.insert().values(**values))
+    except sa.exc.IntegrityError:
+        return False
+    return True
+
+
+@pytest.mark.postgres
+def test_postgres_checks_what_sqlite_checks(postgres_engine: sa.Engine) -> None:
+    """The CHECKs written for each engine (SQLite's GLOB, Postgres's regular expression) accept and
+    refuse the same values, and NOCASE names collide as on SQLite."""
+    schema_revisions.upgrade_postgres(postgres_engine)
+    room = dict(
+        created_at=1,
+        created_by="alice",
+        budget_per_hour=0,
+        budget_remaining=0,
+        budget_window_start=0,
+        hop_limit=20,
+    )
+    assert _insert(postgres_engine, schema.ROOMS, id=1, name="#build", **room)
+    file = dict(
+        room_id=1, name="a.txt", uploader_name="alice", uploader_kind="human", state="pending", created_at=1
+    )
+    assert _insert(postgres_engine, schema.FILES, id="0123456789abcdef" * 2, **file)
+    assert not _insert(postgres_engine, schema.FILES, id="0123456789ABCDEF" * 2, **file)
+    assert not _insert(postgres_engine, schema.FILES, id="g" * 32, **file)
+    hook = dict(url="https://example.com/h", quiet_tz="UTC", quiet_always="")
+    assert _insert(postgres_engine, schema.WEBHOOKS, person=0, quiet_from="23:59", quiet_to="00:00", **hook)
+    for bad in ("24:00", "9:00", "23:60", "23:59\n"):
+        assert not _insert(
+            postgres_engine, schema.WEBHOOKS, person=1, quiet_from=bad, quiet_to="00:00", **hook
+        )
+    people = dict(handle=b"h1", created_at=1)
+    assert _insert(postgres_engine, schema.PEOPLE, name="Bob", **people)
+    assert not _insert(postgres_engine, schema.PEOPLE, name="bob", handle=b"h2", created_at=1)
+    with postgres_engine.connect() as c:
+        assert c.execute(sa.text("SELECT count(*) FROM people WHERE name = 'BOB'")).scalar() == 1

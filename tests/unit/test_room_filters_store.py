@@ -34,11 +34,14 @@ def plan(st: Store, sql: str, args: dict[str, object]) -> str:
     return " | ".join(r[3] for r in st.con.execute("EXPLAIN QUERY PLAN " + sql, args))
 
 
-def test_mentions_finds_exactly_what_home_addressed_to_accepts(st: Store) -> None:
+@pytest.mark.postgres
+def test_mentions_finds_exactly_what_home_addressed_to_accepts(store_on: Store) -> None:
     """Over 600 random lines in two rooms (people, agents, a call and notices; mentions of alice, @humans,
     someone else or nobody; replies to alice, to bob or to an agent; alice's own lines naming herself), the
     query returns, for alice, exactly the lines of her room that ``home.addressed_to`` accepts, newest first,
-    and none of the other room. Fails if the SQL and the one definition drift apart."""
+    and none of the other room, on either engine (#1026). Fails if the SQL and the one definition drift
+    apart."""
+    st = store_on
     rng = random.Random(914)
     r1 = st.create_room("#build", "alice", 60, 0).id
     r2 = st.create_room("#other", "alice", 60, 0).id

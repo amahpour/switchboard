@@ -108,7 +108,10 @@ def test_fresh_db_keeps_the_v4_person_columns(tmp_path: Path) -> None:
         c = {x[1]: x for x in columns(con, t)}[col]
         assert c[2] == "INTEGER" and c[3] == 0 and c[4] is None  # nullable, no default: NULL is the owner
     tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    assert set(NEW_TABLES) <= tables and tables - SEARCH_INDEX == set(db.TABLES) | {"sqlite_sequence"}
+    assert set(NEW_TABLES) <= tables and tables - SEARCH_INDEX == set(db.TABLES) | {
+        "sqlite_sequence",
+        "alembic_version",
+    }
     assert db.kept_tables(3) == db.kept(db.V3_TABLES) and db.kept_tables(4) == db.kept(db.V4_TABLES)
     assert backups(tmp_path / "switchboard.db") == []
 

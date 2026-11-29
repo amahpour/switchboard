@@ -82,13 +82,15 @@ def prepare(
     before_lock: Callable[[], None] | None = None,
     after_lock: Callable[[], None] | None = None,
     on_restored: Callable[[backup.Restored], None] | None = None,
+    from_another_server: bool = False,
 ) -> PreparedHome:
     """Take the home's lock and get the home ready, in the daemon's order: ``paths.ensure``,
     ``before_lock``, the lock (``HomeBusy`` when held), ``after_lock``, a pending restore
     (``on_restored`` is told), then the database created or migrated (after a verified backup,
-    §27.6). ``db.SchemaError`` and ``backup.BackupError`` propagate with the lock already released.
-    ``hostname`` is the one the broker will answer to (a restore warns when the archive's passkeys
-    belong to another)."""
+    §27.6) and given its instance id. ``db.SchemaError`` and ``backup.BackupError`` propagate with
+    the lock already released. ``hostname`` is the one the broker will answer to (a restore warns
+    when the archive's passkeys belong to another). ``from_another_server`` is the restore's own
+    (§57.3)."""
     paths.ensure()
     if before_lock is not None:
         before_lock()
@@ -96,10 +98,14 @@ def prepare(
     try:
         if after_lock is not None:
             after_lock()
-        restored = backup.restore_pending(paths, hostname)
+        restored = backup.restore_pending(paths, hostname, from_another_server=from_another_server)
         if restored and on_restored is not None:
             on_restored(restored)
-        db.open_db(paths.db).close()
+        con = db.open_db(paths.db)
+        try:
+            db.ensure_instance_id(con)  # the home's immutable id, made once (§57.3)
+        finally:
+            con.close()
     except BaseException:
         lock.release()
         raise

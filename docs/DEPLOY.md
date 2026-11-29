@@ -51,6 +51,8 @@ The image sets everything but the public URL.
 
 `SWITCHBOARD_PUBLIC_URL`, `SWITCHBOARD_LISTEN` and `SWITCHBOARD_PORT` are the environment versions of `switchboard start --public-url`, `--listen` and `--port`. `config.toml` can also set `public_url` and `listen`, and a flag or variable wins over it. `SWITCHBOARD_JOINLY_URL`, `SWITCHBOARD_MEETING_MAX_CALLS` and `SWITCHBOARD_MEETING_STT_MODEL` are the environment versions of `[meeting] joinly_url`, `[meeting] max_calls` and `[meeting] stt_model`, for a manifest that has no file on the volume to write; they win over the file too. The container runs `switchboard start --foreground --log-stdout`: logs go to stdout, where the platform collects them, instead of `logs/broker.log`.
 
+**Several switchboards under one parent domain.** If you run more than one, as sibling hosts (`acme.example.com` and `globex.example.com`), a page on one host can set a cookie for the parent domain with the same name as another's session cookie, and the browser may send that one instead. Put `host_cookies = true` under `[web]` in `config.toml` to name the session, device and sign-in ceremony cookies `__Host-<name>`: browsers accept those only when they are `Secure`, have `Path=/` and carry no `Domain`, so a sibling can't set them. It is off by default and does nothing on the desktop's `http://` address (a browser would refuse a `__Host-` cookie there). Turning it on or off signs everyone out once, since each side reads only its own name. The passkey's relying party stays the exact host.
+
 The admin's name in the rooms is `me` unless you set it. The easiest way is **Settings > Profile** in the web UI, which renames you at once and keeps it across restarts. `SWITCHBOARD_HUMAN_NAME` in the deployment (the Kubernetes and Compose files have it) fixes the name instead, and Settings can't change it while it's set; leave it out to rename from Settings. Or set `human_name` in `config.toml` in the home, then restart the container:
 
 ```bash
@@ -741,6 +743,11 @@ restores and compares all schema table counts and integrity before starting the 
    files are owned by the broker process, mode 0600, in a 0700 directory. The archive becomes
    `<name>.used`; later restarts ignore it. Older schemas migrate through the normal verified
    migration path at start. Keep the old folder until you have checked the restored broker.
+
+An archive made by a different switchboard (its instance id differs from the home's, which has
+started before) stops the start with a message naming the reason. To move a server onto this
+volume on purpose, set `SWITCHBOARD_RESTORE_FROM_ANOTHER_SERVER=1` for that one start, then
+remove it. A volume that never started has no id and accepts any archive.
 
 On a desktop or Docker host you can apply an archive by hand instead, with the broker stopped:
 
