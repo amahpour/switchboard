@@ -50,8 +50,10 @@ def test_a_stop_gives_uvicorn_a_limit_that_fits_under_switchboard_stop(tmp_home:
     assert restarts.DRAIN_S + restarts.GRACE_S < daemon.STOP_WAIT_S
 
 
-def test_a_call_the_stop_cancels_has_less_to_wait_for_than_the_stop_waits() -> None:
-    """A call the stop cancels still stops a share, leaves and closes its client, each wait cut to
-    CANCELLED_WAIT_S, and the stop waits CANCEL_JOIN_S for it: longer than the three together, so the store
-    closes after the call has ended its row (#1036). Fails if the cut grows past the stop's wait."""
+def test_a_call_the_stop_cancels_can_still_leave_inside_the_stops_wait() -> None:
+    """A call the stop cancels still tries to stop a share, leave and close its client, each wait cut to
+    CANCELLED_WAIT_S, and the stop waits up to CANCEL_JOIN_S for it: longer than the three together, so a
+    call whose joinly and MCP library do answer still leaves the meeting (#1036). The store does not rest on
+    this: the stop writes the call's end itself first (test_app_lifecycle.py). Fails if the cuts outgrow
+    the wait."""
     assert 3 * bridge.CANCELLED_WAIT_S < bridge.CANCEL_JOIN_S
