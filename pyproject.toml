@@ -32,6 +32,7 @@ dependencies = [
     # store_engine.py's compile cache reads three private attributes (TextClause._bindparams,
     # TypeEngine._isnull, SQLCompiler._bind_processors): check them when this pin moves
     "sqlalchemy==2.1.8",  # the store's one engine, Core only (store_engine.py, §4.1, #1018)
+    "alembic==1.20.1",  # the schema's revisions from 65 on, for both engines (schema.py, §4.2, #1025)
 ]
 
 [project.optional-dependencies]
