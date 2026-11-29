@@ -4,21 +4,13 @@ when each was posted, and answering one sticks, whatever state its delivery was 
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
 import store_rows
 from conftest import FakeClock
 
-from switchboard import db
 from switchboard.store import Store
 
 PR = "https://github.com/example/shop/pull/7"
-
-
-@pytest.fixture
-def store(tmp_path: Path, clock: FakeClock) -> Store:
-    return Store(db.open_db(tmp_path / "lines.db"), clock)
 
 
 def members(store: Store, room_id: int, *names: str) -> dict[str, int]:
@@ -64,13 +56,14 @@ def test_a_line_reaches_only_the_members_it_addresses(store_on: Store) -> None:
     assert states(store, m["grok-1"]) == {plain.id: "pending"}  # an ordinary say still reaches everyone
 
 
-def test_a_live_claim_the_line_names_still_reaches_its_holder(store: Store, clock: FakeClock) -> None:
+@pytest.mark.postgres
+def test_a_live_claim_the_line_names_still_reaches_its_holder(store_on: Store, clock: FakeClock) -> None:
     """A claim is a watch term (§8.1): its holder is addressed by a message that names it, a board's line
     too. Fails if addressed-only meant the @mentions alone."""
-    room = store.create_room("#build", "alice", 60, 0)
-    m = members(store, room.id, "codex-1", "claude-1", "grok-1")
-    store.move_claim(room.id, m["grok-1"], PR, 600)
-    msg = store.insert_message(
+    room = store_on.create_room("#build", "alice", 60, 0)
+    m = members(store_on, room.id, "codex-1", "claude-1", "grok-1")
+    store_on.move_claim(room.id, m["grok-1"], PR, 600)
+    msg = store_on.insert_message(
         room.id,
         sender_name="codex-1",
         sender_kind="agent",
@@ -80,20 +73,21 @@ def test_a_live_claim_the_line_names_still_reaches_its_holder(store: Store, cloc
         mentions=["claude-1"],
         addressed_only=True,
     )
-    [d] = store.deliveries(m["grok-1"])
+    [d] = store_on.deliveries(m["grok-1"])
     assert d["message_id"] == msg.id and d["mentioned"] == 1
 
 
-def test_open_lines_are_this_boards_with_a_current_member_still_holding_them(store: Store) -> None:
-    room = store.create_room("#build", "alice", 60, 0)
-    m = members(store, room.id, "codex-1", "claude-1", "grok-1")
-    board = store.open_review(room.id, PR, "", "claude-1")["id"]
-    other = store.open_review(room.id, PR.replace("/7", "/8"), "", "claude-1")["id"]
+@pytest.mark.postgres
+def test_open_lines_are_this_boards_with_a_current_member_still_holding_them(store_on: Store) -> None:
+    room = store_on.create_room("#build", "alice", 60, 0)
+    m = members(store_on, room.id, "codex-1", "claude-1", "grok-1")
+    board = store_on.open_review(room.id, PR, "", "claude-1")["id"]
+    other = store_on.open_review(room.id, PR.replace("/7", "/8"), "", "claude-1")["id"]
     first = line(
-        store, room.id, m["codex-1"], ["claude-1", "grok-1"], board, {"F1": "raised", "F2": "raised"}
+        store_on, room.id, m["codex-1"], ["claude-1", "grok-1"], board, {"F1": "raised", "F2": "raised"}
     )
-    line(store, room.id, m["codex-1"], ["claude-1"], other, {"F1": "raised"})
-    assert store.review_lines_open(room.id, board, 0.0) == [
+    line(store_on, room.id, m["codex-1"], ["claude-1"], other, {"F1": "raised"})
+    assert store_on.review_lines_open(room.id, board, 0.0) == [
         (
             first,
             [("F1", "raised"), ("F2", "raised")],
@@ -101,26 +95,27 @@ def test_open_lines_are_this_boards_with_a_current_member_still_holding_them(sto
             ["claude-1", "grok-1"],
         )
     ]
-    store.answer_deliveries([(m["grok-1"], first)])
-    store.end_membership(m["claude-1"], "leave")
-    assert store.review_lines_open(room.id, board, 0.0) == []  # one answered it, the other left
+    store_on.answer_deliveries([(m["grok-1"], first)])
+    store_on.end_membership(m["claude-1"], "leave")
+    assert store_on.review_lines_open(room.id, board, 0.0) == []  # one answered it, the other left
 
 
-def test_an_answered_line_stays_answered_through_its_batch_confirming_or_expiring(store: Store) -> None:
+@pytest.mark.postgres
+def test_an_answered_line_stays_answered_through_its_batch_confirming_or_expiring(store_on: Store) -> None:
     """A line can be answered while its batch is still offered (the move came before the hook that
     confirms it). Fails if the confirmation, or an expiry, put it back in context or pending, where the
     turn's end would bring it back as again=yes."""
-    room = store.create_room("#build", "alice", 60, 0)
-    m = members(store, room.id, "codex-1", "claude-1")
-    board = store.open_review(room.id, PR, "", "claude-1")["id"]
+    room = store_on.create_room("#build", "alice", 60, 0)
+    m = members(store_on, room.id, "codex-1", "claude-1")
+    board = store_on.open_review(room.id, PR, "", "claude-1")["id"]
     for end in ("confirm", "expire"):
-        msg = line(store, room.id, m["codex-1"], ["claude-1"], board, {"F1": "raised"})
-        b = store.create_batch(m["claude-1"], path="wait", kind="wake", items=[(msg, True)])
-        assert states(store, m["claude-1"])[msg] == "offered"
-        assert store.answer_deliveries([(m["claude-1"], msg)]) == 1
+        msg = line(store_on, room.id, m["codex-1"], ["claude-1"], board, {"F1": "raised"})
+        b = store_on.create_batch(m["claude-1"], path="wait", kind="wake", items=[(msg, True)])
+        assert states(store_on, m["claude-1"])[msg] == "offered"
+        assert store_on.answer_deliveries([(m["claude-1"], msg)]) == 1
         if end == "confirm":
-            store.confirm_batch(b.id, "test")
+            store_on.confirm_batch(b.id, "test")
         else:
-            store.expire_batch(b.id, "test")
-        assert states(store, m["claude-1"])[msg] == "handled", end
-    assert store.answer_deliveries([(m["claude-1"], msg)]) == 0  # handled already: nothing to do
+            store_on.expire_batch(b.id, "test")
+        assert states(store_on, m["claude-1"])[msg] == "handled", end
+    assert store_on.answer_deliveries([(m["claude-1"], msg)]) == 0  # handled already: nothing to do

@@ -3,18 +3,10 @@ confirmation and the cursor are test_store_delivery.py's, on both engines."""
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
 from conftest import FakeClock
 
-from switchboard import db
 from switchboard.store import Store
-
-
-@pytest.fixture
-def store(tmp_path: Path, clock: FakeClock) -> Store:
-    return Store(db.open_db(tmp_path / "y.db"), clock)
 
 
 def setup(store: Store):

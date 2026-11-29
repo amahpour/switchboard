@@ -468,7 +468,8 @@ COUNT_EVENTS = {
 }
 
 
-# ---- agents: participants, memberships, claims, coordinators, meetings, pins, the home page, ported (#1027)
+# ---- agents: participants, memberships, claims, coordinators, meetings, pins and the home page, ported
+# (#1027)
 # meetings (§52), and a call hosted on a person's machine (§54)
 MEETING_INSERT = text(
     "INSERT INTO meetings(room_id, state, started_at, started_by, platform)"
@@ -826,10 +827,10 @@ NAME_USED_BY_OTHER = text(
 MEMBERSHIP_KICKED = text(
     "SELECT 1 FROM memberships WHERE room_id=:room AND participant_id=:participant AND kicked=1 LIMIT 1"
 )
-# (end of area A)
 
 
-# ---- agent tokens, MCP sessions, listener keys, OAuth clients, icons, settings, webhooks, files, whiteboards, ported (#1027)
+# ---- agent tokens, MCP sessions, listener keys, OAuth clients, icons, settings, webhooks, files and
+# whiteboards, ported (#1027)
 # NULL person_id is the owner: ``IS ?`` is two statements, since Postgres can't type a bind only compared
 # with NULL. A live device name or a hash held already is no row (``agent_tokens_device``, the unique hash)
 AGENT_TOKEN_INSERT = text(
@@ -1077,7 +1078,6 @@ BOARD_CHANGES_TRIM = text(
     "DELETE FROM room_board_changes WHERE room_id=:room AND id NOT IN ("
     "SELECT id FROM room_board_changes WHERE room_id=:room ORDER BY seq DESC, id DESC LIMIT :keep)"
 )
-# (end of area B)
 
 
 # ---- the delivery engine: deliveries, batches and offers, ported (#1027)
@@ -1283,7 +1283,6 @@ LAST_DELIVERY_BEFORE = text(
 MEMBERSHIP_CURSOR = text(
     "UPDATE memberships SET cursor_id=CASE WHEN cursor_id>:top THEN cursor_id ELSE :top END WHERE id=:id"
 )
-# (end of area C)
 
 
 # ---- review boards, usage and the report, ported (#1027)
@@ -1618,9 +1617,6 @@ REPORT_OPEN_DELIVERIES = text(
 def _room_ids(room_ids: Sequence[int]) -> list[int]:
     """The ids of rooms a caller gave, ints only (a bool is not a room)."""
     return [i for i in room_ids if isinstance(i, int) and not isinstance(i, bool)]
-
-
-# (end of area D)
 
 
 class Store:
