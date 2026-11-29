@@ -749,7 +749,10 @@ class AgentService:
         """``command(room, text)`` (§50.2, #976): the room's coordinator runs one room command for the person
         who named it. ``RoomService.coordinator_command`` checks that it is the coordinator, that a ticked
         action allows the command and the hourly limit; its reply never holds the command's text."""
-        _p, m, room = self._member(conn, params)
+        p, m, room = self._member(conn, params)
+        if p.harness == cloud_agents.HARNESS:
+            # a cloud agent runs no command (§49.16), whatever role it was once given
+            raise ServiceError("forbidden", "a cloud agent runs no command")
         text = params.get("text")
         if not isinstance(text, str) or not text.strip() or len(text) > 500:
             raise ServiceError("bad_request", "text is one command, such as /room quiet on (500 characters)")

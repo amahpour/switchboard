@@ -280,6 +280,25 @@ def test_every_call_checks_the_room_again(build: InProcBroker, web: httpx.Client
         cloud.close()
 
 
+def test_a_cloud_agent_runs_no_command(build: InProcBroker, web: httpx.Client) -> None:
+    """A person can't name a cloud agent the room's coordinator, and its ``command`` tool is refused. Fails if
+    a cloud agent, which reads the web, could be handed a room action."""
+    admin_switch(build, True)
+    room_switch(web, build, "#build", True)
+    cloud = Cloud(build, make_token(build, "phone-chat", cloud=True)).start()
+    try:
+        assert cloud.call("join", room="#build", screen_name="chat-1")["ok"]
+        body = {"text": "/coordinator chat-1 quiet"}
+        r = web.post("/api/rooms/build/command", json=body, headers=build.write_headers())
+        assert r.status_code == 403 and "can't be a coordinator" in r.json()["message"], r.text
+        room = build.on_loop(build.state.store.get_room, "#build")
+        assert build.on_loop(build.state.store.coordinator, room.id) is None
+        got = cloud.call("command", room="#build", text="/room quiet on")
+        assert not got["ok"] and "runs no command" in got["error"], got
+    finally:
+        cloud.close()
+
+
 def test_a_cloud_agent_gets_no_hook_listener_key_or_hosted_call(
     build: InProcBroker, web: httpx.Client
 ) -> None:
