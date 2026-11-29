@@ -954,7 +954,7 @@ def _meeting(cmd: Command, room: Room, actor: Actor, svc: "RoomService") -> Resu
     # the call is refused here, before a row is written or the link goes anywhere. The count is across
     # every room, and the message gives only the numbers: the person may not see the rooms that hold them.
     limit = svc.cfg.meeting.max_calls
-    if svc.store.count_open_meetings() >= limit:
+    if svc.open_calls() >= limit:
         raise CommandError(
             "conflict",
             f"This broker follows at most {limit} {'call' if limit == 1 else 'calls'} at once, and that many"

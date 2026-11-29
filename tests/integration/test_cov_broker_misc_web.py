@@ -22,6 +22,7 @@ from websockets.exceptions import ConnectionClosed
 
 from switchboard.broker import web as webmod
 from switchboard.broker.auth import COOKIE_NAME
+from switchboard.broker.host import HostPolicy
 from switchboard.broker.hub import Hub, Subscriber
 
 
@@ -190,6 +191,7 @@ def ws_endpoint(hub: Hub) -> Any:
         store=types.SimpleNamespace(web_session_person=lambda h: None),  # the owner's session (§32)
         cfg=types.SimpleNamespace(human_name="alice"),
         hosted=False,  # a desktop broker: no people frame on connecting or leaving (#354)
+        host=HostPolicy(),
     )
     app = FastAPI()
     webmod.install(app, state)  # type: ignore[arg-type]

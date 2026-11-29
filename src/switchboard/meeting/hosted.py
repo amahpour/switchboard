@@ -302,7 +302,7 @@ class HostedCalls:
             raise ServiceError("conflict", f"This room already has a call. {END_OPEN_CALL}")
         if store.open_hosted_meeting_of(person_id) is not None:
             raise ServiceError("conflict", f"You already host a call. {END_OWN_CALL}")
-        if store.count_open_meetings() >= self.state.cfg.meeting.max_calls:
+        if self.state.open_calls() >= self.state.cfg.meeting.max_calls:
             raise ServiceError("conflict", "This broker is already following its maximum number of calls.")
         self._requests[room.id, person_id] = _Request(
             link.platform, link.url, self.state.clock.now() + REQUEST_TTL_S
@@ -425,7 +425,7 @@ class HostedCalls:
         if store.open_hosted_meeting_of(token.person_id) is not None:
             raise ServiceError("conflict", f"you already host a call. {END_OWN_CALL}")
         limit = cfg.meeting.max_calls
-        if store.count_open_meetings() >= limit:
+        if self.state.open_calls() >= limit:
             raise ServiceError(
                 "conflict",
                 f"This broker follows at most {limit} {'call' if limit == 1 else 'calls'} at once,"

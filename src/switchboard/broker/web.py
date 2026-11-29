@@ -254,9 +254,10 @@ def install(app: FastAPI, state: "BrokerState") -> None:
     # scrypt work (#182). Strangers share two workers and a bounded queue: a flood past it is
     # refused before any scrypt runs, so it can't grow without end. A browser the broker already
     # trusts (its device cookie, or a session's own check) has a worker of its own, so a flood
-    # under made-up names doesn't hold it up. One check at a time per guessing budget: every
+    # under made-up names doesn't hold it up. The semaphores are the host's, shared by every app in
+    # the process (broker/host.py). One check at a time per guessing budget: every
     # failure is counted before that budget's next try, so parallel guesses can't outrun it.
-    open_work, trusted_work = asyncio.Semaphore(2), asyncio.Semaphore(1)
+    open_work, trusted_work = state.host.password_work.open_work, state.host.password_work.trusted_work
     open_checks = [0]
     checking: set[str] = set()
 

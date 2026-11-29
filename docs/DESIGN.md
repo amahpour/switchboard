@@ -89,7 +89,7 @@ The broker sends `version` and `commit` in `GET /api/me` and `sys.status`. The s
 
 ## 2. Runtime layout
 
-**`SWITCHBOARD_HOME`** defaults to `~/.switchboard`, and `--home DIR` overrides it on every subcommand. Tests always use a temp dir. Every entry point calls `os.umask(0o077)`.
+**`SWITCHBOARD_HOME`** defaults to `~/.switchboard`, and `--home DIR` overrides it on every subcommand. Tests always use a temp dir. Every entry point (the CLI and `run_foreground`, not `create_app`, §3.1) calls `os.umask(0o077)`.
 
 ```
 $SWITCHBOARD_HOME/                0700
@@ -245,7 +245,8 @@ src/switchboard/
   adapters/base.py       Adapter, PullAdapter, Caps; the questions the engine asks of a harness (§9.1)
   adapters/https.py      claude@https, codex@https, cursor@https, devin@https: how a session over HTTPS is woken and what its hooks mean (§9.2 to §9.5, §49)
   adapters/testagent.py  the scripted test agent (test mode, --ack modes, §9.6)
-  broker/app.py          create_app(paths, cfg, peer_policy, test_mode) -> FastAPI (lifespan wires everything)
+  broker/app.py          create_app(paths, cfg, peer_policy, test_mode, ...) -> FastAPI (lifespan wires everything; no environment read, no process-wide step, §3.1)
+  broker/host.py         HostPolicy: what apps in one process may share (password-hash workers, the open-call count, §3.1)
   broker/web.py          REST routes (§5.5), static files, the WebSocket (hello, ping, and a board frame, §56)
   broker/auth.py         LoginTokens, Sessions, HostOriginGuard (pure ASGI), SecurityHeaders
   broker/rpc.py          RpcServer: framing, roles, METHODS table (§5.2)
@@ -317,6 +318,16 @@ Workflow: `uv python pin 3.13`, `uv sync`, `uv run pytest`. Pin fastmcp exactly 
 | `install …`, `remote …`, `satellite`, `join`, `mcp`, `hook` | – | retired (0.38.0, #385): one line, exit 2, whatever the arguments (§49.8) |
 | `uninstall claude\|codex\|cursor\|devin\|all [--dry-run] [--yes] [--user-home DIR] [--purge-hooks]` | – | removes what an old install wrote (§9.7, §23) |
 | `report --room '#build' [--since ISO\|--last 2h] [--json] [--out FILE]` | anon | §12.6 |
+
+### 3.1 `create_app` has no process-wide side effects (#1019)
+
+Another program may run one broker, or several, each with its own home, in one process (#1017). So `create_app` and its lifespan read no environment and change nothing about the process; what `switchboard start` needs is done by `run_foreground` (`broker/daemon.py`) and the CLI, which pass in what they read:
+
+- **The umask** (`0o077`) is set by the entry points (the CLI, `run_foreground`), not by the lifespan. Every directory the broker makes is `0700` (`Paths.ensure`), so a file inside is private whatever the umask.
+- **The environment:** `reset_owner` (`SWITCHBOARD_RESET_OWNER`, §31.5) and `oidc_config` (the `SWITCHBOARD_OIDC_*` variables, §38; read only behind a public URL, a bad one logged as off) are arguments. The owner's name is `cfg.human_name`, which `config.load` already set from `SWITCHBOARD_HUMAN_NAME`; `create_app` never reads the variable. Given nothing, an app resets no owner and has no Sign in with Google.
+- **The admin's one-time password** (§32.4) goes to the `claim_out` callback; the daemon's prints it to stdout, as before. An app given none writes nothing to stdout (the claim link in `run/test-claim-link` in test mode and the log line without the password are unchanged).
+- **The root logger:** `setup_logging` stays the daemon's, and the app only writes to its own `switchboard.*` loggers.
+- **`HostPolicy`** (`broker/host.py`, optional) is what apps in one process may share: the two semaphores that bound password-hash checks (§32.4) and a `CallCap`, which counts open calls across every app that registered its home (§52). `[meeting] max_calls` is compared with that count, so two apps on one machine can't each follow the whole number. An app given no policy makes its own, with today's values, so a standalone server is unchanged.
 
 ---
 
@@ -2178,7 +2189,7 @@ The v1 to v2 machinery (§4) runs as it is, generalized to steps: a verified 060
 **In the browser.** `webauthn.js`, shared by the claim page, the sign-in page and the app, is the one script that talks to `navigator.credentials`: it turns the broker's JSON options into what the API takes (base64url to buffers) and the credential back into JSON, and posts with the same-origin rules `app.js` uses (`credentials: 'same-origin'`, `X-Switchboard: 1`, and the browser's own `Origin`). The sign-in page used to load no script at all; it now loads this one and `login.js`, same-origin under `script-src 'self'`, with no inline code and no token in any page (`tests/unit/test_web_static_lint.py`).
 
 ### 31.5 The owner reset
-`SWITCHBOARD_RESET_OWNER` is the one step that needs ops access. At start, if it is set and its SHA-256 differs from `meta.reset_owner_applied`, the broker, in one transaction, deletes every passkey and every web session, clears the owner, puts every paired machine back to pending (whoever held the broker may have paired one; the new owner approves or removes each, §31.7), records the hash and logs `owner reset (SWITCHBOARD_RESET_OWNER): … this can't be undone`; then, being unclaimed, it prints a claim link. The same value at the next start does nothing, so a leftover variable is harmless across pod moves: under GitOps, removing it takes another change that may take days, while pods move between nodes routinely, and a variable that reset at every start would wipe the passkeys after each move. To reset again, change the value. A reset is irreversible by design.
+`SWITCHBOARD_RESET_OWNER` is the one step that needs ops access. At start, if it is set and its SHA-256 differs from `meta.reset_owner_applied`, the broker, in one transaction, deletes every passkey and every web session, clears the owner, puts every paired machine back to pending (whoever held the broker may have paired one; the new owner approves or removes each, §31.7), records the hash and logs `owner reset (SWITCHBOARD_RESET_OWNER): … this can't be undone`; then, being unclaimed, it prints a claim link. The daemon reads the variable and passes it to `create_app` as `reset_owner` (§3.1). The same value at the next start does nothing, so a leftover variable is harmless across pod moves: under GitOps, removing it takes another change that may take days, while pods move between nodes routinely, and a variable that reset at every start would wipe the passkeys after each move. To reset again, change the value. A reset is irreversible by design.
 
 ### 31.6 Threat model (a delta to §30.4)
 - **New on the internet:** `/setup` and the `/api/setup/*` and `/api/passkey/*` routes need no session. They are Origin-checked like every write, rate-limited on failure, and reveal nothing about the owner: `GET /api/auth/state` says only whether the broker is hosted, claimed, has passkeys and has a live claim link, and the sign-in options carry no names.
@@ -2678,7 +2689,7 @@ Anyone renames themselves in **Settings > Profile**: their first and last name (
 
 ### 41.2 What a rename does (`people.rename`)
 - **The new name** is checked as a new person's is (`name_problem`), and more (`people.rename_problem`): no agent in any room has it; the owner's may not start any agent's current name (an agent can't join under a name that starts with the owner's, §6.3) or be the start of an agent CLI's (`claude`, `codex`, `cursor`, `devin`), as the default name isn't.
-- **A person's** is `people.name`. **The owner's** is `meta.owner_name`, which wins over `config.toml` at every start (`create_app`), and `BrokerState.set_human_name` hands the new config to everything that holds one (the state, the room service, the engine and each adapter); everything else reads `state.cfg` when it needs the name. `SWITCHBOARD_HUMAN_NAME` sets `Config.human_name_from_env`: then the variable's name wins over `owner_name`, and the owner's rename is refused (`locked`, 409); `/api/me`'s `name_locked` tells the page.
+- **A person's** is `people.name`. **The owner's** is `meta.owner_name`, which wins over `config.toml` at every start (the lifespan), and `BrokerState.set_human_name` hands the new config to everything that holds one (the state, the room service, the engine and each adapter); everything else reads `state.cfg` when it needs the name. `SWITCHBOARD_HUMAN_NAME` sets `Config.human_name_from_env`: then the variable's name wins over `owner_name`, and the owner's rename is refused (`locked`, 409); `/api/me`'s `name_locked` tells the page.
 - **Sessions carry on:** a web session holds a person id, and `who_of` reads the name each time. **History keeps the old name:** `messages.sender_name`, stored notices and events aren't rewritten. Every open room gets a stored notice, "bob is now robert" (with "(renamed by alice)" when the admin did it), and a `people` event `rename` with both names.
 - **Agents follow** at once: their `who()`, the join text and each delivery's header name people as they are now (`people.names`), and @mentions resolve against current names, so `@bob` stops reaching robert. Those stay usernames. An open page learns a new first or last name from the people frame's `full_names` (no email on that frame) without a reload (#563).
 - **Sign-in:** someone with no email yet (§39.3) signs in with their new name from then on, not the old one.
