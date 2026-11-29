@@ -380,6 +380,7 @@ class InProcBroker:
         test_mode: bool = True,
         clock: Any = None,
         web_origin: Any = None,
+        app_kw: dict[str, Any] | None = None,
     ):
         from switchboard.broker.peer import AllowAllHumans
         from switchboard.paths import Paths
@@ -393,6 +394,7 @@ class InProcBroker:
         # a broker.auth.WebOrigin: a public URL (DESIGN.md §30); or a callable of the bound port,
         # for a public URL that must name it (http://sb.localhost:<port>, the e2e passkey tests)
         self.web_origin = web_origin
+        self.app_kw = dict(app_kw or {})  # what a host gives create_app besides (``host``, ``hosted_calls``)
         self.port = 0
         self.app: Any = None
         self.server: Any = None
@@ -431,6 +433,7 @@ class InProcBroker:
             web_origin=origin,
             reset_owner=os.environ.get(RESET_OWNER_ENV) or None,
             oidc_config=oidc_config,
+            **self.app_kw,
         )
         self.server = BrokerServer(
             uvicorn.Config(

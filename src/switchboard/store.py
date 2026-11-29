@@ -4337,6 +4337,11 @@ class Store:
     def file_ids_of_room(self, room_id: int) -> list[str]:
         return [r[0] for r in self.con.execute("SELECT id FROM files WHERE room_id=?", (room_id,))]
 
+    def stored_file_bytes(self) -> int:
+        """Every stored attachment's bytes, in every room: what a backup copies (§57.1)."""
+        row = self.con.execute("SELECT COALESCE(SUM(size), 0) FROM files WHERE state='stored'").fetchone()
+        return int(row[0])
+
     def room_stored_bytes(self, room_id: int) -> int:
         row = self.con.execute(
             "SELECT COALESCE(SUM(size), 0) FROM files WHERE room_id=? AND state='stored'", (room_id,)

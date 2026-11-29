@@ -73,3 +73,30 @@ def test_private_handoff_from_composer_and_help_in_light_dark_and_phone(ui: UI, 
         expect(page.locator("#banner-meeting")).to_be_hidden()
         assert LINK not in page.locator("body").inner_text()
         page.close()
+
+
+def test_with_hosted_calls_off_the_palette_offers_no_mine_and_the_command_says_so(
+    ui: UI, calls: InProcBroker
+) -> None:
+    """A host turned hosted calls off for this app (#1051): the palette's /meeting card has no `mine`, and
+    typing it anyway is answered that they are off, with no instruction to an agent and no link shown.
+    Fails if the page offers `mine` while /api/me says hosted calls are off."""
+    b = calls
+    b.on_loop(lambda: b.state.service.create_room("#mine-off"))
+    b.on_loop(lambda: setattr(b.state, "hosted_calls_on", False))
+    try:
+        page = _open(ui, b, room="mine-off")
+        box = page.locator("#input")
+        box.fill("/meeting")
+        usage = page.locator("#pal-meeting .pal-usage")
+        expect(usage).to_contain_text("/meeting <link>")
+        expect(usage).not_to_contain_text("mine")
+        box.fill(f"/meeting {LINK} mine")
+        box.press("Enter")
+        expect(box).to_have_value("")
+        expect(page.locator("#log")).to_contain_text("Hosted calls are off on this server.")
+        expect(page.locator("#log")).not_to_contain_text("--from-room")
+        assert LINK not in page.locator("body").inner_text()
+        page.close()
+    finally:
+        b.on_loop(lambda: setattr(b.state, "hosted_calls_on", True))
