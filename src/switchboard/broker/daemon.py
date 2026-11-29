@@ -194,7 +194,15 @@ def run_foreground(
     # The lock, the directories, a pending restore and the database created or migrated (after a
     # verified backup, DESIGN.md §27.6) happen in homelock.prepare: under the single-instance lock
     # and before anything listens, with a refusal on stderr (broker.out, which `switchboard start`
-    # shows) and not only in broker.log. The lifespan then finds the database current.
+    # shows) and not only in broker.log. The lifespan then finds the database current. A store URL
+    # this release can't run is refused first, before the home is touched.
+    from switchboard import store_engine
+
+    try:
+        store_engine.check_start(cfg.store_url, paths.db)  # SQLite only, until #1018 is done
+    except store_engine.StoreURLError as e:
+        print(f"switchboard: {e}", file=sys.stderr)
+        return 1
     try:
         home = homelock.prepare(
             paths,
@@ -202,6 +210,7 @@ def run_foreground(
             before_lock=pin_btime,
             after_lock=lambda: setup_logging(paths, stdout=log_stdout),
             on_restored=restored_note,
+            from_another_server=os.environ.get(backup.ANOTHER_SERVER_ENV) == "1",
         )
     except homelock.HomeBusy:
         print("switchboard: another broker already runs from this home", file=sys.stderr)

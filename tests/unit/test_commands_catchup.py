@@ -19,7 +19,7 @@ from typing import Any
 import pytest
 from conftest import FakeClock
 
-from switchboard import cli, db
+from switchboard import cli, db, envelope
 from switchboard.broker import catchup
 from switchboard.broker.commands import (
     HELP_TEXT,
@@ -510,13 +510,13 @@ def test_a_member_request_with_a_short_note_is_pushed_whole() -> None:
 @pytest.mark.parametrize("subjects,note", [(8, ""), (1, "n" * 2500), (4, "x " * 900)])
 def test_a_push_path_cut_keeps_the_rules_and_the_protocol(subjects: int, note: str) -> None:
     """Many subjects or a long note (up to max_msg_chars) go past the 1,500-character cut of
-    push paths: what is lost is the end (subjects, note), never the rules or a step, and
-    "read() shows full" says where the rest is."""
+    push paths: what is lost is the end (subjects, note), never the rules or a step; the note
+    on a cut item (``envelope.cut_note``) says where the rest is."""
     hs = [handle(f"agent-{i}", "claude", SID, "fpga-pi" if i % 2 else "") for i in range(subjects)]
     t = request("codex-1", "room", hs, 0, note=note)
     assert ITEM_LIMIT < len(t) <= 4000
-    shown = json.loads(sanitize(t))  # what a push path shows, unquoted
-    assert shown.endswith("; read() shows full)")
+    shown = json.loads(sanitize(t, note=envelope.cut_note("room", 7)))  # what a push path shows, unquoted
+    assert shown.endswith('; read("room", before=8, limit=1) shows it whole)')
     for fixed in (
         catchup.BLOCK_TITLE,
         catchup.RULES,

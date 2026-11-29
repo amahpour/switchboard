@@ -188,7 +188,9 @@ def cmd_restore(args: argparse.Namespace) -> int:
         )
         return EXIT_ERR
     try:
-        result = backup.restore(paths, args.archive, hostname=hostname)
+        result = backup.restore(
+            paths, args.archive, hostname=hostname, from_another_server=args.from_another_server
+        )
     except backup.BackupError as e:
         print(f"switchboard: {e}", file=sys.stderr)
         return EXIT_ERR
@@ -727,6 +729,12 @@ def build_parser() -> argparse.ArgumentParser:
     ):
         s = sub.add_parser(verb, parents=[common], help=help_text)
         s.add_argument("archive", metavar="ARCHIVE")
+        if verb == "restore":
+            s.add_argument(
+                "--from-another-server",
+                action="store_true",
+                help="allow an archive made by a different switchboard (moving a server to this machine)",
+            )
         s.set_defaults(func=handler)
 
     s = sub.add_parser("stop", parents=[common], help="stop the broker")
