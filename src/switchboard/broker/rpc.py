@@ -38,6 +38,8 @@ if TYPE_CHECKING:  # pragma: no cover
 log = logging.getLogger("switchboard.rpc")
 
 MAX_LINE = 1 << 20
+# how long stop() waits for a handler in flight before it cancels it
+STOP_JOIN_S = 5.0
 ERROR_CODES = frozenset(
     {
         "bad_request",
@@ -157,6 +159,8 @@ class RpcServer:
         self._server: asyncio.base_events.Server | None = None
         self.conns: set[Conn] = set()
         self._tasks: set[asyncio.Task[Any]] = set()
+        # each connection's own task, where its handlers run: stop() joins them before the store closes
+        self._handlers: set[asyncio.Task[Any]] = set()
 
     async def start(self) -> None:
         p = self.path
@@ -174,13 +178,25 @@ class RpcServer:
             os.umask(old)
         os.chmod(p, 0o600)
 
-    async def stop(self) -> None:
+    async def stop(self, timeout: float | None = None) -> None:
+        """Stop listening and close every connection; then wait for the handlers still running, up to
+        ``timeout``, and cancel what is left and wait for that, so no handler reaches the store after
+        the lifespan closes it (#1020)."""
         if self._server is not None:
             self._server.close()
         for c in list(self.conns):
             c.close()
         for t in list(self._tasks):
             t.cancel()
+        timeout = STOP_JOIN_S if timeout is None else timeout
+        running = [t for t in (*self._handlers, *self._tasks) if t is not asyncio.current_task()]
+        if running:
+            _, late = await asyncio.wait(running, timeout=timeout)
+            for t in late:
+                t.cancel()
+            if late:
+                log.warning("rpc: %d handler(s) still running at stop; cancelled", len(late))
+                await asyncio.wait(late, timeout=timeout)
         if self._server is not None:
             try:
                 await asyncio.wait_for(self._server.wait_closed(), 2.0)
@@ -202,6 +218,10 @@ class RpcServer:
             return
         conn = Conn(self, writer, peer)
         self.conns.add(conn)
+        me = asyncio.current_task()
+        if me is not None:
+            self._handlers.add(me)
+            me.add_done_callback(self._handlers.discard)
         wtask = asyncio.create_task(conn.run_writer())
         try:
             while not conn.closed:
@@ -367,6 +387,7 @@ def build_methods(state: "BrokerState") -> dict[str, MethodSpec]:
         return svc().status()
 
     async def sys_stop(conn: Conn, p: dict[str, Any]) -> dict[str, Any]:
+        # the host's stop callback (§3.2): the daemon's ends the process; an embedding host stops this app
         log.warning("stop requested over the UDS by pid %s", conn.peer.pid)
         loop = asyncio.get_running_loop()
         loop.call_later(0.05, state.request_shutdown)

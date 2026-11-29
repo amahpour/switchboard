@@ -57,6 +57,7 @@ log = logging.getLogger("switchboard.meeting")
 
 MIN_WAIT_S = 0.05  # the least the listen loop sleeps for an open line that is due: no spinning
 JOIN_TIMEOUT_S = 45.0
+LEAVE_WAIT_S = 20.0  # how long a broker stop waits for each call to leave before it cancels the call (#1020)
 SHARE_TIMEOUT_S = 40.0  # joinly waits about eight seconds for Zoom to answer, after it has drawn the picture
 MUTE_TIMEOUT_S = 5.0  # reading the mute button is one page evaluation; it must not hold the line
 UNMUTE_TIMEOUT_S = 8.0  # joinly clicks the button, twice at most, after showing the toolbar
@@ -131,7 +132,13 @@ class MeetingBridge:
             ev.set()
         tasks = list(self._tasks.values())
         if tasks:
-            await asyncio.wait(tasks, timeout=20)
+            _, late = await asyncio.wait(tasks, timeout=LEAVE_WAIT_S)
+            # a call that did not leave in time is cancelled, and its ``finally`` (which ends the row in the
+            # store) is waited for: the store closes after this returns (#1020)
+            for task in late:
+                task.cancel()
+            if late:
+                await asyncio.wait(late, timeout=5)
         side = list(self._side)  # a snapshot still on its way is not worth waiting for
         for task in side:
             task.cancel()
