@@ -124,6 +124,15 @@ class BrokerState:
         """Behind a public URL (§30): people sign in with a password or a passkey (§32)."""
         return self.web_origin is not None and self.web_origin.public
 
+    @property
+    def host_cookies(self) -> bool:
+        """``[web] host_cookies`` (§30.6): ``__Host-`` cookie names, only on an https origin."""
+        return self.cfg.web.host_cookies and self.web_origin.secure
+
+    def cookie_name(self, name: str) -> str:
+        """The name a cookie is set and read under: every reader accepts only this one."""
+        return "__Host-" + name if self.host_cookies else name
+
     def unclaimed(self) -> bool:
         """No owner yet: nobody claimed this broker and it has no passkey."""
         return self.store.owner_handle() is None and self.store.passkey_count() == 0

@@ -210,6 +210,9 @@ stt_model = ""                 # the Whisper model joinly transcribes with: base
 [notify]
 allow_private_webhooks = false # §62: a person's webhook may point at a private or loopback address (a home network); off: public addresses only
 
+[web]
+host_cookies = false            # §30.1: on an https origin, name the session and ceremony cookies __Host-<name> (siblings under one parent domain)
+
 [files]
 max_mb = 25                    # one file, 1 to 1024; a proxy in front needs a body limit at least this (§53)
 room_mb = 500                  # a room's stored files, 1 to 1048576; how long they're kept is an admin setting
@@ -2082,6 +2085,7 @@ One value, `WebOrigin` (scheme and host), replaces every hard-coded `switchboard
 - **`/ws`:** its Origin check uses the same origin.
 - **The CSP:** `connect-src 'self' wss://<host>` for an https URL. `app.js` already picks `wss:` on an https page.
 - **The session cookie** is `Secure` when the URL is https: at sign-in, on every sliding refresh (`GET /api/me`) and on the logout deletion. `_set_cookie` takes `secure` as a required argument, because a refresh without it would replace the Secure cookie with one a plain-http request could carry. (The first version missed the refresh, and the public-URL tests caught it.)
+- **`__Host-` cookies (#1022), `[web] host_cookies`, off by default.** On an https origin only (`BrokerState.host_cookies`; on a desktop http origin a browser would refuse the prefix, so it is a no-op), every cookie the broker sets is `__Host-<name>`: the session, the device cookie, the setup, passkey and add-a-passkey ceremony cookies, the agent sign-in's return cookie and the Google sign-in's binding cookie (whose path becomes `/`, which the prefix requires). All are already `Secure`, `Path=/` and host-only, so the prefix makes the browser refuse a cookie of the same name that a sibling host under the parent domain sets, instead of preferring it. `BrokerState.cookie_name` is the one place a name is made, and every reader and writer goes through it, so each accepts only the name in force: with the setting on a plain-named cookie is ignored, and off a `__Host-` one is. Switching it signs everyone out once. The passkey RP ID is unchanged: the exact host (§31.3). `tests/integration/test_host_cookies.py`.
 - **The public URL is what the broker prints and reports:** sign-in links (`human.login_link`), `switchboard status`, `start`'s output, and a new `url` in `sys.ping`, which `start` prints for a broker that is already running.
 - Nothing else changes: tokens, sessions, the UDS and its peer checks, rooms and delivery.
 
