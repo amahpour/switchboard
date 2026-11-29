@@ -1,0 +1,1109 @@
+{
+  "config": {
+    "rooms": 3,
+    "listeners_per_room": 2,
+    "worker_period_s": 0.1,
+    "person_period_s": 0.333,
+    "tick_s": 0.01,
+    "seconds": 20.0,
+    "trials": 9,
+    "cpus": 4,
+    "python": "3.13.18"
+  },
+  "scenarios": {
+    "sqlite": {
+      "broker": {
+        "lag": {
+          "n": 1728,
+          "p50_ms": 0.399,
+          "p99_ms": 11.875,
+          "max_ms": 123.287
+        },
+        "loop_in_store": 0.1272,
+        "store_max_ms": 118.806,
+        "statements_s": 4049.2,
+        "store_calls_s": 3258.5
+      },
+      "latency": {
+        "say": {
+          "n": 591,
+          "p50_ms": 20.813,
+          "p99_ms": 69.464,
+          "max_ms": 144.608
+        },
+        "read": {
+          "n": 591,
+          "p50_ms": 12.69,
+          "p99_ms": 33.064,
+          "max_ms": 145.325
+        },
+        "wake": {
+          "n": 120,
+          "p50_ms": 11.118,
+          "p99_ms": 46.223,
+          "max_ms": 46.557
+        },
+        "person post": {
+          "n": 60,
+          "p50_ms": 8.235,
+          "p99_ms": 43.069,
+          "max_ms": 43.069
+        }
+      },
+      "wakes": {
+        "all": 120,
+        "by the person": 120
+      },
+      "counts": {
+        "agent say (nobody waiting)": {
+          "statements": 107,
+          "transactions": 12,
+          "store_calls": 81,
+          "store_ms": 3.181,
+          "by_method": {
+            "room_by_id": 14,
+            "get_membership": 9,
+            "get_participant": 8,
+            "open_meeting": 7,
+            "pending_items": 5,
+            "refill_budget": 4,
+            "inflight_offer": 4,
+            "add_event": 3,
+            "find_participant": 2,
+            "files_for_message": 2,
+            "agent_token_by_hash": 1,
+            "participant_memberships": 1
+          }
+        },
+        "agent read (20 messages)": {
+          "statements": 15,
+          "transactions": 0,
+          "store_calls": 15,
+          "store_ms": 0.804,
+          "by_method": {
+            "room_by_id": 7,
+            "get_membership": 4,
+            "get_participant": 4,
+            "open_meeting": 4,
+            "find_participant": 2,
+            "participant_memberships": 2,
+            "get_room": 2,
+            "agent_token_by_hash": 1,
+            "offered_batches": 1,
+            "pending_items": 1,
+            "reached_items": 1,
+            "answers_to": 1
+          }
+        },
+        "person post (nobody waiting)": {
+          "statements": 63,
+          "transactions": 5,
+          "store_calls": 51,
+          "store_ms": 1.799,
+          "by_method": {
+            "room_by_id": 9,
+            "open_meeting": 7,
+            "get_membership": 6,
+            "get_participant": 6,
+            "refill_budget": 4,
+            "inflight_offer": 3,
+            "pending_items": 3,
+            "people": 2,
+            "get_room": 1,
+            "active_names": 1,
+            "insert_message": 1,
+            "bind_file_refs": 1
+          }
+        },
+        "person post waking 2 wait()s": {
+          "statements": 128,
+          "transactions": 20,
+          "store_calls": 83,
+          "store_ms": 2.973,
+          "by_method": {
+            "room_by_id": 13,
+            "get_membership": 10,
+            "get_participant": 10,
+            "open_meeting": 6,
+            "add_event": 5,
+            "refill_budget": 5,
+            "inflight_offer": 5,
+            "pending_items": 5,
+            "files_for_message": 3,
+            "people": 2,
+            "create_batch": 2,
+            "mark_posted": 2
+          }
+        },
+        "idle, per second (waits open)": {
+          "statements": 21.3,
+          "transactions": 1.33,
+          "store_calls": 19.97,
+          "store_ms": 0.998
+        }
+      }
+    },
+    "pg": {
+      "select1_rtt": {
+        "n": 300,
+        "p50_ms": 0.136,
+        "p99_ms": 0.353,
+        "max_ms": 0.552
+      },
+      "broker": {
+        "lag": {
+          "n": 353,
+          "p50_ms": 34.806,
+          "p99_ms": 163.283,
+          "max_ms": 223.426
+        },
+        "loop_in_store": 0.8659,
+        "store_max_ms": 23.151,
+        "statements_s": 1898.2,
+        "store_calls_s": 1495.1
+      },
+      "latency": {
+        "say": {
+          "n": 168,
+          "p50_ms": 222.726,
+          "p99_ms": 372.602,
+          "max_ms": 415.011
+        },
+        "read": {
+          "n": 168,
+          "p50_ms": 109.544,
+          "p99_ms": 264.849,
+          "max_ms": 264.891
+        },
+        "wake": {
+          "n": 120,
+          "p50_ms": 185.649,
+          "p99_ms": 333.846,
+          "max_ms": 334.323
+        },
+        "person post": {
+          "n": 60,
+          "p50_ms": 119.728,
+          "p99_ms": 240.159,
+          "max_ms": 240.159
+        }
+      },
+      "wakes": {
+        "all": 120,
+        "by the person": 120
+      },
+      "counts": {
+        "agent say (nobody waiting)": {
+          "statements": 106,
+          "transactions": 86,
+          "store_calls": 78,
+          "store_ms": 45.267,
+          "by_method": {
+            "room_by_id": 16,
+            "get_membership": 11,
+            "get_participant": 10,
+            "open_meeting": 9,
+            "pending_items": 7,
+            "refill_budget": 6,
+            "inflight_offer": 6,
+            "add_event": 3,
+            "find_participant": 2,
+            "files_for_message": 2,
+            "agent_token_by_hash": 1,
+            "participant_memberships": 1
+          }
+        },
+        "agent read (20 messages)": {
+          "statements": 15,
+          "transactions": 15,
+          "store_calls": 15,
+          "store_ms": 9.464,
+          "by_method": {
+            "room_by_id": 3,
+            "find_participant": 2,
+            "participant_memberships": 2,
+            "agent_token_by_hash": 1,
+            "get_membership": 1,
+            "get_participant": 1,
+            "offered_batches": 1,
+            "pending_items": 1,
+            "reached_items": 1,
+            "answers_to": 1,
+            "reached_by_others": 1
+          }
+        },
+        "person post (nobody waiting)": {
+          "statements": 82,
+          "transactions": 75,
+          "store_calls": 70,
+          "store_ms": 38.581,
+          "by_method": {
+            "room_by_id": 13,
+            "open_meeting": 11,
+            "get_membership": 9,
+            "get_participant": 9,
+            "refill_budget": 5,
+            "get_room": 3,
+            "inflight_offer": 3,
+            "pending_items": 3,
+            "people": 2,
+            "claims_for_room": 2,
+            "members": 2,
+            "active_names": 1
+          }
+        },
+        "person post waking 2 wait()s": {
+          "statements": 148,
+          "transactions": 117,
+          "store_calls": 103,
+          "store_ms": 70.907,
+          "by_method": {
+            "room_by_id": 17,
+            "get_membership": 13,
+            "get_participant": 13,
+            "open_meeting": 10,
+            "refill_budget": 6,
+            "add_event": 5,
+            "inflight_offer": 5,
+            "pending_items": 5,
+            "get_room": 3,
+            "files_for_message": 3,
+            "people": 2,
+            "create_batch": 2
+          }
+        },
+        "idle, per second (waits open)": {
+          "statements": 21.31,
+          "transactions": 21.31,
+          "store_calls": 19.98,
+          "store_ms": 13.39
+        }
+      }
+    },
+    "pg:ac": {
+      "select1_rtt": {
+        "n": 300,
+        "p50_ms": 0.11,
+        "p99_ms": 0.18,
+        "max_ms": 0.298
+      },
+      "broker": {
+        "lag": {
+          "n": 366,
+          "p50_ms": 33.707,
+          "p99_ms": 170.718,
+          "max_ms": 210.222
+        },
+        "loop_in_store": 0.8541,
+        "store_max_ms": 24.79,
+        "statements_s": 1975.3,
+        "store_calls_s": 1548.6
+      },
+      "latency": {
+        "say": {
+          "n": 178,
+          "p50_ms": 191.523,
+          "p99_ms": 397.884,
+          "max_ms": 397.918
+        },
+        "read": {
+          "n": 178,
+          "p50_ms": 136.587,
+          "p99_ms": 350.865,
+          "max_ms": 396.159
+        },
+        "wake": {
+          "n": 120,
+          "p50_ms": 150.769,
+          "p99_ms": 275.942,
+          "max_ms": 276.175
+        },
+        "person post": {
+          "n": 60,
+          "p50_ms": 101.009,
+          "p99_ms": 267.7,
+          "max_ms": 267.7
+        }
+      },
+      "wakes": {
+        "all": 120,
+        "by the person": 120
+      },
+      "counts": {
+        "agent say (nobody waiting)": {
+          "statements": 126,
+          "transactions": 106,
+          "store_calls": 97,
+          "store_ms": 58.078,
+          "by_method": {
+            "room_by_id": 20,
+            "get_membership": 14,
+            "get_participant": 13,
+            "open_meeting": 13,
+            "refill_budget": 7,
+            "pending_items": 7,
+            "inflight_offer": 6,
+            "add_event": 3,
+            "find_participant": 2,
+            "files_for_message": 2,
+            "claims_for_room": 2,
+            "members": 2
+          }
+        },
+        "agent read (20 messages)": {
+          "statements": 15,
+          "transactions": 15,
+          "store_calls": 15,
+          "store_ms": 9.524,
+          "by_method": {
+            "room_by_id": 3,
+            "find_participant": 2,
+            "participant_memberships": 2,
+            "agent_token_by_hash": 1,
+            "get_membership": 1,
+            "get_participant": 1,
+            "offered_batches": 1,
+            "pending_items": 1,
+            "reached_items": 1,
+            "answers_to": 1,
+            "reached_by_others": 1
+          }
+        },
+        "person post (nobody waiting)": {
+          "statements": 62,
+          "transactions": 55,
+          "store_calls": 51,
+          "store_ms": 27.239,
+          "by_method": {
+            "room_by_id": 9,
+            "open_meeting": 7,
+            "get_membership": 6,
+            "get_participant": 6,
+            "refill_budget": 4,
+            "inflight_offer": 3,
+            "pending_items": 3,
+            "people": 2,
+            "get_room": 1,
+            "active_names": 1,
+            "insert_message": 1,
+            "bind_file_refs": 1
+          }
+        },
+        "person post waking 2 wait()s": {
+          "statements": 127,
+          "transactions": 96,
+          "store_calls": 83,
+          "store_ms": 62.533,
+          "by_method": {
+            "room_by_id": 13,
+            "get_membership": 10,
+            "get_participant": 10,
+            "open_meeting": 6,
+            "add_event": 5,
+            "refill_budget": 5,
+            "inflight_offer": 5,
+            "pending_items": 5,
+            "files_for_message": 3,
+            "people": 2,
+            "create_batch": 2,
+            "mark_posted": 2
+          }
+        },
+        "idle, per second (waits open)": {
+          "statements": 21.3,
+          "transactions": 21.3,
+          "store_calls": 19.97,
+          "store_ms": 11.644
+        }
+      }
+    },
+    "pg+0ms": {
+      "select1_rtt": {
+        "n": 300,
+        "p50_ms": 0.204,
+        "p99_ms": 0.944,
+        "max_ms": 3.852
+      },
+      "broker": {
+        "lag": {
+          "n": 133,
+          "p50_ms": 113.09,
+          "p99_ms": 477.304,
+          "max_ms": 487.068
+        },
+        "loop_in_store": 0.9454,
+        "store_max_ms": 15.549,
+        "statements_s": 924.4,
+        "store_calls_s": 712.8
+      },
+      "latency": {
+        "say": {
+          "n": 42,
+          "p50_ms": 721.987,
+          "p99_ms": 959.31,
+          "max_ms": 959.31
+        },
+        "read": {
+          "n": 42,
+          "p50_ms": 712.96,
+          "p99_ms": 961.683,
+          "max_ms": 961.683
+        },
+        "wake": {
+          "n": 26,
+          "p50_ms": 610.158,
+          "p99_ms": 1139.212,
+          "max_ms": 1139.212
+        },
+        "person post": {
+          "n": 54,
+          "p50_ms": 303.783,
+          "p99_ms": 583.99,
+          "max_ms": 583.99
+        }
+      },
+      "wakes": {
+        "all": 52,
+        "by the person": 26
+      },
+      "counts": {
+        "agent say (nobody waiting)": {
+          "statements": 108,
+          "transactions": 88,
+          "store_calls": 80,
+          "store_ms": 122.503,
+          "by_method": {
+            "room_by_id": 14,
+            "get_membership": 9,
+            "get_participant": 8,
+            "open_meeting": 7,
+            "pending_items": 5,
+            "refill_budget": 4,
+            "inflight_offer": 4,
+            "add_event": 3,
+            "find_participant": 2,
+            "files_for_message": 2,
+            "agent_token_by_hash": 1,
+            "participant_memberships": 1
+          }
+        },
+        "agent read (20 messages)": {
+          "statements": 16,
+          "transactions": 16,
+          "store_calls": 16,
+          "store_ms": 21.423,
+          "by_method": {
+            "room_by_id": 3,
+            "find_participant": 2,
+            "participant_memberships": 2,
+            "agent_token_by_hash": 1,
+            "get_membership": 1,
+            "get_participant": 1,
+            "offered_batches": 1,
+            "pending_items": 1,
+            "reached_items": 1,
+            "answers_to": 1,
+            "reached_by_others": 1
+          }
+        },
+        "person post (nobody waiting)": {
+          "statements": 67,
+          "transactions": 60,
+          "store_calls": 56,
+          "store_ms": 79.71,
+          "by_method": {
+            "room_by_id": 13,
+            "open_meeting": 11,
+            "get_membership": 9,
+            "get_participant": 9,
+            "refill_budget": 5,
+            "get_room": 3,
+            "inflight_offer": 3,
+            "pending_items": 3,
+            "people": 2,
+            "claims_for_room": 2,
+            "members": 2,
+            "active_names": 1
+          }
+        },
+        "person post waking 2 wait()s": {
+          "statements": 147,
+          "transactions": 116,
+          "store_calls": 102,
+          "store_ms": 188.298,
+          "by_method": {
+            "room_by_id": 15,
+            "get_membership": 11,
+            "get_participant": 11,
+            "open_meeting": 6,
+            "add_event": 5,
+            "refill_budget": 5,
+            "inflight_offer": 5,
+            "pending_items": 5,
+            "files_for_message": 3,
+            "get_room": 2,
+            "people": 2,
+            "create_batch": 2
+          }
+        },
+        "idle, per second (waits open)": {
+          "statements": 21.3,
+          "transactions": 21.3,
+          "store_calls": 19.97,
+          "store_ms": 27.712
+        }
+      }
+    },
+    "pg+1ms": {
+      "select1_rtt": {
+        "n": 300,
+        "p50_ms": 1.842,
+        "p99_ms": 2.463,
+        "max_ms": 3.888
+      },
+      "broker": {
+        "lag": {
+          "n": 26,
+          "p50_ms": 618.619,
+          "p99_ms": 2124.073,
+          "max_ms": 2124.073
+        },
+        "loop_in_store": 0.9881,
+        "store_max_ms": 54.409,
+        "statements_s": 196.1,
+        "store_calls_s": 152.0
+      },
+      "latency": {
+        "say": {
+          "n": 9,
+          "p50_ms": 5164.525,
+          "p99_ms": 5310.638,
+          "max_ms": 5310.638
+        },
+        "read": {
+          "n": 9,
+          "p50_ms": 3194.528,
+          "p99_ms": 4450.311,
+          "max_ms": 4450.311
+        },
+        "wake": {
+          "n": 8,
+          "p50_ms": 2835.475,
+          "p99_ms": 3853.448,
+          "max_ms": 3853.448
+        },
+        "person post": {
+          "n": 13,
+          "p50_ms": 1607.363,
+          "p99_ms": 2492.22,
+          "max_ms": 2492.22
+        }
+      },
+      "wakes": {
+        "all": 10,
+        "by the person": 8
+      },
+      "counts": {
+        "agent say (nobody waiting)": {
+          "statements": 146,
+          "transactions": 126,
+          "store_calls": 116,
+          "store_ms": 746.389,
+          "by_method": {
+            "room_by_id": 21,
+            "get_membership": 15,
+            "open_meeting": 15,
+            "get_participant": 14,
+            "refill_budget": 6,
+            "pending_items": 5,
+            "inflight_offer": 4,
+            "members": 3,
+            "get_room": 3,
+            "add_event": 3,
+            "find_participant": 2,
+            "files_for_message": 2
+          }
+        },
+        "agent read (20 messages)": {
+          "statements": 18,
+          "transactions": 18,
+          "store_calls": 17,
+          "store_ms": 100.124,
+          "by_method": {
+            "room_by_id": 3,
+            "find_participant": 2,
+            "participant_memberships": 2,
+            "offered_batches": 2,
+            "agent_token_by_hash": 1,
+            "get_membership": 1,
+            "get_participant": 1,
+            "pending_items": 1,
+            "reached_items": 1,
+            "answers_to": 1,
+            "reached_by_others": 1,
+            "watch_items": 1
+          }
+        },
+        "person post (nobody waiting)": {
+          "statements": 72,
+          "transactions": 65,
+          "store_calls": 59,
+          "store_ms": 376.375,
+          "by_method": {
+            "room_by_id": 11,
+            "open_meeting": 9,
+            "get_membership": 8,
+            "get_participant": 8,
+            "refill_budget": 6,
+            "inflight_offer": 5,
+            "pending_items": 5,
+            "people": 2,
+            "reviews_holding": 1,
+            "get_room": 1,
+            "active_names": 1,
+            "insert_message": 1
+          }
+        },
+        "person post waking 2 wait()s": {
+          "statements": 162,
+          "transactions": 131,
+          "store_calls": 116,
+          "store_ms": 779.992,
+          "by_method": {
+            "room_by_id": 19,
+            "get_membership": 14,
+            "get_participant": 14,
+            "open_meeting": 11,
+            "pending_items": 8,
+            "refill_budget": 7,
+            "inflight_offer": 6,
+            "add_event": 5,
+            "get_room": 4,
+            "claims_for_room": 3,
+            "members": 3,
+            "files_for_message": 3
+          }
+        },
+        "idle, per second (waits open)": {
+          "statements": 22.65,
+          "transactions": 22.65,
+          "store_calls": 21.65,
+          "store_ms": 127.066
+        }
+      }
+    },
+    "pg+1ms:ac": {
+      "select1_rtt": {
+        "n": 300,
+        "p50_ms": 1.816,
+        "p99_ms": 2.446,
+        "max_ms": 4.24
+      },
+      "broker": {
+        "lag": {
+          "n": 50,
+          "p50_ms": 363.676,
+          "p99_ms": 1152.209,
+          "max_ms": 1152.209
+        },
+        "loop_in_store": 0.9767,
+        "store_max_ms": 51.716,
+        "statements_s": 378.7,
+        "store_calls_s": 293.3
+      },
+      "latency": {
+        "say": {
+          "n": 15,
+          "p50_ms": 2686.189,
+          "p99_ms": 2852.872,
+          "max_ms": 2852.872
+        },
+        "read": {
+          "n": 15,
+          "p50_ms": 1734.984,
+          "p99_ms": 2172.428,
+          "max_ms": 2172.428
+        },
+        "wake": {
+          "n": 7,
+          "p50_ms": 1572.29,
+          "p99_ms": 1832.542,
+          "max_ms": 1832.542
+        },
+        "person post": {
+          "n": 25,
+          "p50_ms": 669.534,
+          "p99_ms": 1631.826,
+          "max_ms": 1631.826
+        }
+      },
+      "wakes": {
+        "all": 18,
+        "by the person": 7
+      },
+      "counts": {
+        "agent say (nobody waiting)": {
+          "statements": 139,
+          "transactions": 119,
+          "store_calls": 108,
+          "store_ms": 358.73,
+          "by_method": {
+            "room_by_id": 19,
+            "get_membership": 13,
+            "get_participant": 12,
+            "open_meeting": 11,
+            "pending_items": 7,
+            "refill_budget": 6,
+            "inflight_offer": 6,
+            "add_event": 3,
+            "find_participant": 2,
+            "files_for_message": 2,
+            "claims_for_room": 2,
+            "members": 2
+          }
+        },
+        "agent read (20 messages)": {
+          "statements": 22,
+          "transactions": 22,
+          "store_calls": 22,
+          "store_ms": 56.231,
+          "by_method": {
+            "room_by_id": 4,
+            "get_participant": 2,
+            "open_meeting": 2,
+            "find_participant": 2,
+            "participant_memberships": 2,
+            "get_room": 1,
+            "refill_budget": 1,
+            "agent_token_by_hash": 1,
+            "get_membership": 1,
+            "offered_batches": 1,
+            "pending_items": 1,
+            "reached_items": 1
+          }
+        },
+        "person post (nobody waiting)": {
+          "statements": 62,
+          "transactions": 55,
+          "store_calls": 51,
+          "store_ms": 158.171,
+          "by_method": {
+            "room_by_id": 9,
+            "open_meeting": 7,
+            "get_membership": 6,
+            "get_participant": 6,
+            "refill_budget": 4,
+            "inflight_offer": 3,
+            "pending_items": 3,
+            "people": 2,
+            "get_room": 1,
+            "active_names": 1,
+            "insert_message": 1,
+            "bind_file_refs": 1
+          }
+        },
+        "person post waking 2 wait()s": {
+          "statements": 148,
+          "transactions": 117,
+          "store_calls": 103,
+          "store_ms": 395.083,
+          "by_method": {
+            "room_by_id": 17,
+            "get_membership": 13,
+            "get_participant": 13,
+            "open_meeting": 10,
+            "refill_budget": 6,
+            "add_event": 5,
+            "inflight_offer": 5,
+            "pending_items": 5,
+            "get_room": 3,
+            "files_for_message": 3,
+            "people": 2,
+            "create_batch": 2
+          }
+        },
+        "idle, per second (waits open)": {
+          "statements": 21.98,
+          "transactions": 21.98,
+          "store_calls": 20.65,
+          "store_ms": 52.969
+        }
+      }
+    },
+    "pg+5ms": {
+      "select1_rtt": {
+        "n": 300,
+        "p50_ms": 6.093,
+        "p99_ms": 8.093,
+        "max_ms": 12.042
+      },
+      "broker": {
+        "lag": {
+          "n": 10,
+          "p50_ms": 1136.101,
+          "p99_ms": 7607.597,
+          "max_ms": 7607.597
+        },
+        "loop_in_store": 0.9962,
+        "store_max_ms": 94.087,
+        "statements_s": 60.0,
+        "store_calls_s": 46.9
+      },
+      "latency": {
+        "say": {
+          "n": 3,
+          "p50_ms": 12387.829,
+          "p99_ms": 12388.667,
+          "max_ms": 12388.667
+        },
+        "read": {
+          "n": 3,
+          "p50_ms": 16624.893,
+          "p99_ms": 16625.505,
+          "max_ms": 16625.505
+        },
+        "wake": {
+          "n": 4,
+          "p50_ms": 12366.936,
+          "p99_ms": 12514.22,
+          "max_ms": 12514.22
+        },
+        "person post": {
+          "n": 5,
+          "p50_ms": 4100.742,
+          "p99_ms": 8498.634,
+          "max_ms": 8498.634
+        }
+      },
+      "wakes": {
+        "all": 6,
+        "by the person": 4
+      },
+      "counts": {
+        "agent say (nobody waiting)": {
+          "statements": 149,
+          "transactions": 129,
+          "store_calls": 117,
+          "store_ms": 2508.62,
+          "by_method": {
+            "room_by_id": 20,
+            "get_membership": 14,
+            "get_participant": 13,
+            "open_meeting": 13,
+            "refill_budget": 7,
+            "pending_items": 7,
+            "inflight_offer": 6,
+            "add_event": 3,
+            "find_participant": 2,
+            "update_participant": 2,
+            "files_for_message": 2,
+            "claims_for_room": 2
+          }
+        },
+        "agent read (20 messages)": {
+          "statements": 16,
+          "transactions": 16,
+          "store_calls": 16,
+          "store_ms": 293.263,
+          "by_method": {
+            "room_by_id": 3,
+            "find_participant": 2,
+            "participant_memberships": 2,
+            "agent_token_by_hash": 1,
+            "get_membership": 1,
+            "get_participant": 1,
+            "offered_batches": 1,
+            "pending_items": 1,
+            "reached_items": 1,
+            "answers_to": 1,
+            "reached_by_others": 1,
+            "open_hosted_meetings": 1
+          }
+        },
+        "person post (nobody waiting)": {
+          "statements": 65,
+          "transactions": 58,
+          "store_calls": 53,
+          "store_ms": 1082.544,
+          "by_method": {
+            "room_by_id": 9,
+            "open_meeting": 7,
+            "get_membership": 6,
+            "get_participant": 6,
+            "refill_budget": 4,
+            "inflight_offer": 3,
+            "pending_items": 3,
+            "get_room": 2,
+            "people": 2,
+            "claims_for_room": 2,
+            "active_names": 1,
+            "insert_message": 1
+          }
+        },
+        "person post waking 2 wait()s": {
+          "statements": 162,
+          "transactions": 131,
+          "store_calls": 117,
+          "store_ms": 2621.754,
+          "by_method": {
+            "room_by_id": 22,
+            "get_membership": 17,
+            "get_participant": 17,
+            "open_meeting": 15,
+            "pending_items": 8,
+            "refill_budget": 8,
+            "inflight_offer": 6,
+            "get_room": 5,
+            "add_event": 5,
+            "claims_for_room": 3,
+            "members": 3,
+            "files_for_message": 3
+          }
+        },
+        "idle, per second (waits open)": {
+          "statements": 14.32,
+          "transactions": 14.32,
+          "store_calls": 13.65,
+          "store_ms": 268.01
+        }
+      }
+    },
+    "pg+5ms:ac": {
+      "select1_rtt": {
+        "n": 300,
+        "p50_ms": 6.044,
+        "p99_ms": 8.42,
+        "max_ms": 14.358
+      },
+      "broker": {
+        "lag": {
+          "n": 15,
+          "p50_ms": 1016.714,
+          "p99_ms": 3435.18,
+          "max_ms": 3435.18
+        },
+        "loop_in_store": 0.9913,
+        "store_max_ms": 164.265,
+        "statements_s": 126.7,
+        "store_calls_s": 98.9
+      },
+      "latency": {
+        "say": {
+          "n": 6,
+          "p50_ms": 5645.415,
+          "p99_ms": 8006.495,
+          "max_ms": 8006.495
+        },
+        "read": {
+          "n": 6,
+          "p50_ms": 6457.798,
+          "p99_ms": 6902.84,
+          "max_ms": 6902.84
+        },
+        "wake": {
+          "n": 6,
+          "p50_ms": 4794.974,
+          "p99_ms": 5768.685,
+          "max_ms": 5768.685
+        },
+        "person post": {
+          "n": 8,
+          "p50_ms": 2099.611,
+          "p99_ms": 4336.777,
+          "max_ms": 4336.777
+        }
+      },
+      "wakes": {
+        "all": 6,
+        "by the person": 6
+      },
+      "counts": {
+        "agent say (nobody waiting)": {
+          "statements": 160,
+          "transactions": 140,
+          "store_calls": 129,
+          "store_ms": 1225.233,
+          "by_method": {
+            "room_by_id": 23,
+            "open_meeting": 17,
+            "get_membership": 16,
+            "get_participant": 15,
+            "refill_budget": 8,
+            "pending_items": 7,
+            "inflight_offer": 6,
+            "get_room": 3,
+            "add_event": 3,
+            "find_participant": 2,
+            "files_for_message": 2,
+            "claims_for_room": 2
+          }
+        },
+        "agent read (20 messages)": {
+          "statements": 15,
+          "transactions": 15,
+          "store_calls": 15,
+          "store_ms": 97.286,
+          "by_method": {
+            "room_by_id": 3,
+            "find_participant": 2,
+            "participant_memberships": 2,
+            "agent_token_by_hash": 1,
+            "get_membership": 1,
+            "get_participant": 1,
+            "offered_batches": 1,
+            "pending_items": 1,
+            "reached_items": 1,
+            "answers_to": 1,
+            "reached_by_others": 1
+          }
+        },
+        "person post (nobody waiting)": {
+          "statements": 63,
+          "transactions": 56,
+          "store_calls": 52,
+          "store_ms": 486.729,
+          "by_method": {
+            "room_by_id": 9,
+            "open_meeting": 7,
+            "get_membership": 6,
+            "get_participant": 6,
+            "refill_budget": 4,
+            "inflight_offer": 3,
+            "pending_items": 3,
+            "people": 2,
+            "get_room": 1,
+            "active_names": 1,
+            "insert_message": 1,
+            "bind_file_refs": 1
+          }
+        },
+        "person post waking 2 wait()s": {
+          "statements": 172,
+          "transactions": 141,
+          "store_calls": 126,
+          "store_ms": 1407.087,
+          "by_method": {
+            "room_by_id": 22,
+            "get_membership": 17,
+            "get_participant": 17,
+            "open_meeting": 15,
+            "pending_items": 8,
+            "refill_budget": 8,
+            "inflight_offer": 6,
+            "get_room": 5,
+            "add_event": 5,
+            "claims_for_room": 3,
+            "members": 3,
+            "files_for_message": 3
+          }
+        },
+        "idle, per second (waits open)": {
+          "statements": 20.97,
+          "transactions": 20.97,
+          "store_calls": 19.97,
+          "store_ms": 153.741
+        }
+      }
+    }
+  }
+}
