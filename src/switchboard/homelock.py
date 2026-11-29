@@ -4,7 +4,9 @@ One broker runs from a home at a time, and a restore needs the home to itself: b
 exclusive ``flock`` on ``run/broker.lock`` (``HomeLock``). ``prepare`` is what a broker does to a
 home before it builds its app: the lock, the directories, a pending restore, and the database
 opened and migrated. ``switchboard start`` and a host that embeds apps call the same function; the
-host releases the result after the app's ``close()``, so the lock is held through the drain.
+host releases the result after the app's ``close()``, so the lock is held through the drain. A host
+that checks an archive before it is applied (§57.4, #1043) prepares with ``apply_restore=False``,
+which reports a queued archive in ``PreparedHome.pending`` and leaves it where it is.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ import logging
 import os
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 
 from switchboard import backup, db
 from switchboard.paths import Paths
@@ -64,6 +67,8 @@ class PreparedHome:
     paths: Paths
     lock: HomeLock
     restored: backup.Restored | None = None
+    # the archive queued in restore/ and left there (``apply_restore=False``); None when there was none
+    pending: Path | None = None
 
     def release(self) -> None:
         self.lock.release()
@@ -83,14 +88,19 @@ def prepare(
     after_lock: Callable[[], None] | None = None,
     on_restored: Callable[[backup.Restored], None] | None = None,
     from_another_server: bool = False,
+    require_instance_id: bool = False,
+    apply_restore: bool = True,
 ) -> PreparedHome:
     """Take the home's lock and get the home ready, in the daemon's order: ``paths.ensure``,
     ``before_lock``, the lock (``HomeBusy`` when held), ``after_lock``, a pending restore
     (``on_restored`` is told), then the database created or migrated (after a verified backup,
     §27.6) and given its instance id. ``db.SchemaError`` and ``backup.BackupError`` propagate with
     the lock already released. ``hostname`` is the one the broker will answer to (a restore warns
-    when the archive's passkeys belong to another). ``from_another_server`` is the restore's own
-    (§57.3)."""
+    when the archive's passkeys belong to another). ``from_another_server`` and
+    ``require_instance_id`` are the restore's own (§57.3, §57.4). With ``apply_restore=False`` a
+    queued archive is not applied: it stays in ``restore/`` and is named in ``pending``; an
+    interrupted restore is refused either way, since the home's data can't be trusted until it is
+    recovered."""
     paths.ensure()
     if before_lock is not None:
         before_lock()
@@ -98,9 +108,20 @@ def prepare(
     try:
         if after_lock is not None:
             after_lock()
-        restored = backup.restore_pending(paths, hostname, from_another_server=from_another_server)
-        if restored and on_restored is not None:
-            on_restored(restored)
+        restored, pending = None, None
+        if apply_restore:
+            restored = backup.restore_pending(
+                paths,
+                hostname,
+                from_another_server=from_another_server,
+                require_instance_id=require_instance_id,
+            )
+            if restored and on_restored is not None:
+                on_restored(restored)
+        else:
+            if backup.interrupted_restore(paths):
+                raise backup.BackupError(backup.INTERRUPTED)
+            pending = backup.pending_archive(paths)
         con = db.open_db(paths.db)
         try:
             db.ensure_instance_id(con)  # the home's immutable id, made once (§57.3)
@@ -109,10 +130,10 @@ def prepare(
     except BaseException:
         lock.release()
         raise
-    return PreparedHome(paths, lock, restored)
+    return PreparedHome(paths, lock, restored, pending)
 
 
-async def prepare_async(paths: Paths, hostname: str, **kwargs: Callable[..., None] | None) -> PreparedHome:
+async def prepare_async(paths: Paths, hostname: str, **kwargs: object) -> PreparedHome:
     """``prepare`` on a worker thread, so a large migration doesn't hold the host's loop. A thread can't
     be stopped, so a cancel while it runs doesn't drop what it took: once the thread finishes, the home
     it prepared is released (its lock first of all), instead of staying locked until the process ends."""

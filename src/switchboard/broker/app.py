@@ -59,6 +59,17 @@ MAINTENANCE_S = 60.0
 RESET_OWNER_ENV = "SWITCHBOARD_RESET_OWNER"
 
 
+LOGIN_VIA = frozenset({"cli", "host"})  # who asked for a login link, as its event records it
+
+
+@dataclass(frozen=True)
+class LoginLink:
+    """The owner's one-time login link and how long it works, in seconds."""
+
+    url: str
+    expires_in_s: float
+
+
 @dataclass
 class BrokerState:
     paths: Paths
@@ -105,6 +116,8 @@ class BrokerState:
     # where the admin's one-time password goes (§32.4): the daemon prints it, an embedder supplies its own
     claim_out: Callable[[str], None] = field(default_factory=lambda: lambda line: None)
     claim_where: str = ""  # where the daemon's printer put the claim line; empty for any other
+    # set by ``fresh_claim``: the hourly rotation starts its hour again, so the fresh line lives its full TTL
+    claim_renewed: asyncio.Event = field(default_factory=asyncio.Event)
     # what this app shares with others in its process (broker/host.py); each app has its own unless given
     host: HostPolicy = field(default_factory=HostPolicy)
     oidc_config: Any = None  # an oidc.OidcConfig from the host; None: no Sign in with Google
@@ -165,6 +178,32 @@ class BrokerState:
         for holder in (self.service, self.engine, *(self.engine.adapters.values() if self.engine else ())):
             if holder is not None:
                 holder.cfg = cfg
+
+    def login_link(self, *, via: str = "host", who: str | None = None) -> LoginLink:
+        """Mint the owner's one-time login link (§31.2, #1043): what ``switchboard login`` gets over the
+        socket, with the same lifetime and the same event and notice, for a host to hand its operator.
+        ``via`` is ``cli`` (the RPC's own) or ``host``; ``who`` the caller the notice names. The link
+        works once, for ``login_tokens.ttl_s``; nothing is logged or printed."""
+        if via not in LOGIN_VIA:
+            raise ValueError(f"via must be one of {sorted(LOGIN_VIA)}")
+        if self.store is None:
+            raise RuntimeError("the app is not running")
+        token = self.login_tokens.mint()
+        self.store.add_event("login", data={"what": "link", "via": via})
+        self.hub.notice(
+            None, "warn", f"a login link was issued via {via}" + (f" ({who})" if who is not None else "")
+        )
+        return LoginLink(f"{self.base_url}/login?t={token}", self.login_tokens.ttl_s)
+
+    def fresh_claim(self) -> bool:
+        """A fresh claim line through ``claim_out`` (§32.4, #1043), as the hourly rotation makes one: a
+        new one-time password, the old one dead, the same lifetime; the rotation's hour starts again.
+        False, and nothing sent, when there is no claim (the broker is claimed, or isn't hosted)."""
+        if self.claim is None:
+            return False
+        _announce_claim(self)
+        self.claim_renewed.set()
+        return True
 
     def claimed(self) -> None:
         """The claim succeeded: no claim link from now on."""
@@ -536,12 +575,20 @@ def _announce_claim(state: BrokerState) -> None:
 
 async def _claim_loop(state: BrokerState) -> None:
     """A fresh claim link every ``CLAIM_TTL_S`` while the broker stays unclaimed: a read-only
-    role in a deploy tool can read logs but usually can't restart pods (§31.3)."""
+    role in a deploy tool can read logs but usually can't restart pods (§31.3). A host's
+    ``fresh_claim`` starts the hour again, so its line isn't replaced before it expires."""
+    renewed = state.claim_renewed
     while True:
-        await asyncio.sleep(CLAIM_TTL_S)
-        if state.claim is None:
-            return
-        _announce_claim(state)
+        try:
+            await asyncio.wait_for(renewed.wait(), CLAIM_TTL_S)
+        except TimeoutError:
+            if state.claim is None:
+                return
+            _announce_claim(state)
+        else:
+            renewed.clear()
+            if state.claim is None:
+                return
 
 
 async def _maintenance(state: BrokerState) -> None:

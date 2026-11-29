@@ -496,11 +496,8 @@ def build_methods(state: "BrokerState") -> dict[str, MethodSpec]:
         )
 
     async def human_login_link(conn: Conn, p: dict[str, Any]) -> dict[str, Any]:
-        token = state.login_tokens.mint()
-        chain = state.peer_policy.describe(conn.peer)
-        state.store.add_event("login", data={"what": "link", "via": "cli"})
-        state.hub.notice(None, "warn", f"a login link was issued via cli ({chain})")
-        return {"url": f"{state.base_url}/login?t={token}", "expires_in_s": state.login_tokens.ttl_s}
+        link = state.login_link(via="cli", who=state.peer_policy.describe(conn.peer))
+        return {"url": link.url, "expires_in_s": link.expires_in_s}
 
     async def human_logout_all(conn: Conn, p: dict[str, Any]) -> dict[str, Any]:
         n = state.sessions.revoke_all()
