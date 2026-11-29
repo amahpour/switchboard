@@ -107,6 +107,9 @@ def open_page(ui: UI, room: Room, **options: Any) -> Page:
     page = ctx.new_page()
     page.goto(room.origin + "/")
     expect(page.locator("#st-conn")).to_have_text("Connected")
+    page.locator(
+        f'#tabs .room[data-room="{room.name}"]:visible, #rooms-toggle:visible'
+    ).first.wait_for()  # drawn late (#1042)
     if not page.locator(f'#tabs .room[data-room="{room.name}"]').is_visible():
         page.click("#rooms-toggle")
     page.locator(f'#tabs .room[data-room="{room.name}"]').click()
