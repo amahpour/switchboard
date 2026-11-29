@@ -904,7 +904,7 @@ batch yk:b1842.3fa91c0d
 3. Escape `<` and `>` as `\u003c` and `\u003e`, so `</system_reminder>` and `</user_query>` can't close the harness framing.
 4. Defang `yk:` case-insensitively (to `yk_:`), so peers can't forge batch tokens or nonces.
 5. JSON-string-quote each item, so `\n` becomes the two characters `\n`.
-6. Inline delivery shows an addressed item (`to_you=yes`) in full when its cleaned text is at most 3,000 characters. Chatter and addressed items above 3,000 keep the 1,500-character cut and "… (N more chars; read(\"#room\", before=<id+1>, limit=1) shows it whole)", the call that returns that one message up to `say()`'s 4,000 characters (#1016). Peer stubs on elevated paths are unchanged.
+6. Inline delivery shows an addressed item (`to_you=yes`) in full when its cleaned text is at most 3,000 characters. Chatter and addressed items above 3,000 keep the 1,500-character cut and "… (N more chars; read(\"#room\", before=<id+1>, limit=1) shows it whole)", the call that returns that one message whole (#1016). Peer stubs on elevated paths are unchanged.
 
 As built (M1), the order is 1, 2, 4, 6, 5, 3: step 3 runs last, on the JSON literal, so `<` becomes the JSON escape `\u003c` and the result stays a valid JSON string whose decoded value is the cleaned text. No raw `<`, `>` or newline survives either way.
 
