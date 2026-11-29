@@ -94,12 +94,13 @@ def prepare(
     """Take the home's lock and get the home ready, in the daemon's order: ``paths.ensure``,
     ``before_lock``, the lock (``HomeBusy`` when held), ``after_lock``, a pending restore
     (``on_restored`` is told), then the database created or migrated (after a verified backup,
-    §27.6). ``db.SchemaError`` and ``backup.BackupError`` propagate with the lock already released.
-    ``hostname`` is the one the broker will answer to (a restore warns when the archive's passkeys
-    belong to another). ``from_another_server`` and ``require_instance_id`` are the restore's own
-    (§57.3, §57.4). With ``apply_restore=False`` a queued archive is not applied: it stays in
-    ``restore/`` and is named in ``pending``; an interrupted restore is refused either way, since the
-    home's data can't be trusted until it is recovered."""
+    §27.6) and given its instance id. ``db.SchemaError`` and ``backup.BackupError`` propagate with
+    the lock already released. ``hostname`` is the one the broker will answer to (a restore warns
+    when the archive's passkeys belong to another). ``from_another_server`` and
+    ``require_instance_id`` are the restore's own (§57.3, §57.4). With ``apply_restore=False`` a
+    queued archive is not applied: it stays in ``restore/`` and is named in ``pending``; an
+    interrupted restore is refused either way, since the home's data can't be trusted until it is
+    recovered."""
     paths.ensure()
     if before_lock is not None:
         before_lock()

@@ -1,105 +1,115 @@
-"""store: rooms, messages + classification, membership reads, events, web sessions, restart recovery."""
+"""store: rooms, messages + classification, membership reads, events, web sessions, restart recovery.
+Every test runs on both engines (marked ``postgres``: #1026, #1027)."""
 
 from __future__ import annotations
 
 import hashlib
 import json
-from pathlib import Path
 
 import pytest
 from conftest import FakeClock
+from sqlalchemy import text
 
-from switchboard import db
 from switchboard.store import SAY_KEY_TTL_S, Conflict, Store
 
 
-@pytest.fixture
-def store(tmp_path: Path, clock: FakeClock) -> Store:
-    return Store(db.open_db(tmp_path / "y.db"), clock)
-
-
 def add_agent(store: Store, room_id: int, name: str, *, harness: str = "test") -> tuple[int, int]:
-    """Insert a participant + active membership directly (M2 owns the real join path)."""
-    con = store.con
-    with db.tx(con):
-        cur = con.execute(
-            "INSERT INTO participants(harness, session_key, status, created_at) VALUES(?,?, 'idle', 0)",
-            (harness, f"{harness}:{name}"),
-        )
-        pid_row = cur.lastrowid
+    """Insert a participant + active membership directly (M2 owns the real join path), on either engine."""
+    with store.sql.tx():
+        pid_row = store.sql.all(
+            text(
+                "INSERT INTO participants(harness, session_key, status, created_at)"
+                " VALUES(:harness, :key, 'idle', 0) RETURNING id"
+            ),
+            {"harness": harness, "key": f"{harness}:{name}"},
+        )[0][0]
         last = store.last_message_id(room_id)
-        cur = con.execute(
-            "INSERT INTO memberships(room_id, participant_id, screen_name, joined_at, join_msg_id)"
-            " VALUES(?,?,?,0,?)",
-            (room_id, pid_row, name, last),
-        )
-        return pid_row, cur.lastrowid
+        mid = store.sql.all(
+            text(
+                "INSERT INTO memberships(room_id, participant_id, screen_name, joined_at, join_msg_id)"
+                " VALUES(:room, :participant, :name, 0, :last) RETURNING id"
+            ),
+            {"room": room_id, "participant": pid_row, "name": name, "last": last},
+        )[0][0]
+        return pid_row, mid
 
 
-def test_rooms(store: Store, clock: FakeClock) -> None:
-    r = store.create_room("#build", "alice", 60, 6)
+def delivery_rows(store: Store) -> dict[tuple[int, int], tuple[int, int, str]]:
+    """Every delivery row, ``(membership, message)`` to its ``(prio, mentioned, state)``, on either engine."""
+    return {
+        (x["membership_id"], x["message_id"]): (x["prio"], x["mentioned"], x["state"])
+        for x in store.sql.all(text("SELECT * FROM deliveries"))
+    }
+
+
+@pytest.mark.postgres
+def test_rooms(store_on: Store, clock: FakeClock) -> None:
+    r = store_on.create_room("#build", "alice", 60, 6)
     assert r.name == "#build" and r.slug == "build"
     assert r.budget_remaining == 60 and r.budget_per_hour == 60 and r.hop_limit == 6
     assert r.budget_window_start == clock.now() and not r.paused
     with pytest.raises(Conflict):
-        store.create_room("#build", "alice", 60, 6)
-    store.create_room("#alpha", "alice", 60, 6)
-    assert [x.name for x in store.list_rooms()] == ["#alpha", "#build"]
-    assert store.get_room("#nope") is None
-    r = store.set_paused(r.id, True, "paused by alice")
+        store_on.create_room("#build", "alice", 60, 6)
+    store_on.create_room("#alpha", "alice", 60, 6)
+    assert [x.name for x in store_on.list_rooms()] == ["#alpha", "#build"]
+    assert store_on.get_room("#nope") is None
+    r = store_on.set_paused(r.id, True, "paused by alice")
     assert r.paused and r.paused_reason == "paused by alice"
-    r = store.set_budget(r.id, 3)
+    r = store_on.set_budget(r.id, 3)
     assert r.budget_remaining == 3
     with pytest.raises(ValueError):
-        store.set_budget(r.id, -1)
+        store_on.set_budget(r.id, -1)
 
 
-def test_budget_refill_fixed_hourly_window(store: Store, clock: FakeClock) -> None:
-    r = store.create_room("#b", "alice", 60, 6)
-    store.set_budget(r.id, 5)
+@pytest.mark.postgres
+def test_budget_refill_fixed_hourly_window(store_on: Store, clock: FakeClock) -> None:
+    r = store_on.create_room("#b", "alice", 60, 6)
+    store_on.set_budget(r.id, 5)
     clock.advance(3599)
-    assert store.refill_budget(r.id).budget_remaining == 5
+    assert store_on.refill_budget(r.id).budget_remaining == 5
     clock.advance(2)
-    r2 = store.refill_budget(r.id)
+    r2 = store_on.refill_budget(r.id)
     assert r2.budget_remaining == 60
     assert r2.budget_window_start == r.budget_window_start + 3600
     clock.advance(3 * 3600)
-    r3 = store.refill_budget(r.id)
+    r3 = store_on.refill_budget(r.id)
     assert r3.budget_window_start == r.budget_window_start + 4 * 3600
 
 
-def test_messages_history_and_hops(store: Store, clock: FakeClock) -> None:
-    r = store.create_room("#b", "alice", 60, 6)
+@pytest.mark.postgres
+def test_messages_history_and_hops(store_on: Store, clock: FakeClock) -> None:
+    r = store_on.create_room("#b", "alice", 60, 6)
     ids = []
     for i in range(5):
         clock.advance(1)
-        m = store.insert_message(r.id, sender_name="alice", sender_kind="human", via="web", text=f"m{i}")
+        m = store_on.insert_message(r.id, sender_name="alice", sender_kind="human", via="web", text=f"m{i}")
         ids.append(m.id)
     assert ids == sorted(ids)
-    assert [m.text for m in store.history(r.id)] == [f"m{i}" for i in range(5)]
-    assert [m.text for m in store.history(r.id, limit=2)] == ["m3", "m4"]
-    assert [m.text for m in store.history(r.id, after=ids[1])] == ["m2", "m3", "m4"]
-    assert [m.text for m in store.history(r.id, after=ids[1], limit=1)] == ["m2"]
-    assert store.last_message_id(r.id) == ids[-1]
-    assert store.room_by_id(r.id).last_msg_at == clock.now()
+    assert [m.text for m in store_on.history(r.id)] == [f"m{i}" for i in range(5)]
+    assert [m.text for m in store_on.history(r.id, limit=2)] == ["m3", "m4"]
+    assert [m.text for m in store_on.history(r.id, after=ids[1])] == ["m2", "m3", "m4"]
+    assert [m.text for m in store_on.history(r.id, after=ids[1], limit=1)] == ["m2"]
+    assert store_on.last_message_id(r.id) == ids[-1]
+    assert store_on.room_by_id(r.id).last_msg_at == clock.now()
     # hop counter: agent chat +1, human chat resets, notices don't count
-    store.insert_message(r.id, sender_name="a", sender_kind="agent", via="mcp", text="x")
-    store.insert_message(r.id, sender_name="a", sender_kind="agent", via="mcp", text="y")
-    store.insert_message(
+    store_on.insert_message(r.id, sender_name="a", sender_kind="agent", via="mcp", text="x")
+    store_on.insert_message(r.id, sender_name="a", sender_kind="agent", via="mcp", text="y")
+    store_on.insert_message(
         r.id, sender_name="switchboard", sender_kind="system", via="system", kind="notice", text="n"
     )
-    assert store.room_by_id(r.id).hop_count == 2
-    store.insert_message(r.id, sender_name="alice", sender_kind="human", via="cli", text="reset")
-    assert store.room_by_id(r.id).hop_count == 0
-    m = store.get_message(ids[0])
+    assert store_on.room_by_id(r.id).hop_count == 2
+    store_on.insert_message(r.id, sender_name="alice", sender_kind="human", via="cli", text="reset")
+    assert store_on.room_by_id(r.id).hop_count == 0
+    m = store_on.get_message(ids[0])
     assert m is not None and m.sender_kind == "human" and m.via == "web" and m.mentions == []
 
 
-def test_live_say_receipt_and_message_commit_together(store: Store, clock: FakeClock) -> None:
-    """A duplicate write rejected at the store leaves no message, delivery or extra hop."""
-    room = store.create_room("#build", "alice", 60, 6)
-    _, sender = add_agent(store, room.id, "writer")
-    _, reader = add_agent(store, room.id, "reader")
+@pytest.mark.postgres
+def test_live_say_receipt_and_message_commit_together(store_on: Store, clock: FakeClock) -> None:
+    """A duplicate write rejected at the store_on leaves no message, delivery or extra hop."""
+    room = store_on.create_room("#build", "alice", 60, 6)
+    _, sender = add_agent(store_on, room.id, "writer")
+    _, reader = add_agent(store_on, room.id, "reader")
     key_hash = hashlib.sha256(b"send-1").hexdigest()
     args = dict(
         sender_name="writer",
@@ -109,26 +119,27 @@ def test_live_say_receipt_and_message_commit_together(store: Store, clock: FakeC
         sender_membership_id=sender,
         say_key_hash=key_hash,
     )
-    posted = store.insert_message(room.id, **args)
+    posted = store_on.insert_message(room.id, **args)
     with pytest.raises(Conflict, match="already has a post"):
-        store.insert_message(room.id, **args)
-    assert store.say_key_message(sender, key_hash) == posted.id
-    assert [msg.id for msg in store.history(room.id)] == [posted.id]
-    assert len(store.deliveries(reader)) == 1
-    assert store.room_by_id(room.id).hop_count == 1
+        store_on.insert_message(room.id, **args)
+    assert store_on.say_key_message(sender, key_hash) == posted.id
+    assert [msg.id for msg in store_on.history(room.id)] == [posted.id]
+    assert [k[0] for k in delivery_rows(store_on)] == [reader]
+    assert store_on.room_by_id(room.id).hop_count == 1
     clock.advance(SAY_KEY_TTL_S)
-    store.say_key_purge()
-    assert db.row_counts(store.con, ("say_keys",))["say_keys"] == 0
-    assert store.say_key_message(sender, key_hash) is None
+    store_on.say_key_purge()
+    assert store_on.sql.all(text("SELECT COUNT(*) FROM say_keys"))[0][0] == 0
+    assert store_on.say_key_message(sender, key_hash) is None
 
 
-def test_delivery_classification(store: Store) -> None:
+@pytest.mark.postgres
+def test_delivery_classification(store_on: Store) -> None:
     """§8.1: human -> prio 2, @mention -> 1, chatter -> 0; sender excluded; notices never delivered."""
-    r = store.create_room("#b", "alice", 60, 6)
-    _, m_a = add_agent(store, r.id, "alpha")
-    _, m_b = add_agent(store, r.id, "beta")
-    h = store.insert_message(r.id, sender_name="alice", sender_kind="human", via="web", text="hi all")
-    a = store.insert_message(
+    r = store_on.create_room("#b", "alice", 60, 6)
+    _, m_a = add_agent(store_on, r.id, "alpha")
+    _, m_b = add_agent(store_on, r.id, "beta")
+    h = store_on.insert_message(r.id, sender_name="alice", sender_kind="human", via="web", text="hi all")
+    a = store_on.insert_message(
         r.id,
         sender_name="alpha",
         sender_kind="agent",
@@ -137,17 +148,13 @@ def test_delivery_classification(store: Store) -> None:
         sender_membership_id=m_a,
         mentions=["beta"],
     )
-    c = store.insert_message(
+    c = store_on.insert_message(
         r.id, sender_name="beta", sender_kind="agent", via="mcp", text="ok", sender_membership_id=m_b
     )
-    store.insert_message(
+    store_on.insert_message(
         r.id, sender_name="switchboard", sender_kind="system", via="system", kind="notice", text="n"
     )
-    rows = {
-        (x["membership_id"], x["message_id"]): (x["prio"], x["mentioned"], x["state"])
-        for x in store.con.execute("SELECT * FROM deliveries")
-    }
-    assert rows == {
+    assert delivery_rows(store_on) == {
         (m_a, h.id): (2, 0, "pending"),
         (m_b, h.id): (2, 0, "pending"),
         (m_b, a.id): (1, 1, "pending"),
@@ -155,11 +162,12 @@ def test_delivery_classification(store: Store) -> None:
     }
 
 
-def test_members_view_hold_and_end(store: Store) -> None:
-    r = store.create_room("#b", "alice", 60, 6)
-    _, mid = add_agent(store, r.id, "claude-1", harness="claude")
-    store.insert_message(r.id, sender_name="alice", sender_kind="human", via="web", text="x")
-    [m] = store.members(r.id)
+@pytest.mark.postgres
+def test_members_view_hold_and_end(store_on: Store) -> None:
+    r = store_on.create_room("#b", "alice", 60, 6)
+    _, mid = add_agent(store_on, r.id, "claude-1", harness="claude")
+    store_on.insert_message(r.id, sender_name="alice", sender_kind="human", via="web", text="x")
+    [m] = store_on.members(r.id)
     assert (m.name, m.harness, m.status, m.queued, m.inflight, m.held) == (
         "claude-1",
         "claude",
@@ -168,84 +176,92 @@ def test_members_view_hold_and_end(store: Store) -> None:
         0,
         False,
     )
-    assert store.find_member(r.id, "CLAUDE-1") is not None
-    store.set_held(mid, True)
-    assert store.members(r.id)[0].held
-    store.set_held(mid, False)
-    assert not store.members(r.id)[0].held
-    store.end_membership(mid, "kick", kicked=True)
-    assert store.members(r.id) == []
-    row = store.con.execute("SELECT * FROM memberships WHERE id=?", (mid,)).fetchone()
+    assert store_on.find_member(r.id, "CLAUDE-1") is not None
+    store_on.set_held(mid, True)
+    assert store_on.members(r.id)[0].held
+    store_on.set_held(mid, False)
+    assert not store_on.members(r.id)[0].held
+    store_on.end_membership(mid, "kick", kicked=True)
+    assert store_on.members(r.id) == []
+    row = store_on.sql.one(text("SELECT * FROM memberships WHERE id=:id"), {"id": mid})
     assert row["kicked"] == 1 and row["left_reason"] == "kick"
-    assert {x[0] for x in store.con.execute("SELECT state FROM deliveries")} == {"revoked"}
+    assert {x[0] for x in store_on.sql.all(text("SELECT state FROM deliveries"))} == {"revoked"}
     # the name is free again for a new active membership
-    add_agent(store, r.id, "claude-1")
+    add_agent(store_on, r.id, "claude-1")
 
 
-def test_events(store: Store, clock: FakeClock) -> None:
-    r = store.create_room("#b", "alice", 60, 6)
-    store.add_event("pause", room_id=r.id, data={"via": "web"})
+@pytest.mark.postgres
+def test_events(store_on: Store, clock: FakeClock) -> None:
+    r = store_on.create_room("#b", "alice", 60, 6)
+    store_on.add_event("pause", room_id=r.id, data={"via": "web"})
     clock.advance(1)
-    store.add_event("login", data={"what": "session"})
-    evs = store.recent_events(limit=10)
+    store_on.add_event("login", data={"what": "session"})
+    evs = store_on.recent_events(limit=10)
     assert [e.kind for e in evs] == ["login", "pause"]
-    assert [e.kind for e in store.recent_events(room_id=r.id)] == ["pause"]
-    assert store.recent_events(kinds=["pause"])[0].data == {"via": "web"}
+    assert [e.kind for e in store_on.recent_events(room_id=r.id)] == ["pause"]
+    assert store_on.recent_events(kinds=["pause"])[0].data == {"via": "web"}
 
 
-def test_web_sessions_slide_and_expire(store: Store, clock: FakeClock) -> None:
-    store.web_session_create("h1", 100)
-    assert store.web_session_valid("h1")
+@pytest.mark.postgres
+def test_web_sessions_slide_and_expire(store_on: Store, clock: FakeClock) -> None:
+    store_on.web_session_create("h1", 100)
+    assert store_on.web_session_valid("h1")
     clock.advance(90)
-    assert store.web_session_touch("h1", 100)  # slides to now+100
+    assert store_on.web_session_touch("h1", 100)  # slides to now+100
     clock.advance(90)
-    assert store.web_session_touch("h1", 100)
+    assert store_on.web_session_touch("h1", 100)
     clock.advance(101)
-    assert not store.web_session_valid("h1")
-    assert not store.web_session_touch("h1", 100)
-    assert store.web_session_count() == 0  # expired session deleted on touch
-    store.web_session_create("a", 100)
-    store.web_session_create("b", 100)
-    assert store.web_session_delete("a") == 1
-    assert store.web_session_delete_all() == 1
-    store.web_session_create("c", 10)
+    assert not store_on.web_session_valid("h1")
+    assert not store_on.web_session_touch("h1", 100)
+    assert store_on.web_session_count() == 0  # expired session deleted on touch
+    store_on.web_session_create("a", 100)
+    store_on.web_session_create("b", 100)
+    assert store_on.web_session_delete("a") == 1
+    assert store_on.web_session_delete_all() == 1
+    store_on.web_session_create("c", 10)
     clock.advance(11)
-    assert store.web_session_purge() == 1
+    assert store_on.web_session_purge() == 1
 
 
-def test_recover_on_start(store: Store, clock: FakeClock) -> None:
+@pytest.mark.postgres
+def test_recover_on_start(store_on: Store, clock: FakeClock) -> None:
     """§4 restart semantics: offered batches expire and revert; everyone offline, nobody ended: a session
     over HTTPS is tied to no process the broker could probe, so each comes back with its next call.
     Only the former idle session keeps the status source that lets a listener repark."""
+    store = store_on
     r = store.create_room("#b", "alice", 60, 6)
     first_part, first_m = add_agent(store, r.id, "first")
     second_part, second_m = add_agent(store, r.id, "second")
     store.set_status(second_part, "waiting-approval", "hook:approval")
     msg = store.insert_message(r.id, sender_name="alice", sender_kind="human", via="web", text="x")
     msg2 = store.insert_message(r.id, sender_name="alice", sender_kind="human", via="web", text="y")
-    con = store.con
-    with db.tx(con):
-        bid = con.execute(
-            "INSERT INTO batches(membership_id, path, kind, created_at) VALUES(?, 'wait', 'wake', 0)",
-            (first_m,),
-        ).lastrowid
-        con.execute(
-            "UPDATE deliveries SET state='offered', batch_id=? WHERE membership_id=? AND message_id=?",
-            (bid, first_m, msg.id),
+    with store.sql.tx():
+        bid = store.sql.all(
+            text(
+                "INSERT INTO batches(membership_id, path, kind, created_at) VALUES(:m, 'wait', 'wake', 0)"
+                " RETURNING id"
+            ),
+            {"m": first_m},
+        )[0][0]
+        store.sql.run(
+            text(
+                "UPDATE deliveries SET state='offered', batch_id=:b"
+                " WHERE membership_id=:m AND message_id=:msg"
+            ),
+            {"b": bid, "m": first_m, "msg": msg.id},
         )
     res = store.recover_on_start()
     assert res == {"batches_expired": 1, "deliveries_reverted": 1, "participants_offline": 2}
-    b = con.execute("SELECT * FROM batches WHERE id=?", (bid,)).fetchone()
+    b = store.sql.one(text("SELECT * FROM batches WHERE id=:id"), {"id": bid})
     assert b["state"] == "expired" and b["expire_reason"] == "restart"
-    d = con.execute(
-        "SELECT * FROM deliveries WHERE membership_id=? AND message_id=?", (first_m, msg.id)
-    ).fetchone()
+    delivery = text("SELECT * FROM deliveries WHERE membership_id=:m AND message_id=:msg")
+    d = store.sql.one(delivery, {"m": first_m, "msg": msg.id})
     assert d["state"] == "pending" and d["attempts"] == 1
-    d2 = con.execute(
-        "SELECT * FROM deliveries WHERE membership_id=? AND message_id=?", (first_m, msg2.id)
-    ).fetchone()
+    d2 = store.sql.one(delivery, {"m": first_m, "msg": msg2.id})
     assert d2["state"] == "pending" and d2["attempts"] == 0
-    rows = {x["id"]: (x["status"], x["status_src"]) for x in con.execute("SELECT * FROM participants")}
+    rows = {
+        x["id"]: (x["status"], x["status_src"]) for x in store.sql.all(text("SELECT * FROM participants"))
+    }
     assert rows == {first_part: ("offline", "restart:idle"), second_part: ("offline", "restart")}
     # nobody left a room: both memberships are still active, and the room says nothing
     assert sorted(m.name for m in store.members(r.id)) == ["first", "second"]
@@ -259,9 +275,10 @@ def test_recover_on_start(store: Store, clock: FakeClock) -> None:
     }
 
 
-def test_mentions_are_stored_lowercase_json(store: Store) -> None:
-    r = store.create_room("#b", "alice", 60, 6)
-    m = store.insert_message(
+@pytest.mark.postgres
+def test_mentions_are_stored_lowercase_json(store_on: Store) -> None:
+    r = store_on.create_room("#b", "alice", 60, 6)
+    m = store_on.insert_message(
         r.id,
         sender_name="alice",
         sender_kind="human",
@@ -269,5 +286,5 @@ def test_mentions_are_stored_lowercase_json(store: Store) -> None:
         text="x",
         mentions=["Beta", "alpha", "beta"],
     )
-    row = store.con.execute("SELECT mentions FROM messages WHERE id=?", (m.id,)).fetchone()
+    row = store_on.sql.one(text("SELECT mentions FROM messages WHERE id=:id"), {"id": m.id})
     assert json.loads(row[0]) == ["alpha", "beta"]

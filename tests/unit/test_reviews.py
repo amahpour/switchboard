@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import replace
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -28,10 +27,10 @@ def question(state: str = "open") -> Item:
     return replace(finding(), kind="question", state=state, options=("before tax", "after tax"), recommend=0)
 
 
-def test_a_new_head_outdates_only_unsettled_findings(tmp_path: Path) -> None:
+@pytest.mark.postgres
+def test_a_new_head_outdates_only_unsettled_findings(store_on: Store, clock: FakeClock) -> None:
     """A head move marks old work, including an unconfirmed fix, without changing its age."""
-    clock = FakeClock()
-    store = Store(db.open_db(tmp_path / "board.db"), clock)
+    store = store_on
     room = store.create_room("#build", "alice", 60, 30)
     board = store.open_review(room.id, "https://example.com/shop/pull/7", "aaa1111", "codex-1")
     raised = store.add_review_item(board["id"], "finding", "raised", title="raised", raised_by="codex-1")
@@ -1345,12 +1344,15 @@ def test_a_handoff_message_names_the_board_by_number_only_when_the_room_has_seve
     assert "http" not in several
 
 
-def test_a_urls_board_is_its_newest_row_and_an_older_row_of_the_same_url_stays_unseen(tmp_path: Path) -> None:
+@pytest.mark.postgres
+def test_a_urls_board_is_its_newest_row_and_an_older_row_of_the_same_url_stays_unseen(
+    store_on: Store,
+) -> None:
     """Rows are never deleted, so a URL can have several (an older release opened an empty board for a
     URL it had closed; ``reset`` does it on purpose). The board is the newest, whatever the older say:
     ``review_for_url``, the open boards and ``room_reviews`` all see only it, in the room asked about.
     Fails if an older row of a URL shows up as a second board, or another room's board leaks in."""
-    store = Store(db.open_db(tmp_path / "board.db"), FakeClock())
+    store = store_on
     room = store.create_room("#build", "alice", 60, 30)
     other = store.create_room("#other", "alice", 60, 30)
     url_a, url_b = "https://example.com/shop/pull/7", "https://example.com/shop/pull/8"
@@ -1519,10 +1521,12 @@ def test_takeover_history_keeps_the_original_raiser_through_multiple_transfers()
     ]
 
 
-def test_stored_takeover_keeps_the_fix_age_and_each_agents_own_pick(tmp_path: Path) -> None:
+@pytest.mark.postgres
+def test_stored_takeover_keeps_the_fix_age_and_each_agents_own_pick(
+    store_on: Store, clock: FakeClock
+) -> None:
     """Taking review responsibility does not claim the old recommendation or postpone fallback."""
-    clock = FakeClock()
-    store = Store(db.open_db(tmp_path / "board.db"), clock)
+    store = store_on
     room = store.create_room("#build", "alice", 60, 30)
     board = store.open_review(room.id, "https://example.com/shop/pull/7", "abc1234", "codex-1")
     item = store.add_review_item(

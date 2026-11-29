@@ -12,11 +12,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import store_rows
 from conftest import FakeClock
 
 from switchboard import db, review_stats
-from switchboard.broker.usage import counts
-from switchboard.models import Room, session_key
+from switchboard.broker.usage import counts_on
+from switchboard.models import Room
 from switchboard.store import Store
 from switchboard.usage import window_starts
 
@@ -27,8 +28,14 @@ URL = "https://github.com/example/shop/pull/{}"
 
 
 @pytest.fixture
-def store(tmp_path: Path) -> Store:
-    return Store(db.open_db(tmp_path / "r.db"), FakeClock(NOW))
+def clock() -> FakeClock:
+    return FakeClock(NOW)
+
+
+@pytest.fixture
+def store(store_on: Store) -> Store:
+    """The store on each engine (``store_on``): the boards' reads are ported to Postgres (#1027)."""
+    return store_on
 
 
 def at(store: Store, t: float) -> None:
@@ -36,8 +43,7 @@ def at(store: Store, t: float) -> None:
 
 
 def member(store: Store, room: Room, name: str, harness: str) -> None:
-    p = store.upsert_participant(harness, session_key(harness, "", name))
-    store.create_membership(room.id, p.id, name)
+    store_rows.member(store, room.id, name, harness)
 
 
 def board(store: Store, room: Room, n: int, by: str, t: float, head: str) -> dict[str, Any]:
@@ -69,6 +75,10 @@ def move(
 
 @pytest.fixture
 def world(store: Store) -> tuple[Store, Room]:
+    return make_world(store)
+
+
+def make_world(store: Store) -> tuple[Store, Room]:
     """One room, agents rev and dev, and six boards that exercise every rule once."""
     at(store, W - 100_000)
     room = store.create_room("#build", "alice", 60, 0)
@@ -111,9 +121,10 @@ def world(store: Store) -> tuple[Store, Room]:
 
 
 def page(store: Store, room: Room, tmp_path: Path) -> dict[str, Any]:
-    return counts(tmp_path / "r.db", store.clock, [room], "0")["reviews"]  # type: ignore[arg-type]
+    return counts_on(store, [room], "0")["reviews"]
 
 
+@pytest.mark.postgres
 def test_the_review_figures_are_the_stored_boards_by_window_holder_and_first_raiser(
     world: tuple[Store, Room], tmp_path: Path
 ) -> None:
@@ -151,17 +162,19 @@ def test_the_review_figures_are_the_stored_boards_by_window_holder_and_first_rai
     assert agents["dev"]["today"]["raised"] == 1 and agents["rev"]["today"]["raised"] == 0
 
 
+@pytest.mark.postgres
 def test_a_room_the_caller_did_not_pass_and_a_quiet_week_are_not_on_the_page(
     world: tuple[Store, Room], tmp_path: Path
 ) -> None:
     """The caller's rooms are the whole picture: no rooms is no figures, and a room whose boards are all
     older than the window has no row (the page says so, it does not list zeros)."""
     store, room = world
-    assert counts(tmp_path / "r.db", store.clock, [], "0")["reviews"] == {"rooms": [], "agents": []}  # type: ignore[arg-type]
+    assert counts_on(store, [], "0")["reviews"] == {"rooms": [], "agents": []}
     store.clock.t = NOW + 30 * 86_400  # type: ignore[attr-defined]
     assert page(store, room, tmp_path) == {"rooms": [], "agents": []}
 
 
+@pytest.mark.postgres
 def test_a_takeover_leaves_the_finding_with_its_first_raiser(store: Store, tmp_path: Path) -> None:
     """Precision belongs to the reviewer who raised the finding, so a takeover (§37.2) moves the
     finding's responsibility and not its credit. The bug: counting it for whoever holds it now."""
@@ -179,6 +192,7 @@ def test_a_takeover_leaves_the_finding_with_its_first_raiser(store: Store, tmp_p
     assert agents == {"rev": 1}
 
 
+@pytest.mark.postgres
 def test_a_deferred_finding_is_neither_confirmed_nor_dropped(store: Store, tmp_path: Path) -> None:
     """A finding deferred to a ticket is settled but not withdrawn, so it is no mark against the reviewer
     (stored as dropped with the ticket, §37.2): raised, and in neither of the two that make the share."""
@@ -224,11 +238,11 @@ def test_stored_values_that_are_not_what_a_board_writes_never_raise() -> None:
     assert got == {"rooms": [], "agents": []}
 
 
-def test_the_review_queries_use_the_indexes(world: tuple[Store, Room]) -> None:
+def test_the_review_queries_use_the_indexes(tmp_path: Path) -> None:
     """Opening the page reads the review events through ``events_kind_ts`` and a room's boards through
     ``reviews_room``, and an item by its board: never a scan of the events or of every board. This is
-    why #863 adds no index and no schema step."""
-    store, room = world
+    why #863 adds no index and no schema step. SQLite's plans, so SQLite's store: Postgres plans its own."""
+    store, room = make_world(Store(db.open_db(tmp_path / "r.db"), FakeClock(NOW)))
     seen: list[str] = []
     store.con.set_trace_callback(
         lambda sql: seen.append(sql) if sql.lstrip().upper().startswith("SELECT") else None

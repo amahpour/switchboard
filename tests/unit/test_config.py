@@ -626,3 +626,48 @@ def test_private_webhooks_are_off_unless_the_operator_turns_them_on() -> None:
     for bad in ("false", 1, "yes"):
         with pytest.raises(ConfigError):
             from_dict({"notify": {"allow_private_webhooks": bad}})
+
+
+# the name docs/USAGE.md and CONTRIBUTING.md use, spelled out so a rename in the code fails here
+STORE_URL_ENV = "SWITCHBOARD_STORE_URL"
+PG_URL = "postgresql+psycopg://alice:s3cret-pw@db.example.com/switchboard"
+
+
+def test_the_store_url_from_the_file_and_the_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``store_url`` (#1024, DESIGN.md §4.1) defaults to "" (the home's own file); config.toml sets it,
+    and a non-empty SWITCHBOARD_STORE_URL wins, as the other variables do. A Postgres URL is accepted
+    here (the start refuses it) and kept out of the config's repr, since it can hold a password.
+    Fails if the key is unknown to the file, the variable is ignored, or the password shows."""
+    paths = Paths.from_home(tmp_path)
+    assert load(paths).store_url == ""
+    paths.config.write_text(f'store_url = "{PG_URL}"\n')
+    cfg = load(paths)
+    assert cfg.store_url == PG_URL
+    assert "s3cret" not in repr(cfg)
+    monkeypatch.setenv(STORE_URL_ENV, f" sqlite:///{tmp_path}/switchboard.db ")
+    assert load(paths).store_url == f"sqlite:///{tmp_path}/switchboard.db"
+    monkeypatch.setenv(STORE_URL_ENV, "  ")
+    assert load(paths).store_url == PG_URL  # blank is unset
+
+
+@pytest.mark.parametrize("where", ["file", "env"])
+def test_a_bad_store_url_is_a_config_error_that_never_repeats_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    """An unknown scheme is refused, never ignored (a typo must not leave the store somewhere the
+    operator didn't mean), and the message names the setting without the URL or its password."""
+    paths = Paths.from_home(tmp_path)
+    bad = "mysql://alice:s3cret-pw@db.example.com/sb"
+    if where == "file":
+        paths.config.write_text(f'store_url = "{bad}"\n')
+    else:
+        monkeypatch.setenv(STORE_URL_ENV, bad)
+    with pytest.raises(ConfigError) as e:
+        load(paths)
+    msg = str(e.value)
+    assert msg.startswith("store_url" if where == "file" else STORE_URL_ENV), msg
+    assert "s3cret" not in msg and "example.com" not in msg
+    with pytest.raises(ConfigError, match="store_url must be a string"):
+        from_dict({"store_url": 5})

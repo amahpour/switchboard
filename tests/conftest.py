@@ -43,6 +43,7 @@ import time
 import types
 import zlib
 from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -61,6 +62,12 @@ import tmp_homes  # noqa: E402
 _STRIP_PREFIXES = ("CLAUDE", "CODEX_", "CURSOR_", "DEVIN_", "CHISEL_", "AI_AGENT")
 _REAL_PATH = os.environ.get("PATH", "/usr/bin:/bin")
 _REAL_LANG = os.environ.get("LANG", "en_US.UTF-8")
+# A Postgres database for the store's ported areas (#1018, #1024): ``postgresql+psycopg://...``, set by
+# CI's postgres job. Unset, the ``store_on`` fixture's Postgres case skips. Read here once, at import.
+POSTGRES_URL_ENV = "SWITCHBOARD_TEST_POSTGRES_URL"
+POSTGRES_URL = os.environ.get(POSTGRES_URL_ENV, "").strip()
+# CI's postgres job sets this, so a missing URL fails the run there instead of skipping every case
+POSTGRES_REQUIRED = os.environ.get("SWITCHBOARD_REQUIRE_POSTGRES") == "1"
 # The human's screen name in every test. Config() defaults it to the login name,
 # so tests pin that login name (never the real one: it differs per machine).
 TEST_HUMAN = "alice"
@@ -124,6 +131,10 @@ def sanitize_env(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempP
         "SWITCHBOARD_MEETING_MAX_CALLS",
         "SWITCHBOARD_MEETING_STT_MODEL",
         "SWITCHBOARD_MEETING_TRANSCRIBER",
+        # the store's URL (#1024): a machine with one set must not move a test's store, or refuse its start
+        "SWITCHBOARD_STORE_URL",
+        # read once at import (POSTGRES_URL), so a test's own broker or child never sees it
+        POSTGRES_URL_ENV,
     ):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("SWITCHBOARD_TEST", "1")
@@ -360,6 +371,81 @@ class FakeClock:
 @pytest.fixture
 def clock() -> FakeClock:
     return FakeClock()
+
+
+@contextmanager
+def _postgres_schema() -> Iterator[Any]:
+    """An engine on a Postgres schema of its own, dropped afterwards, so tests under ``-n auto`` never
+    share rows: empty, for the schema's revisions to fill (``schema_revisions``, §4.2)."""
+    import uuid
+
+    import sqlalchemy as sa
+
+    from switchboard import store_engine
+
+    schema = f"sb_test_{uuid.uuid4().hex[:16]}"
+    store_url = store_engine.resolve(POSTGRES_URL, "unused.db")
+    admin = store_engine.postgres_engine(store_url)
+    with admin.begin() as c:
+        c.execute(sa.text(f'CREATE SCHEMA "{schema}"'))
+    engine = store_engine.postgres_engine(store_url, connect_args={"options": f"-csearch_path={schema}"})
+    try:
+        yield engine
+    finally:
+        engine.dispose()
+        with admin.begin() as c:
+            c.execute(sa.text(f'DROP SCHEMA "{schema}" CASCADE'))
+        admin.dispose()
+
+
+def _postgres_store(clock: FakeClock) -> Iterator[Any]:
+    """A store on Postgres in a schema of its own, made by the schema's revisions from the baseline."""
+    from switchboard import schema_revisions, store_engine
+    from switchboard.store import Store
+
+    with _postgres_schema() as engine:
+        schema_revisions.upgrade_postgres(engine)
+        sql = store_engine.PostgresStatements(engine)
+        try:
+            yield Store.on_postgres(sql, clock)
+        finally:
+            sql.close()
+
+
+def _need_postgres() -> None:
+    if not POSTGRES_URL:
+        if POSTGRES_REQUIRED:
+            pytest.fail(f"SWITCHBOARD_REQUIRE_POSTGRES=1 and {POSTGRES_URL_ENV} is not set")
+        pytest.skip(f"{POSTGRES_URL_ENV} is not set")
+
+
+@pytest.fixture
+def postgres_engine() -> Iterator[Any]:
+    """An engine on an empty Postgres schema of its own, for a test marked ``postgres`` that needs the
+    database itself (the schema's revisions, #1025); skipped unless ``SWITCHBOARD_TEST_POSTGRES_URL`` is
+    set."""
+    _need_postgres()
+    with _postgres_schema() as engine:
+        yield engine
+
+
+@pytest.fixture(params=["sqlite", "postgres"])
+def store_on(request: pytest.FixtureRequest, tmp_home: Path, clock: FakeClock) -> Iterator[Any]:
+    """A ``Store`` on each engine, for a test marked ``postgres`` (an area of the store ported to
+    Postgres, #1018): SQLite in a temp home, as every other test has it, and Postgres when
+    ``SWITCHBOARD_TEST_POSTGRES_URL`` is set (skipped otherwise)."""
+    if request.param == "sqlite":
+        from switchboard import db
+        from switchboard.store import Store
+
+        con = db.open_db(tmp_home / "switchboard.db")
+        try:
+            yield Store(con, clock)
+        finally:
+            con.close()
+        return
+    _need_postgres()
+    yield from _postgres_store(clock)
 
 
 @pytest.fixture

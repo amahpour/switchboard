@@ -1,5 +1,6 @@
 """store: closed rooms (DESIGN.md §28.2, §28.4, §28.5): the renamed row, ended memberships,
-reopen, and the room references the human types."""
+reopen, and the room references the human types. The tests marked ``postgres`` run on both engines
+(#1026); the rest end memberships, which are not ported yet (#1018)."""
 
 from __future__ import annotations
 
@@ -7,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from conftest import FakeClock
+from sqlalchemy import text
 from test_store import add_agent
 
 from switchboard import db
@@ -32,8 +34,14 @@ def agent(store: Store, room_id: int, name: str) -> int:
 def close(store: Store, r: Room) -> Room:
     """What ``/close`` does to the store (the service adds the messages): end every
     membership, record the event, rename the row."""
-    with db.tx(store.con):
-        ids = [m.membership_id for m in store.members(r.id)]
+    with store.sql.tx():
+        ids = [
+            int(x[0])
+            for x in store.sql.all(
+                text("SELECT id FROM memberships WHERE room_id=:room AND left_at IS NULL ORDER BY id"),
+                {"room": r.id},
+            )
+        ]
         for mid in ids:
             store.end_membership(mid, "closed")
         store.add_event(
@@ -56,39 +64,41 @@ def membership(store: Store, mid: int) -> dict:
     return {k: row[k] for k in row.keys()}
 
 
-def test_list_rooms_hides_closed_rooms(store: Store, clock: FakeClock) -> None:
-    b, a = room(store, "#build"), room(store, "#alpha")
-    room(store, "#zeta")
-    assert store.count_closed_rooms() == 0 and store.list_rooms(closed=True) == []
-    cb = close(store, b)
+@pytest.mark.postgres
+def test_list_rooms_hides_closed_rooms(store_on: Store, clock: FakeClock) -> None:
+    b, a = room(store_on, "#build"), room(store_on, "#alpha")
+    room(store_on, "#zeta")
+    assert store_on.count_closed_rooms() == 0 and store_on.list_rooms(closed=True) == []
+    cb = close(store_on, b)
     clock.advance(1)
-    ca = close(store, a)
+    ca = close(store_on, a)
     assert (cb.name, ca.name) == (f"#build~closed-{b.id}", f"#alpha~closed-{a.id}")
     assert cb.closed and cb.display_name == "#build" and cb.id == b.id
-    assert [r.name for r in store.list_rooms()] == ["#zeta"]
-    assert [r.name for r in store.list_rooms(closed=True)] == [ca.name, cb.name]  # newest (highest id) first
-    assert store.count_closed_rooms() == 2
+    assert [r.name for r in store_on.list_rooms()] == ["#zeta"]
+    # newest (highest id) first
+    assert [r.name for r in store_on.list_rooms(closed=True)] == [ca.name, cb.name]
+    assert store_on.count_closed_rooms() == 2
     # the name is free again, and the new room is an open one
-    nb = room(store, "#build")
+    nb = room(store_on, "#build")
     assert nb.id != b.id and not nb.closed
-    assert [r.name for r in store.list_rooms()] == ["#build", "#zeta"]
-    assert store.count_closed_rooms() == 2
-    assert [r.id for r in store.closed_rooms("#build")] == [b.id]
+    assert [r.name for r in store_on.list_rooms()] == ["#build", "#zeta"]
+    assert store_on.count_closed_rooms() == 2
+    assert [r.id for r in store_on.closed_rooms("#build")] == [b.id]
 
 
-def test_closed_rooms_matches_the_base_exactly(store: Store) -> None:
+@pytest.mark.postgres
+def test_closed_rooms_matches_the_base_exactly(store_on: Store) -> None:
     """``substr``, not LIKE: '_' in ``#a_b`` is no wildcard; ``#a_bc`` is another room."""
-    axb, a_bc, a_b = room(store, "#axb"), room(store, "#a_bc"), room(store, "#a_b")
-    close(store, axb)
-    close(store, a_bc)
-    assert store.closed_rooms("#a_b") == []
-    close(store, a_b)
-    assert [r.name for r in store.closed_rooms("#a_b")] == [f"#a_b~closed-{a_b.id}"]
-    assert [r.name for r in store.closed_rooms("#axb")] == [f"#axb~closed-{axb.id}"]
+    axb, a_bc, a_b = room(store_on, "#axb"), room(store_on, "#a_bc"), room(store_on, "#a_b")
+    close(store_on, axb)
+    close(store_on, a_bc)
+    assert store_on.closed_rooms("#a_b") == []
+    close(store_on, a_b)
+    assert [r.name for r in store_on.closed_rooms("#a_b")] == [f"#a_b~closed-{a_b.id}"]
+    assert [r.name for r in store_on.closed_rooms("#axb")] == [f"#axb~closed-{axb.id}"]
     # a row that only looks like one (never written by the broker) is not a closed room
-    with db.tx(store.con):
-        store.con.execute("UPDATE rooms SET name='#a_b~closed-x' WHERE id=?", (axb.id,))
-    assert [r.id for r in store.closed_rooms("#a_b")] == [a_b.id]
+    store_on.sql.run(text("UPDATE rooms SET name='#a_b~closed-x' WHERE id=:id"), {"id": axb.id})
+    assert [r.id for r in store_on.closed_rooms("#a_b")] == [a_b.id]
 
 
 def test_end_membership_closed(store: Store) -> None:
@@ -107,20 +117,21 @@ def test_end_membership_closed(store: Store) -> None:
     assert membership(store, keep) == m
 
 
-def test_rename_room(store: Store) -> None:
-    r = room(store, "#build")
-    other = room(store, "#other")
+@pytest.mark.postgres
+def test_rename_room(store_on: Store) -> None:
+    r = room(store_on, "#build")
+    other = room(store_on, "#other")
     with pytest.raises(Conflict):
-        store.rename_room(r.id, closed_room_name(r.name, r.id), expect="#wrong")
+        store_on.rename_room(r.id, closed_room_name(r.name, r.id), expect="#wrong")
     with pytest.raises(Conflict):
-        store.rename_room(9999, "#x~closed-9999", expect="#x")
+        store_on.rename_room(9999, "#x~closed-9999", expect="#x")
     with pytest.raises(Conflict, match="#other already exists"):
-        store.rename_room(r.id, "#other", expect="#build")
+        store_on.rename_room(r.id, "#other", expect="#build")
     for bad in ["#Build", "build", "#build~closed-0", "#build\n"]:
         with pytest.raises(ValueError):
-            store.rename_room(r.id, bad, expect="#build")
-    assert [x.name for x in store.list_rooms()] == ["#build", "#other"] and other.name == "#other"
-    got = store.rename_room(r.id, "#renamed", expect="#build")
+            store_on.rename_room(r.id, bad, expect="#build")
+    assert [x.name for x in store_on.list_rooms()] == ["#build", "#other"] and other.name == "#other"
+    got = store_on.rename_room(r.id, "#renamed", expect="#build")
     assert got.name == "#renamed" and got.id == r.id
 
 
@@ -151,42 +162,44 @@ def test_reopen_room(store: Store, clock: FakeClock) -> None:
     assert store.count_closed_rooms() == 1  # the other #build
 
 
-def test_latest_close_event(store: Store, clock: FakeClock) -> None:
-    r = room(store, "#build")
-    assert store.latest_close_event(r.id) is None
-    c = close(store, r)
-    first = store.latest_close_event(r.id)
+@pytest.mark.postgres
+def test_latest_close_event(store_on: Store, clock: FakeClock) -> None:
+    r = room(store_on, "#build")
+    assert store_on.latest_close_event(r.id) is None
+    c = close(store_on, r)
+    first = store_on.latest_close_event(r.id)
     assert first is not None and first.kind == "room_close" and first.data["closed_name"] == c.name
-    store.reopen_room(r.id)
+    store_on.reopen_room(r.id)
     clock.advance(5)
-    close(store, store.room_by_id(r.id))
-    e = store.latest_close_event(r.id)
+    close(store_on, store_on.room_by_id(r.id))
+    e = store_on.latest_close_event(r.id)
     assert e is not None and e.id > first.id and e.ts == first.ts + 5 and e.data["by"] == "alice"
 
 
-def test_resolve_room(store: Store) -> None:
+@pytest.mark.postgres
+def test_resolve_room(store_on: Store) -> None:
     # nothing
     with pytest.raises(NotFound, match="no such room: #build"):
-        store.resolve_room("#build")
+        store_on.resolve_room("#build")
     with pytest.raises(InvalidName):
-        store.resolve_room("#bad name")
+        store_on.resolve_room("#bad name")
     with pytest.raises(InvalidName):
-        store.resolve_room("#build~closed-0")
+        store_on.resolve_room("#build~closed-0")
     # the only closed one, by its base name (any spelling) or its full name
-    old = close(store, room(store, "#build"))
-    assert store.resolve_room("#build") == old
-    assert store.resolve_room(" BUILD ") == old
-    assert store.resolve_room(old.name.upper()) == old
+    old = close(store_on, room(store_on, "#build"))
+    assert store_on.resolve_room("#build") == old
+    assert store_on.resolve_room(" BUILD ") == old
+    assert store_on.resolve_room(old.name.upper()) == old
     with pytest.raises(NotFound, match=r"no such room: #build~closed-999"):
-        store.resolve_room("#build~closed-999")
+        store_on.resolve_room("#build~closed-999")
     # several: Ambiguous, names newest first
-    newer = close(store, room(store, "#build"))
+    newer = close(store_on, room(store_on, "#build"))
     with pytest.raises(Ambiguous) as ei:
-        store.resolve_room("#build")
+        store_on.resolve_room("#build")
     assert ei.value.names == [newer.name, old.name]
     assert str(ei.value) == f"#build names 2 closed rooms: {newer.name}, {old.name}"
-    assert store.resolve_room(old.name) == old  # the full name still picks one
+    assert store_on.resolve_room(old.name) == old  # the full name still picks one
     # an open room wins over closed ones of its name
-    live = room(store, "#build")
-    assert store.resolve_room("#build") == live
-    assert store.resolve_room(newer.name) == newer
+    live = room(store_on, "#build")
+    assert store_on.resolve_room("#build") == live
+    assert store_on.resolve_room(newer.name) == newer

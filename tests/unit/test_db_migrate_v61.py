@@ -19,7 +19,8 @@ PARTICIPANTS = "SELECT sql FROM sqlite_master WHERE type='table' AND name='parti
 # this test is about what step 61 leaves alone
 OTHERS = (
     "SELECT type, name, sql FROM sqlite_master WHERE name NOT IN ('participants', 'rooms', 'reviews',"
-    " 'room_coordinators', 'sqlite_autoindex_room_coordinators_1')"  # 65's table (#976) is not this step's
+    " 'room_coordinators', 'sqlite_autoindex_room_coordinators_1',"  # 65's table (#976) is not this step's
+    " 'alembic_version', 'sqlite_autoindex_alembic_version_1')"  # nor the stamp at the baseline (#1025)
     " ORDER BY type, name"
 )
 INSERT = "INSERT INTO participants(harness,session_key,created_at) VALUES(?,?,1.0)"

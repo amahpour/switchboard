@@ -1,22 +1,26 @@
 """Agent tokens in the store (#382, DESIGN.md §49.1): one person's tokens, one live token per
-device, revoking (by its person, or by their removal), and the token's own shape."""
+device, revoking (by its person, or by their removal), and the token's own shape. The store's tests
+run on each engine (DESIGN.md §4.1, #1027): SQLite always, Postgres when
+``SWITCHBOARD_TEST_POSTGRES_URL`` is set."""
 
 from __future__ import annotations
 
 import hashlib
-from pathlib import Path
 
 import pytest
 from conftest import FakeClock
+from sqlalchemy import text
 
-from switchboard import db
 from switchboard.broker import agent_tokens
 from switchboard.store import Store
 
+pytestmark = pytest.mark.postgres
+
 
 @pytest.fixture
-def store(tmp_path: Path, clock: FakeClock) -> Store:
-    return Store(db.open_db(tmp_path / "t.db"), clock)
+def store(store_on: Store) -> Store:
+    """The store on each engine (``store_on``)."""
+    return store_on
 
 
 def bob(store: Store) -> int:
@@ -89,7 +93,7 @@ def test_last_use_is_the_clock_and_only_for_a_live_token(store: Store, clock: Fa
     store.agent_token_revoke(t.id, None)
     clock.advance(90)
     store.agent_token_used(t.id)
-    row = store.con.execute("SELECT last_used_at FROM agent_tokens WHERE id=?", (t.id,)).fetchone()
+    row = store.sql.one(text("SELECT last_used_at FROM agent_tokens WHERE id=:id"), {"id": t.id})
     assert row[0] == got.last_used_at
 
 

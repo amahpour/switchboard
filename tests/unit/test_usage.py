@@ -11,10 +11,12 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+import store_rows
 from conftest import FakeClock
+from sqlalchemy import text
 
 from switchboard import db
-from switchboard.models import Room, session_key
+from switchboard.models import Room
 from switchboard.store import Store
 from switchboard.usage import budget_left, clamp_offset, daily, earlier, parse_offset, shape, window_starts
 
@@ -23,13 +25,30 @@ NOW = 1_800_000_000.0  # a fixed instant; the local day is derived, not assumed
 
 
 @pytest.fixture
-def store(tmp_path: Path) -> Store:
-    return Store(db.open_db(tmp_path / "y.db"), FakeClock(NOW))
+def clock() -> FakeClock:
+    return FakeClock(NOW)
+
+
+@pytest.fixture
+def store(store_on: Store) -> Store:
+    """The store on each engine (``store_on``): the usage reads are ported to Postgres (#1027)."""
+    return store_on
 
 
 def _agent(store: Store, room_id: int, name: str, harness: str = "claude") -> int:
-    p = store.upsert_participant(harness, session_key(harness, "", name))
-    return store.create_membership(room_id, p.id, name).id
+    return store_rows.member(store, room_id, name, harness)
+
+
+def _wake(store: Store, mid: int, *, kind: str = "wake", path: str = "wait", counted: bool = True) -> None:
+    """A batch as ``create_batch`` makes one, its wake budget spent when it counts (written directly, so
+    the test runs on both engines)."""
+    store_rows.batch(store, mid, kind=kind, path=path, counted=counted)
+    if counted:
+        store.spend_budget(_room_of(store, mid))
+
+
+def _room_of(store: Store, mid: int) -> int:
+    return int(store.sql.one(text("SELECT room_id FROM memberships WHERE id=:id"), {"id": mid})[0])
 
 
 def _at(store: Store, t: float) -> None:
@@ -60,6 +79,7 @@ def test_the_window_is_the_local_day_and_the_seven_days_that_end_today() -> None
     assert parse_offset(" 60") == 0
 
 
+@pytest.mark.postgres
 def test_counts_match_the_stored_rows_over_the_fixed_window(store: Store) -> None:
     """The bug this catches: a wake or a post just outside the window counted, or a batch that
     is not a wake counted as one, or a room that was not asked included."""
@@ -73,14 +93,14 @@ def test_counts_match_the_stored_rows_over_the_fixed_window(store: Store) -> Non
     outsider = _agent(store, other.id, "claude-1")
 
     def wake(mid: int, text: str) -> None:
-        msg = store.insert_message(
-            store.get_membership(mid).room_id,  # type: ignore[union-attr]
+        store.insert_message(
+            _room_of(store, mid),
             sender_name="alice",
             sender_kind="human",
             via="web",
             text=text,
         )
-        store.create_batch(mid, path="wait", kind="wake", counted=True, items=[(msg.id, 1)])
+        _wake(store, mid)
 
     _at(store, week - 10)  # before the seven days
     wake(claude, "old")
@@ -121,11 +141,9 @@ def test_counts_match_the_stored_rows_over_the_fixed_window(store: Store) -> Non
         sender_harness="claude",
     )
     # not wakes, and not agent posts
-    human = store.insert_message(
-        build.id, sender_name="alice", sender_kind="human", via="web", text="a question"
-    )
-    store.create_batch(claude, path="hook", kind="priority", counted=False, items=[(human.id, 1)])
-    pulled = store.insert_message(
+    store.insert_message(build.id, sender_name="alice", sender_kind="human", via="web", text="a question")
+    _wake(store, claude, path="hook", kind="priority", counted=False)
+    store.insert_message(
         build.id,
         sender_name="codex-1",
         sender_kind="agent",
@@ -135,7 +153,7 @@ def test_counts_match_the_stored_rows_over_the_fixed_window(store: Store) -> Non
         sender_harness="codex",
     )
     # that post is a real agent message, so it counts as a post; the pull batch must not count as a wake
-    store.create_batch(claude, path="read", kind="pull", counted=False, items=[(pulled.id, 1)])
+    _wake(store, claude, path="read", kind="pull", counted=False)
     store.insert_message(
         build.id, sender_name="switchboard", sender_kind="system", via="system", kind="notice", text="n"
     )
@@ -194,17 +212,16 @@ def test_counts_match_the_stored_rows_over_the_fixed_window(store: Store) -> Non
     assert "#other" not in rooms
 
 
-def test_the_usage_queries_search_the_window_indexes(store: Store) -> None:
+def test_the_usage_queries_search_the_window_indexes(tmp_path: Path, clock: FakeClock) -> None:
     """Opening the page must not scan every message and every batch. The plan searches
     ``messages_agent_ts`` and ``batches_wake_created`` by the window's bounds. Without those
     indexes the message query walks ``messages_room_id`` (every message in the room) and the
-    batch query scans ``batches``."""
+    batch query scans ``batches``. SQLite's plans, so SQLite's store: Postgres plans its own."""
+    store = Store(db.open_db(tmp_path / "y.db"), clock)
     room = store.create_room("#build", "alice", 40, 0)
     mid = _agent(store, room.id, "claude-1")
-    asked = store.insert_message(
-        room.id, sender_name="alice", sender_kind="human", via="web", text="a question"
-    )
-    store.create_batch(mid, path="wait", kind="wake", counted=True, items=[(asked.id, 1)])
+    store.insert_message(room.id, sender_name="alice", sender_kind="human", via="web", text="a question")
+    _wake(store, mid)
     store.insert_message(
         room.id,
         sender_name="claude-1",
@@ -242,6 +259,7 @@ def test_the_usage_queries_search_the_window_indexes(store: Store) -> None:
     assert not any(ln.startswith("SCAN") for ln in (*posts, *wakes, *exhausted)), (posts, wakes, exhausted)
 
 
+@pytest.mark.postgres
 def test_a_quiet_hour_shows_the_budget_refilled(store: Store) -> None:
     """The refill is written only when the next wake asks. A room that spent its hour and then
     went quiet keeps ``budget_remaining`` at 0, so the page would say "0 of 40 left" for ever.
@@ -386,6 +404,7 @@ def test_the_periods_before_are_yesterday_and_the_seven_days_before_the_week() -
     assert (w0, w1) == (week - 7 * DAY, week)
 
 
+@pytest.mark.postgres
 def test_the_counts_before_are_a_half_open_span_of_wakes_and_agent_posts(store: Store) -> None:
     """``usage_span`` counts wakes and agent chat in ``[since, until)``: a row exactly at ``until`` is the
     next period's, so no row is in two periods; a person's message and a pull are not in it; the
@@ -398,8 +417,8 @@ def test_the_counts_before_are_a_half_open_span_of_wakes_and_agent_posts(store: 
 
     def wake(t: float) -> None:
         _at(store, t)
-        msg = store.insert_message(room.id, sender_name="alice", sender_kind="human", via="web", text="x")
-        store.create_batch(mid, path="wait", kind="wake", counted=True, items=[(msg.id, 1)])
+        store.insert_message(room.id, sender_name="alice", sender_kind="human", via="web", text="x")
+        _wake(store, mid)
 
     for t in (yesterday, yesterday + 60, today - 1, today):
         wake(t)
@@ -417,3 +436,20 @@ def test_the_counts_before_are_a_half_open_span_of_wakes_and_agent_posts(store: 
     times = store.usage_wake_times([room.id], since=week, until=NOW)
     assert sum(n for _, n in times) == 4
     assert [b["wakes"] for b in daily(times, week)] == [0, 0, 0, 0, 0, 3, 1]
+
+
+@pytest.mark.postgres
+def test_a_wake_late_in_a_second_is_that_seconds_on_both_engines(store: Store) -> None:
+    """The day chart groups wakes by the whole second they were made in. SQLite's CAST truncates a time;
+    Postgres's rounds it, so a wake at 23:59:59.7 would be the next day's there. Fails if Postgres's
+    statement lost its FLOOR, or the two engines put a wake in different seconds."""
+    room = store.create_room("#build", "alice", 40, 0)
+    mid = _agent(store, room.id, "claude-1")
+    today, week = window_starts(NOW, 0)
+    for t in (today - 0.3, today - 0.7, today + 0.5):
+        _at(store, t)
+        _wake(store, mid)
+    _at(store, NOW)
+    times = store.usage_wake_times([room.id], since=week, until=NOW)
+    assert sorted(times) == [(int(today) - 1, 2), (int(today), 1)]
+    assert [b["wakes"] for b in daily(times, week)] == [0, 0, 0, 0, 0, 2, 1]
