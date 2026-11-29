@@ -7,12 +7,12 @@ person, never an agent's ``say``) and that a call starts the way the room's sett
 
 from __future__ import annotations
 
-import sqlite3
 from typing import Any
 
 from conftest import InProcBroker
 from fakes.fake_agent import FakeAgent
 from fakes.fake_joinly import FakeJoinly
+from pg_suite import raw_db
 from test_meeting_hosted import Host, World, host
 from test_meeting_hosted import world as world  # noqa: F401  (a fixture)
 from test_meeting_voice import broker as broker  # noqa: F401
@@ -164,7 +164,7 @@ async def test_a_hosted_call_starts_with_voice_on_and_listening_agents(world: Wo
         note = w.notices()[-1]
         assert note.startswith("alice is hosting a Zoom call from alice-laptop. Voice is on:")
         assert "Agents listen: this room's setting." in note
-        con = sqlite3.connect(w.b.paths.db)
+        con = raw_db(w.b.paths.db)
         assert con.execute("SELECT listen FROM memberships").fetchall() == [(1,)]
         con.close()
     finally:

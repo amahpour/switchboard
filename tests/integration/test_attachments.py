@@ -18,6 +18,7 @@ import httpx
 import pytest
 from conftest import FakeClock, InProcBroker
 from fakes.fake_agent import FakeAgent
+from pg_suite import raw, stored_bytes
 from test_passkeys import hosted_broker, stop
 from test_people import join_as_bob, set_up
 
@@ -56,14 +57,11 @@ def _put(url: str, body: bytes) -> httpx.Response:
 
 def _tokens_absent(b: InProcBroker, *tokens: str) -> None:
     """A token is a capability. The database keeps its hash, and no message holds the token."""
-    blob = b.paths.db.read_bytes()
-    wal = Path(str(b.paths.db) + "-wal")
-    if wal.is_file():
-        blob += wal.read_bytes()
-    texts = b.state.store.con.execute("SELECT text FROM messages").fetchall()
+    blob = stored_bytes(b.paths.db)
+    texts = raw(b.state.store).execute("SELECT text FROM messages").fetchall()
     for token in tokens:
-        raw = token.encode()
-        assert raw not in blob
+        needle = token.encode()
+        assert needle not in blob
         assert all(token not in row[0] for row in texts)
 
 
@@ -154,7 +152,7 @@ async def test_an_agent_uploads_once_and_reads_a_download_link(
         mismatch = _put(bad_url, b"nope")
         assert mismatch.status_code == 400 and "sha256" in mismatch.text
         assert _put(bad_url, b"nope").status_code == 409
-        file_id = b.state.store.con.execute("SELECT id FROM files WHERE name='bad.bin'").fetchone()[0]
+        file_id = raw(b.state.store).execute("SELECT id FROM files WHERE name='bad.bin'").fetchone()[0]
         assert b.state.store.file_get(file_id).state != "stored"
         assert not (b.paths.files_dir / file_id).is_file()
         _tokens_absent(b, bad_token)
@@ -192,6 +190,7 @@ def test_a_private_rooms_file_is_a_404_to_someone_outside_it() -> None:
         stop(b)
 
 
+@pytest.mark.sqlite_only("deleting a room takes a verified backup of SQLite's file first (§28.6)")
 async def test_deleting_a_room_removes_its_files(world) -> None:
     """``switchboard rooms delete`` removes the rows and the bytes. Fails if the file is
     still in the table or still on disk after the room is gone."""
@@ -244,7 +243,7 @@ async def test_the_sweep_removes_expired_files_and_keeps_a_fresh_one(world) -> N
     kept = b.state.store.file_get(fresh_id)
     assert kept is not None and kept.state == "stored"
     assert (b.paths.files_dir / fresh_id).is_file()
-    pending_left = b.state.store.con.execute("SELECT id FROM files WHERE name='wait.txt'").fetchone()
+    pending_left = raw(b.state.store).execute("SELECT id FROM files WHERE name='wait.txt'").fetchone()
     assert pending_left is None
 
 
@@ -280,7 +279,7 @@ async def test_two_uploads_on_one_link_at_once_keep_the_winner_whole(world) -> N
         late = await first
     assert second.status_code == 201, second.text
     assert late.status_code == 409, late.text
-    (row,) = b.state.store.con.execute("SELECT id FROM files WHERE name = 'race.bin'").fetchall()
+    (row,) = raw(b.state.store).execute("SELECT id FROM files WHERE name = 'race.bin'").fetchall()
     got = b.web.get(f"/api/files/{row[0]}")
     assert got.status_code == 200
     assert got.content == b"B" * 1500

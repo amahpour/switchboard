@@ -48,7 +48,6 @@ import itertools
 import json
 import logging
 import re
-import sqlite3
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Coroutine
 from contextvars import ContextVar
@@ -63,7 +62,7 @@ from fastmcp.tools.base import ToolResult
 from mcp.types import TextContent, ToolAnnotations
 from starlette.routing import Route
 
-from switchboard import plugin_versions
+from switchboard import plugin_versions, store_engine
 from switchboard.adapters.https import DEVIN_TOOL_PREFIX
 from switchboard.broker import agent_tokens, listener_keys
 from switchboard.broker.agents import AgentConn
@@ -1248,7 +1247,7 @@ class AgentAuth:
                                 self.state.store.mcp_session_opened(
                                     row.id, _sid_hash(named), *opening, REOPEN_KEEP, REOPEN_IDLE_S
                                 )
-                            except sqlite3.Error as e:
+                            except store_engine.DB_ERRORS as e:
                                 # the record only helps a restart: it never fails the client's own initialize
                                 log.warning(
                                     "could not keep what opened an MCP session (%s)", type(e).__name__

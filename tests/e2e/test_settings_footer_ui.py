@@ -169,6 +169,7 @@ def test_every_saving_panel_has_discard_and_save_in_a_footer_that_stays_in_view(
         expect(page.locator(f"{footer} {save}")).to_be_disabled()
 
 
+@pytest.mark.sqlite_only("it opens every tab, Backups too, which a Postgres store doesn't offer")
 def test_the_dialog_is_the_same_size_on_every_tab(ui: UI) -> None:
     """On a desktop Settings does not jump when a tab changes: its box is identical on every one."""
     page = open_panel(ui, DESKTOP, False, "profile")

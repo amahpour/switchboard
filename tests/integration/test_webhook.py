@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 from conftest import FakeClock, InProcBroker
 from fakes.tls_hook import HOST, TlsHook
+from pg_suite import raw, stored_text
 from test_passkeys import Browser, hosted_broker, stop
 from test_people import join_as_bob, set_up
 
@@ -549,7 +550,7 @@ def test_a_stored_row_that_does_not_pass_the_checks_is_no_webhook(world: Any, ho
         put(alice, "/api/me/webhook", {"url": hook.url, "second_url": loud(hook), "quiet": q}).status_code
         == 200
     )
-    con = b.state.store.con
+    con = raw(b.state.store)
     for col, value, problem in (
         ("second_url", "https://hook.example.com/a b", "second_address"),
         ("quiet_tz", "Mars/Olympus_Mons", "zone"),
@@ -603,7 +604,7 @@ def test_removing_the_webhook_removes_its_second_alert_and_quiet_hours(world: An
     q = {"from": "22:00", "to": "07:00", "tz": "UTC", "always": ["approval"]}
     put(alice, "/api/me/webhook", {"url": hook.url, "second_url": loud(hook), "quiet": q})
     assert delete(alice, "/api/me/webhook").status_code == 200
-    con = b.state.store.con
+    con = raw(b.state.store)
     assert con.execute("SELECT count(*) FROM webhooks").fetchone()[0] == 0
     assert con.execute("SELECT count(*) FROM webhook_sent").fetchone()[0] == 0
     assert b.state.store.settings_with_prefix("webhook") == []
@@ -889,7 +890,7 @@ def test_a_stored_webhook_in_an_unknown_zone_is_shown_unusable_and_can_be_fixed_
     b, clock, alice, _ = world
     q = {"from": "22:00", "to": "07:00", "tz": "UTC", "always": ["approval"]}
     assert put(alice, "/api/me/webhook", {"url": hook.url, "wait_min": 1, "quiet": q}).status_code == 200
-    con = b.state.store.con
+    con = raw(b.state.store)
 
     def lose_zone() -> None:
         con.execute("UPDATE webhooks SET quiet_tz='Mars/Olympus_Mons' WHERE person=0")
@@ -945,9 +946,9 @@ def test_a_save_that_outlives_its_account_writes_nothing(world: Any, hook: TlsHo
     r = put_while_validating(b, hook, bob, {"url": hook.url}, remove_bob)
     assert r.status_code == 401, r.text
     assert b.state.store.webhook_get(p.id) is None
-    con = b.state.store.con
+    con = raw(b.state.store)
     assert con.execute("SELECT count(*) FROM webhooks").fetchone()[0] == 0
-    assert not any("secretsecret" in line for line in con.iterdump())
+    assert "secretsecret" not in stored_text(b.paths.db)
 
 
 # ------------------------------------------------------------------ the fourth review round of #925

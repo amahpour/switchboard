@@ -319,13 +319,18 @@ def _passes_after_wake(
 
 
 def build(
-    con: sqlite3.Connection, room_name: str, *, since: float | None = None, now: float | None = None
+    con: sqlite3.Connection | Store,
+    room_name: str,
+    *,
+    since: float | None = None,
+    now: float | None = None,
 ) -> dict[str, Any]:
-    """The report for ``room_name`` as a JSON-able dict (``render_markdown`` prints it)."""
+    """The report for ``room_name`` as a JSON-able dict (``render_markdown`` prints it). ``con`` is SQLite's
+    query-only connection (``open_ro``), or a store already open on either engine (a Postgres one, §4.4)."""
     from switchboard.models import InvalidName, display_room, room_ref, split_closed
     from switchboard.store import Ambiguous, NotFound, Store
 
-    store = Store(con)
+    store = con if isinstance(con, Store) else Store(con)
     now = time.time() if now is None else now
     # a closed room's full name, else an open room of that name, else the one closed room
     # that had it (DESIGN.md §28.5); SELECTs only, on the query-only connection

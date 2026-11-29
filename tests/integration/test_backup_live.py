@@ -13,6 +13,8 @@ from switchboard import backup, db
 from switchboard.paths import Paths
 from switchboard.store import Store
 
+pytestmark = pytest.mark.sqlite_only("a backup and a restore of SQLite's file (§57)")
+
 
 def test_writes_commit_between_counts_and_copy_without_invalidating_backup(
     tmp_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

@@ -15,6 +15,9 @@ from switchboard import backup, cli, db
 from switchboard.paths import Paths
 from switchboard.store import Store
 
+# backups archive SQLite's file; a Postgres store refuses them (tests/integration/test_postgres_store.py)
+pytestmark = pytest.mark.sqlite_only("a backup and a restore of SQLite's file (§57)")
+
 
 def seed(home: Path, value: str = "before") -> Paths:
     paths = Paths.from_home(home)

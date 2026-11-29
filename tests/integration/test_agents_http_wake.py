@@ -19,6 +19,7 @@ from typing import Any
 import httpx
 import pytest
 from conftest import InProcBroker
+from pg_suite import raw
 from test_agents_http import CALL as CODEX_CALL
 from test_agents_http import THREAD_A, Codex, make_token, members, sse_result
 from test_agents_http_claude import HOOK, SESSION_1, USES, Claude
@@ -191,9 +192,11 @@ def test_a_stop_without_wait_s_only_reports_idle(build: InProcBroker) -> None:
     assert participant(build, "codex-1").status == "idle"
     pid = participant(build, "codex-1").id
     held = build.on_loop(
-        lambda: build.state.store.con.execute(
-            "SELECT COUNT(*) FROM events WHERE kind='park' AND participant_id=?", (pid,)
-        ).fetchone()[0]
+        lambda: (
+            raw(build.state.store)
+            .execute("SELECT COUNT(*) FROM events WHERE kind='park' AND participant_id=?", (pid,))
+            .fetchone()[0]
+        )
     )
     assert held == 0  # answered at once, never held
     assert codex_hook(codex, THREAD_A, event="SessionEnd") == "{}"
@@ -463,7 +466,7 @@ def test_a_session_that_never_joined_gets_nothing_from_its_hooks(build: InProcBr
     stranger = Claude(build, token, SESSION_1)
     rows = lambda: build.on_loop(  # noqa: E731
         lambda: [
-            build.state.store.con.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
+            raw(build.state.store).execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
             for t in ("participants", "memberships", "events", "batches")
         ]
     )

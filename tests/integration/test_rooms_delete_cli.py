@@ -6,6 +6,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
 from conftest import TEST_HUMAN, SubprocBroker
 from fakes.fake_agent import FakeAgent
 
@@ -13,6 +14,10 @@ from switchboard import db
 from switchboard.clock import SystemClock
 from switchboard.paths import Paths
 from switchboard.store import Store
+
+pytestmark = pytest.mark.sqlite_only(
+    "deleting a room takes a verified backup of SQLite's file (§28.6); a Postgres store refuses it"
+)
 
 
 def seed(home: Path, *names: str) -> None:

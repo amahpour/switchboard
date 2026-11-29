@@ -6,8 +6,9 @@ on SQLite and fail only there; this finds it on any machine, before a Postgres r
 The list grows with each part of #1018: #1024 ported ``meta``; #1026 rooms, messages, people, web
 sessions and sign-in, with the events, live claims and seen marks those read and write; #1027 the rest:
 agents and memberships, the delivery engine, tokens, files, boards, reviews, usage and the report; #1028
-search, which on Postgres is a method of its own beside SQLite's FTS5 one. What is left on SQLite's
-connection is ``SQLITE_ONLY``, by name.
+search, which on Postgres is a method of its own beside SQLite's FTS5 one; #1030 the health probe and the
+checkpoint. What is left on SQLite's connection is ``SQLITE_ONLY``, by name: SQLite's halves, and deleting a
+room, which a Postgres store refuses by name.
 Each method here is run on both engines by the tests marked ``postgres``."""
 
 from __future__ import annotations
@@ -114,6 +115,8 @@ PORTED = {
     "report_members", "report_tier_events", "report_messages", "report_delivery_priorities",
     "report_offer_events", "report_delivery_batches", "report_batches", "report_room_events",
     "report_participant_events", "report_open_deliveries",
+    # either engine's half (#1030): the health probe, the WAL checkpoint, a transaction for a caller
+    "ping", "checkpoint", "tx", "_sqlite_only",
 }  # fmt: skip
 
 
@@ -137,11 +140,14 @@ def test_a_ported_method_runs_only_through_the_seam(method: str) -> None:
     assert _touches(method) == []
 
 
-# What still runs on SQLite's own connection after #1027, by name, and why: the constructor, which holds
-# it; deleting a room, which checks the foreign keys with SQLite's PRAGMA and the row counts its backup was
-# made against (backups are part 6); SQLite's search, on its FTS5 index (Postgres's is ``_search_postgres``,
-# #1028); and ping, SQLite's health probe of pragmas (§30.3)
-SQLITE_ONLY = {"__init__", "room_delete_counts", "delete_room", "_search_sqlite", "ping"}
+# What still runs on SQLite's own connection, by name, and why: the constructor, which holds it; deleting a
+# room, which checks the foreign keys with SQLite's PRAGMA and the row counts its backup was made against,
+# and which a Postgres store refuses (``_sqlite_only``, §4.4, #1030); and SQLite's halves of a call that has
+# one for each engine: its search, on FTS5 (Postgres's is ``_search_postgres``, #1028), its health probe of
+# pragmas (§30.3; Postgres's is ``ping``'s own read) and its WAL checkpoint (nothing on Postgres)
+SQLITE_ONLY = {
+    "__init__", "room_delete_counts", "delete_room", "_search_sqlite", "_ping_sqlite", "_checkpoint_sqlite",
+}  # fmt: skip
 
 
 def _methods() -> list[str]:

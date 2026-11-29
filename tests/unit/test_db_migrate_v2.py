@@ -345,6 +345,7 @@ def _home_db(tmp_path: Path) -> Path:
     return paths.db
 
 
+@pytest.mark.sqlite_only("the broker's own migration of SQLite's file at start (§27.6)")
 def test_the_broker_migrates_under_its_lock_before_it_listens(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -357,6 +358,7 @@ def test_the_broker_migrates_under_its_lock_before_it_listens(
     assert bak.name == "switchboard.db.v1.bak" and dump(bak) == original
 
 
+@pytest.mark.sqlite_only("the broker's own migration of SQLite's file at start (§27.6)")
 def test_a_second_broker_never_migrates(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -380,6 +382,7 @@ def test_a_second_broker_never_migrates(
     assert version(p) == db.SCHEMA_VERSION and len(backups(p)) == 1
 
 
+@pytest.mark.sqlite_only("the broker's own migration of SQLite's file at start (§27.6)")
 @pytest.mark.parametrize("case", ["v3", "failed_migration"])
 def test_a_refused_database_is_reported_on_stderr(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], case: str

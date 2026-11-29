@@ -3,8 +3,8 @@ its ported statements through (DESIGN.md §4.1, #1018, #1024).
 
 A home's store URL is ``sqlite:///<home>/switchboard.db`` unless the setting says otherwise
 (``store_url`` in config.toml, or ``SWITCHBOARD_STORE_URL``, which wins; ``config.py``). The setting accepts a
-Postgres URL, ``postgresql+psycopg://...``, and the broker refuses one at start until the rest of
-#1018 has landed: a half-ported store must never be what a person runs. Tests may still open one.
+Postgres URL, ``postgresql+psycopg://...``, which the broker opens since every store method it calls
+runs on Postgres (#1030; ``store_open.py`` opens either engine, §4.4).
 
 **SQLite is unchanged.** Its engine's connections come from ``db.connect`` (the creator, so the
 pragmas, ``isolation_level=None`` and the busy timeout stay in that one place), on a pool of the one
@@ -60,10 +60,6 @@ URL_MAX = 2048  # a setting from outside is cut to a length (CLAUDE.md); no real
 POSTGRES_DRIVER = "postgresql+psycopg"
 AUTOCOMMIT = "AUTOCOMMIT"  # a lone statement on Postgres: one round trip (#1029)
 TX_LEVEL = "READ COMMITTED"  # a transaction on Postgres: its default level, as before #1029
-NOT_SUPPORTED_YET = (
-    "a Postgres store is not supported yet (#1018): leave store_url and SWITCHBOARD_STORE_URL"
-    " unset to use this home's SQLite file"
-)
 
 
 class StoreURLError(ValueError):
@@ -112,8 +108,7 @@ def check_syntax(raw: str) -> str:
 def resolve(raw: str, db_path: str | os.PathLike) -> StoreURL:
     """The store URL a home uses: the default when ``raw`` is empty. A SQLite URL must name the home's
     own file, since backups, restore and ``switchboard report`` read that file. A Postgres URL comes
-    back as one (``postgresql://`` gets psycopg's driver name); ``refuse_unsupported`` is the start's
-    check."""
+    back as one (``postgresql://`` gets psycopg's driver name)."""
     url = check_syntax(raw) or default_url(db_path)
     parsed = make_url(url)
     if parsed.drivername == SQLITE:
@@ -122,12 +117,6 @@ def resolve(raw: str, db_path: str | os.PathLike) -> StoreURL:
             raise StoreURLError("store_url: a SQLite store is this home's own switchboard.db")
         return StoreURL(SQLITE, default_url(path), path)
     return StoreURL(POSTGRES, parsed.set(drivername=POSTGRES_DRIVER).render_as_string(hide_password=False))
-
-
-def refuse_unsupported(store: StoreURL) -> None:
-    """At start: only SQLite, until #1018's last part runs the whole suite on Postgres."""
-    if store.backend != SQLITE:
-        raise StoreURLError(NOT_SUPPORTED_YET)
 
 
 class _SQLiteDialect(SQLiteDialect_pysqlite):
@@ -145,11 +134,9 @@ registry.register("sqlite.switchboard", __name__, "_SQLiteDialect")
 
 
 def check_start(raw: str, db_path: str | os.PathLike) -> StoreURL:
-    """What the broker checks before it opens its store (``daemon.run_foreground``, the app's lifespan):
-    the URL resolved against the home's file, and anything but SQLite refused."""
-    store = resolve(raw, db_path)
-    refuse_unsupported(store)
-    return store
+    """What the broker checks before it opens its store (``store_open``: ``daemon.run_foreground``, the
+    app's lifespan): the URL resolved against the home's file. Either engine is opened since #1030."""
+    return resolve(raw, db_path)
 
 
 def sqlite_engine(connect: Callable[[], sqlite3.Connection]) -> sa.Engine:
@@ -192,6 +179,9 @@ class PerEngine:
 # A unique key's or a foreign key's violation, as each engine raises it: SQLite's driver on its seam, and
 # SQLAlchemy's wrapper of psycopg's on Postgres
 INTEGRITY_ERRORS: tuple[type[Exception], ...] = (sqlite3.IntegrityError, sa.exc.IntegrityError)
+# any failure of the database itself, on either engine: SQLite's driver, and SQLAlchemy's wrapper of psycopg's
+# (what /readyz answers 503 for, §30.3)
+DB_ERRORS: tuple[type[Exception], ...] = (sqlite3.Error, sa.exc.SQLAlchemyError)
 
 
 class Row(Sequence[Any]):
@@ -491,12 +481,12 @@ class PostgresStatements:
 
 
 class Unported:
-    """``Store.con`` on Postgres: every use is refused by name, so a store method whose statements
-    aren't ported yet fails loudly instead of running SQLite's SQL on Postgres (#1018)."""
+    """``Store.con`` on Postgres: every use is refused by name, so a SQLite-only call that slipped past its
+    guard (``Store._sqlite_only``) fails loudly instead of running SQLite's SQL on Postgres (#1018, #1030)."""
 
     def __getattr__(self, name: str) -> Any:
         if name.startswith("__"):  # copy, pickle and the like probe for these; they are just absent
             raise AttributeError(name)
         raise NotImplementedError(
-            f"this store call is not ported to Postgres yet (#1018): it used Store.con.{name}"
+            f"this store call runs only on SQLite, not on a Postgres store (#1030): it used Store.con.{name}"
         )

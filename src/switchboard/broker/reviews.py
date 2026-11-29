@@ -17,7 +17,7 @@ import logging
 from collections.abc import Sequence
 from typing import Any
 
-from switchboard import db, review_stats, reviews
+from switchboard import review_stats, reviews
 from switchboard.models import Room
 from switchboard.reviews import ReviewError
 
@@ -405,8 +405,8 @@ class Boards:
             evidence = {"reason": fields["reason"], "commit": item.commit, "proof": item.proof}
         # One transaction: a crash between the item and its events must not leave a fixed card
         # with half a history. A retried fix would then revise, and the concession would be gone
-        # (#904). db.tx joins the store's own transactions. The room hears only after the commit.
-        with db.tx(self.store.con):
+        # (#904). Store.tx joins the store's own transactions. The room hears only after the commit.
+        with self.store.tx():
             self.store.move_review_item(item.id, to, **fields)
             if action == "fix" and item.state == "raised":
                 # the concession this fix stood in for, so the card's history does not skip it

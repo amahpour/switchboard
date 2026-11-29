@@ -13,34 +13,24 @@ stall every other request.
 
 from __future__ import annotations
 
-import os
 from collections.abc import Sequence
 from typing import Any
 
-from switchboard import db, review_stats
-from switchboard.clock import Clock
+from switchboard import review_stats, store_open
 from switchboard.models import Room
 from switchboard.store import Store
 from switchboard.usage import daily, earlier, parse_offset, shape, window_starts
 
 
-def counts(
-    db_path: str | os.PathLike[str],
-    clock: Clock,
-    rooms: Sequence[Room],
-    offset_raw: str | None,
-) -> dict[str, Any]:
+def counts(opened: store_open.Opened, rooms: Sequence[Room], offset_raw: str | None) -> dict[str, Any]:
     """The page for ``rooms`` (already the ones the viewer can see). ``offset_raw`` is the
     browser's minutes east of UTC; a value this release does not know is UTC.
 
-    Opens a read-only connection and closes it. Safe to call off the event loop: it does not
-    touch the broker's own connection.
+    Reads on a connection of its own (``Opened.reader``: SQLite's file read-only, or a second Postgres
+    connection) and closes it. Safe to call off the event loop: it does not touch the broker's own connection.
     """
-    con = db.connect(db_path, readonly=True)
-    try:
-        return counts_on(Store(con, clock), rooms, offset_raw)
-    finally:
-        con.close()
+    with opened.reader() as store:
+        return counts_on(store, rooms, offset_raw)
 
 
 def counts_on(store: Store, rooms: Sequence[Room], offset_raw: str | None) -> dict[str, Any]:

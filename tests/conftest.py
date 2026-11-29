@@ -67,6 +67,12 @@ POSTGRES_URL_ENV = "SWITCHBOARD_TEST_POSTGRES_URL"
 POSTGRES_URL = os.environ.get(POSTGRES_URL_ENV, "").strip()
 # CI's postgres job sets this, so a missing URL fails the run there instead of skipping every case
 POSTGRES_REQUIRED = os.environ.get("SWITCHBOARD_REQUIRE_POSTGRES") == "1"
+# The whole suite on Postgres (#1030, tests/pg_suite.py): SWITCHBOARD_TEST_STORE=postgres puts every test
+# home's default store in a Postgres schema of its own. Read here once, at import, like the URL.
+import pg_suite  # noqa: E402
+
+if pg_suite.ON:
+    pg_suite.start(POSTGRES_URL)
 # The human's screen name in every test. Config() defaults it to the login name,
 # so tests pin that login name (never the real one: it differs per machine).
 TEST_HUMAN = "alice"
@@ -132,8 +138,9 @@ def sanitize_env(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempP
         "SWITCHBOARD_MEETING_TRANSCRIBER",
         # the store's URL (#1024): a machine with one set must not move a test's store, or refuse its start
         "SWITCHBOARD_STORE_URL",
-        # read once at import (POSTGRES_URL), so a test's own broker or child never sees it
+        # read once at import (POSTGRES_URL, pg_suite.ON), so a test's own broker or child never sees them
         POSTGRES_URL_ENV,
+        pg_suite.STORE_ENV,
     ):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("SWITCHBOARD_TEST", "1")
@@ -200,6 +207,26 @@ os.umask(_START_UMASK)
 
 
 @pytest.fixture(autouse=True)
+def pg_suite_schemas(request: pytest.FixtureRequest) -> Iterator[None]:
+    """The whole suite on Postgres (#1030): a test about SQLite's own file is skipped, with its reason, and
+    every home's schema no connection still uses is dropped at the end of the test (tests/pg_suite.py)."""
+    if not pg_suite.ON:
+        yield
+        return
+    marker = request.node.get_closest_marker("sqlite_only")
+    if marker is not None:
+        pytest.skip(f"SQLite only: {marker.args[0] if marker.args else marker.kwargs.get('reason', '')}")
+    yield
+    own = request.node.funcargs.get("tmp_path") if hasattr(request.node, "funcargs") else None
+    pg_suite.drop_idle([Path(own).resolve()] if own is not None else [])
+
+
+def pytest_sessionfinish(session: pytest.Session) -> None:
+    if pg_suite.ON:
+        pg_suite.finish()
+
+
+@pytest.fixture(autouse=True)
 def restore_umask() -> Iterator[None]:
     """Every test starts with the run's umask and leaves it so. ``cli.main``, the daemon and the
     satellite set 0o077 for their own process; a test that ran one in-process used to leave it
@@ -262,6 +289,10 @@ def child_env(home: str | os.PathLike | None = None, **extra: str) -> dict[str, 
     if "COVERAGE_PROCESS_CONFIG" in os.environ:
         env["COVERAGE_PROCESS_CONFIG"] = os.environ["COVERAGE_PROCESS_CONFIG"]
     env.update(extra)
+    # the whole suite on Postgres (#1030): a child given a home gets that home's store by the product's own
+    # setting, as a deployment would set it
+    if pg_suite.ON and env.get("SWITCHBOARD_HOME") and "SWITCHBOARD_STORE_URL" not in extra:
+        env["SWITCHBOARD_STORE_URL"] = pg_suite.url_for(Paths.from_home(Path(env["SWITCHBOARD_HOME"])).db)
     return env
 
 
@@ -426,6 +457,33 @@ def postgres_engine() -> Iterator[Any]:
     _need_postgres()
     with _postgres_schema() as engine:
         yield engine
+
+
+@pytest.fixture
+def postgres_store_url() -> Iterator[str]:
+    """A store URL a broker can be given (``store_url``, §4.4): the test database with a schema of its own,
+    empty, so the broker's own start brings it to head. Skipped unless ``SWITCHBOARD_TEST_POSTGRES_URL`` is
+    set; the schema is dropped afterwards."""
+    import uuid
+    from urllib.parse import quote
+
+    import sqlalchemy as sa
+
+    from switchboard import store_engine
+
+    _need_postgres()
+    schema = f"sb_url_{uuid.uuid4().hex[:16]}"
+    admin = store_engine.postgres_engine(store_engine.resolve(POSTGRES_URL, "unused.db"))
+    with admin.begin() as c:
+        c.execute(sa.text(f'CREATE SCHEMA "{schema}"'))
+    base = store_engine.resolve(POSTGRES_URL, "unused.db").url
+    sep = "&" if "?" in base else "?"
+    try:
+        yield f"{base}{sep}options={quote(f'-csearch_path={schema}', safe='')}"
+    finally:
+        with admin.begin() as c:
+            c.execute(sa.text(f'DROP SCHEMA "{schema}" CASCADE'))
+        admin.dispose()
 
 
 @pytest.fixture(params=["sqlite", "postgres"])
@@ -692,6 +750,10 @@ class SubprocBroker:
         self.port = 0
         self.pid = 0
         self.env = child_env()
+        if (
+            pg_suite.ON
+        ):  # the whole suite on Postgres (#1030): this home's schema, by the product's own setting
+            self.env["SWITCHBOARD_STORE_URL"] = pg_suite.url_for(self.paths.db)
 
     def start(self) -> "SubprocBroker":
         from switchboard.mcp.client import ping

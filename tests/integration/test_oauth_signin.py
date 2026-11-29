@@ -19,6 +19,7 @@ from typing import Any
 import httpx
 import pytest
 from conftest import FakeClock, InProcBroker
+from pg_suite import raw, stored_text
 from test_agents_http import Codex
 from test_passkeys import HOST, PUBLIC, hosted_broker, stop
 from test_people import ADMIN_PW, BOB_PW, join_as_bob, set_up
@@ -205,11 +206,11 @@ def test_an_agent_signs_in_through_the_browser_and_the_token_is_an_agent_token(
     st = broker.state
     row = st.store.agent_token_by_hash(agent_tokens.token_hash(token))
     assert row is not None and row.person_id is None and row.via == "oauth"
-    dump = "\n".join(st.store.con.iterdump())
+    dump = stored_text(st.paths.db)
     assert token not in dump and code not in dump and agent.verifier not in dump
     assert token not in web.get("/api/agent-tokens").text
     events = [
-        json.loads(r[0]) for r in st.store.con.execute("SELECT data FROM events WHERE kind='agent_tokens'")
+        json.loads(r[0]) for r in raw(st.store).execute("SELECT data FROM events WHERE kind='agent_tokens'")
     ]
     assert [e["what"] for e in events] == ["approve", "add"]
     assert all(token not in json.dumps(e) and code not in json.dumps(e) for e in events)
@@ -326,7 +327,7 @@ def test_a_code_lasts_a_minute_and_a_second_use_revokes_the_token(tmp_home: Path
         assert Codex(broker, token).start().status_code == 401
         what = [
             json.loads(r[0])
-            for r in broker.state.store.con.execute(
+            for r in raw(broker.state.store).execute(
                 "SELECT data FROM events WHERE kind='agent_tokens' ORDER BY id"
             )
         ]

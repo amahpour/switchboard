@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 from conftest import InProcBroker
 from fakes.fake_agent import FakeAgent
+from pg_suite import raw, raw_db
 from test_agents_http import EXIT_FIX, THREAD_A, THREAD_B, Codex, make_token
 
 from switchboard.config import Config
@@ -49,7 +50,7 @@ def broker(tmp_home: Path):
 
 
 def q(b: InProcBroker, sql: str, *args: Any) -> list[sqlite3.Row]:
-    con = sqlite3.connect(f"file:{b.paths.db}?mode=ro", uri=True, timeout=5)
+    con = raw_db(b.paths.db, readonly=True)
     con.row_factory = sqlite3.Row
     try:
         return con.execute(sql, args).fetchall()
@@ -138,8 +139,8 @@ def test_a_code_never_moves_a_name_to_another_machine_harness_or_a_kicked_agent(
     room = st.get_room("#build")
     assert room is not None
     gone = st.create_membership(room.id, far.id, "bench", join_code_hash("ab" * 8))
-    st.con.execute("UPDATE memberships SET left_at=? WHERE id=?", (st.clock.now(), gone.id))
-    st.con.commit()
+    raw(st).execute("UPDATE memberships SET left_at=? WHERE id=?", (st.clock.now(), gone.id))
+    raw(st).commit()
     new = codex_session(broker)
     r = new.call("join", RESTARTED, room="#build", screen_name="bench", resume="yk:j" + "ab" * 8)
     assert r["code"] == "name_reserved" and "on another machine" in r["error"], r
@@ -150,12 +151,12 @@ def test_a_code_never_moves_a_name_to_another_machine_harness_or_a_kicked_agent(
 
     r = asyncio.run(other_harness())
     assert r["code"] == "name_reserved" and "another harness" in r["error"], r
-    st.con.execute(
+    raw(st).execute(
         "UPDATE memberships SET kicked=1 WHERE participant_id=? AND room_id="
         "(SELECT id FROM rooms WHERE name='#docs')",
         (old_id,),
     )
-    st.con.commit()
+    raw(st).commit()
     r = new.call("join", RESTARTED, room="#docs", screen_name="planner", resume=codes["#docs"])
     assert r["code"] == "name_reserved" and "was kicked" in r["error"], r
     # a wrong code learns nothing about the holder: not that it was kicked (#370)
@@ -176,8 +177,8 @@ def test_a_join_from_before_join_codes_says_so(broker: InProcBroker) -> None:
     room = st.get_room("#build")
     assert room is not None
     gone = st.create_membership(room.id, old.id, "planner", None)
-    st.con.execute("UPDATE memberships SET left_at=? WHERE id=?", (st.clock.now(), gone.id))
-    st.con.commit()
+    raw(st).execute("UPDATE memberships SET left_at=? WHERE id=?", (st.clock.now(), gone.id))
+    raw(st).commit()
     new = codex_session(broker)
     r = new.call("join", RESTARTED, room="#build", screen_name="planner", resume="yk:j" + "ab" * 8)
     assert r["code"] == "name_reserved" and "no code on record" in r["error"], r
@@ -269,14 +270,14 @@ def test_a_member_offline_only_because_of_a_restart_keeps_its_name_for_a_while(b
     code = killed_session_in_build(broker)
     st = broker.state.store
     now = st.clock.now()
-    st.con.execute("UPDATE participants SET status_src='restart', status_at=?", (now,))
-    st.con.commit()
+    raw(st).execute("UPDATE participants SET status_src='restart', status_at=?", (now,))
+    raw(st).commit()
     new = codex_session(broker)
     r = new.call("join", RESTARTED, room="#build", screen_name="planner", resume=code)
     assert r["code"] == "name_taken" and "restarted" in r["error"], r
     assert "still connected" not in r["error"], r
-    st.con.execute("UPDATE participants SET status_at=? WHERE status_src='restart'", (now - 700,))
-    st.con.commit()
+    raw(st).execute("UPDATE participants SET status_at=? WHERE status_src='restart'", (now - 700,))
+    raw(st).commit()
     r = new.call("join", RESTARTED, room="#build", screen_name="planner", resume=code)
     assert r["ok"], r
 

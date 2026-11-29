@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 from conftest import InProcBroker
 from fakes.fake_agent import FakeAgent, ids_in
+from pg_suite import home_store, raw_db
 
 from switchboard import envelope
 from switchboard.config import Config
@@ -48,7 +49,7 @@ def command(b: InProcBroker, text: str) -> dict[str, Any]:
 
 
 def q(b: InProcBroker, sql: str, *args: Any) -> list[sqlite3.Row]:
-    con = sqlite3.connect(f"file:{b.paths.db}?mode=ro", uri=True, timeout=5)
+    con = raw_db(b.paths.db, readonly=True)
     con.row_factory = sqlite3.Row
     try:
         return con.execute(sql, args).fetchall()
@@ -130,11 +131,8 @@ async def test_the_report_counts_what_join_wait_and_read_handed_the_agent(broker
         say(broker, "for the read")
         r = await a.read("#build")
         assert r["count"] == 1
-    con = report.open_ro(broker.paths.db)
-    try:
-        rep = report.build(con, "#build")
-    finally:
-        con.close()
+    with home_store(broker.paths.db, readonly=True) as store:  # either engine (tests/pg_suite.py)
+        rep = report.build(store, "#build")
     [ag] = rep["agents"]
     for path, text in (("join", j["text"]), ("wait", w["text"]), ("read", r["text"])):
         assert ag["chars"][path] == {"n": 1, "chars": len(text), "tokens_est": round(len(text) / 4)}, path

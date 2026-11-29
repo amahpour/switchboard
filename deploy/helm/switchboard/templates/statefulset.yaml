@@ -8,6 +8,9 @@ Deployment's `Recreate` strategy would do.
 {{- $publicUrl := include "switchboard.publicUrl" . }}
 {{- $calls := int .Values.meetings.maxCalls }}
 {{- $joinlyMi := include "switchboard.joinlyMemoryMi" . | int }}
+{{- if and .Values.store.existingSecret .Values.backup.litestream.enabled }}
+{{- fail "backup.litestream replicates SQLite's file, and store.existingSecret puts the data in Postgres: back up the database with its own tools and leave Litestream off (docs/DEPLOY.md, \"A Postgres store\")" }}
+{{- end }}
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -87,6 +90,14 @@ spec:
             {{- with .Values.humanName }}
             - name: SWITCHBOARD_HUMAN_NAME
               value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.store.existingSecret }}
+            # the store URL (§4.4): from the operator's Secret, so its password is never in the pod spec
+            - name: SWITCHBOARD_STORE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . | quote }}
+                  key: {{ $.Values.store.secretKey | quote }}
             {{- end }}
             {{- if .Values.meetings.enabled }}
             - name: SWITCHBOARD_JOINLY_URL

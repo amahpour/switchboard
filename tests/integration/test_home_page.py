@@ -13,10 +13,10 @@ from typing import Any
 
 import pytest
 from conftest import InProcBroker
+from pg_suite import raw
 from test_passkeys import hosted_broker, stop
 from test_people import Browser, join_as_bob, set_up
 
-from switchboard import db
 from switchboard.models import session_key
 
 PR = "https://example.com/shop/pull/7"
@@ -284,9 +284,11 @@ def test_a_seen_mark_is_the_signed_in_persons_own_for_a_room_they_can_see(
     assert hidden.json()["error"] == missing.json()["error"] == "not_found"
     secret = b.on_loop(lambda: b.state.store.get_room("#secret"))
     rows = b.on_loop(
-        lambda: b.state.store.con.execute(
-            "SELECT COUNT(*) FROM home_seen WHERE room_id=?", (secret.id,)
-        ).fetchone()[0]
+        lambda: (
+            raw(b.state.store)
+            .execute("SELECT COUNT(*) FROM home_seen WHERE room_id=?", (secret.id,))
+            .fetchone()[0]
+        )
     )
     assert rows == 0  # the probe of #secret stored nothing
 
@@ -359,9 +361,9 @@ def test_not_now_hides_a_board_card_until_the_board_changes_and_only_for_that_pe
     assert boards(alice) == []
 
     def move_item() -> None:
-        store = b.state.store
-        with db.tx(store.con):
-            store.con.execute("UPDATE review_items SET updated_at=updated_at+10 WHERE review_id=?", (rv,))
+        raw(b.state.store).execute(
+            "UPDATE review_items SET updated_at=updated_at+10 WHERE review_id=?", (rv,)
+        )
 
     b.on_loop(move_item)
     assert len(boards(alice)) == 1

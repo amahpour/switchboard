@@ -2,6 +2,10 @@
 
 An uncompressed tar streams bytes from disk. Only named regular data files are read or
 restored; tar paths, owners and modes are never applied. Configuration stays with the deployment.
+
+Only a SQLite store is backed up or restored: on a Postgres store (§4.4, #1030) each of them is refused
+by name (``refuse_postgres``), so a home that once ran on SQLite never has its old file archived, or a
+restore written over it, while its data lives in Postgres.
 """
 
 from __future__ import annotations
@@ -34,6 +38,23 @@ FILE_NAME = re.compile(r"files/[0-9a-f]{32}\Z")
 
 class BackupError(RuntimeError):
     """A backup or restore was refused; no archive content is quoted in the error."""
+
+
+def refuse_postgres(store_url: str, paths: Paths, what: str) -> None:
+    """``what`` (a backup, a restore) refused on a Postgres store (§4.4): switchboard archives only its
+    SQLite file. ``store_url`` is the home's setting (``Config.store_url``); its message never repeats it."""
+    from switchboard import store_engine
+
+    try:
+        store = store_engine.resolve(store_url, paths.db)
+    except store_engine.StoreURLError as e:
+        raise BackupError(str(e)) from None
+    if store.backend != store_engine.SQLITE:
+        raise BackupError(
+            f"{what} isn't supported on a Postgres store yet: switchboard backs up and restores only its"
+            " SQLite file. Back up the database with its own tools (pg_dump, your provider's snapshots or"
+            " point-in-time recovery), and the home's files/ folder beside it"
+        )
 
 
 @dataclass(frozen=True)
@@ -82,12 +103,14 @@ def _add(tar: tarfile.TarFile, name: str, stream: BinaryIO) -> str:
     return digest
 
 
-def create(paths: Paths, archive: str | os.PathLike) -> Path:
+def create(paths: Paths, archive: str | os.PathLike, *, store_url: str = "") -> Path:
     """A verified live DB snapshot and its stored attachments, never overwriting an archive.
 
     A deletion racing the attachment copy fails this attempt, rather than publishing a
     backup with missing bytes. Uploads after the SQLite snapshot belong to the next backup.
+    ``store_url`` is the home's setting: a Postgres store is refused (``refuse_postgres``).
     """
+    refuse_postgres(store_url, paths, "a backup")
     dest = Path(archive)
     made = False
     complete = False
@@ -296,8 +319,12 @@ def _home_lock(paths: Paths) -> Iterator[None]:
         os.close(fd)
 
 
-def restore(paths: Paths, archive: str | os.PathLike, *, hostname: str | None = None) -> Restored:
-    """Manual offline restore, under the same exclusive home lock as the broker."""
+def restore(
+    paths: Paths, archive: str | os.PathLike, *, hostname: str | None = None, store_url: str = ""
+) -> Restored:
+    """Manual offline restore, under the same exclusive home lock as the broker. ``store_url`` is the
+    home's setting: a Postgres store is refused (``refuse_postgres``)."""
+    refuse_postgres(store_url, paths, "a restore")
     try:
         with _home_lock(paths):
             return _restore_locked(paths, Path(archive), hostname)
@@ -307,8 +334,9 @@ def restore(paths: Paths, archive: str | os.PathLike, *, hostname: str | None = 
         ) from e
 
 
-def restore_pending(paths: Paths, hostname: str) -> Restored | None:
-    """Called only by startup under its home lock, before opening the database or listening."""
+def restore_pending(paths: Paths, hostname: str, *, store_url: str = "") -> Restored | None:
+    """Called only by startup under its home lock, before opening the database or listening. On a Postgres
+    store a pending archive is refused and the broker does not start (``refuse_postgres``)."""
     if paths.restore_marker.exists():
         raise BackupError("an interrupted restore needs recovery; see DEPLOY.md Backups before starting")
     if not paths.restore_dir.exists() and not paths.restore_dir.is_symlink():
@@ -322,6 +350,7 @@ def restore_pending(paths: Paths, hostname: str) -> Restored | None:
                 raise BackupError("restore/ must contain exactly one archive (besides .used archives)")
     if not candidates:
         return None
+    refuse_postgres(store_url, paths, "the restore waiting in restore/")
     try:
         return _restore_locked(paths, candidates[0], hostname)
     except (OSError, sqlite3.Error, db.SchemaError, tarfile.TarError, ValueError) as e:

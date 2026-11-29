@@ -10,6 +10,7 @@ from typing import Any
 import httpx
 import pytest
 from conftest import InProcBroker
+from pg_suite import raw, stored_text
 from test_passkeys import Browser, hosted_broker, stop
 from test_people import ADMIN_PW, add, join_as_bob, set_up, signin
 
@@ -54,7 +55,7 @@ def test_the_owner_makes_lists_and_revokes_a_token_on_a_desktop_broker(broker: I
     st = broker.state
     row = st.store.agent_token_for_device("work-laptop")
     assert row is not None and row.token_hash == agent_tokens.token_hash(made["token"])
-    dump = "\n".join(st.store.con.iterdump())
+    dump = stored_text(st.paths.db)
     assert made["token"] not in dump and made["token"] not in c.get(MAKE).text
     assert row.token_hash not in c.get(MAKE).text
 
@@ -65,7 +66,7 @@ def test_the_owner_makes_lists_and_revokes_a_token_on_a_desktop_broker(broker: I
     assert c.get(MAKE).json()["tokens"] == []
     assert st.store.agent_token_by_hash(row.token_hash) is None
     assert post(c, broker, f"{MAKE}/{made['id']}/revoke").status_code == 404
-    logged = [r[0] for r in st.store.con.execute("SELECT data FROM events WHERE kind='agent_tokens'")]
+    logged = [r[0] for r in raw(st.store).execute("SELECT data FROM events WHERE kind='agent_tokens'")]
     assert len(logged) == 2 and all(made["token"] not in d and row.token_hash not in d for d in logged)
 
 

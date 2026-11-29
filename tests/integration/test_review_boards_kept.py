@@ -14,6 +14,7 @@ import httpx
 import pytest
 from conftest import InProcBroker, cookie_of, ws_connect
 from fakes.fake_agent import FakeAgent
+from pg_suite import raw_db
 
 from switchboard import reviews
 from switchboard.config import Config
@@ -35,7 +36,7 @@ def broker(tmp_home: Path) -> Iterator[InProcBroker]:
 
 
 def q(b: InProcBroker, sql: str, *args: Any) -> list[sqlite3.Row]:
-    con = sqlite3.connect(f"file:{b.paths.db}?mode=ro", uri=True, timeout=5)
+    con = raw_db(b.paths.db, readonly=True)
     con.row_factory = sqlite3.Row
     try:
         return con.execute(sql, args).fetchall()

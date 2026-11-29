@@ -27,6 +27,7 @@ import httpx
 import pytest
 from conftest import FakeClock, InProcBroker, make_tmp_home
 from fakes.fake_agent import FakeAgent
+from pg_suite import raw, raw_db, stored_bytes
 from test_agents_http import make_token
 from test_agents_http_claude import SESSION_1, SESSION_2, Claude
 from test_listener_keys import SignedIn
@@ -167,7 +168,7 @@ class World:
         self.b.on_loop(self.b.state.hosted_calls.tick)
 
     def rows(self) -> list[dict[str, Any]]:
-        con = sqlite3.connect(self.b.paths.db)
+        con = raw_db(self.b.paths.db)
         con.row_factory = sqlite3.Row
         try:
             return [dict(r) for r in con.execute("SELECT * FROM meetings ORDER BY id")]
@@ -435,7 +436,7 @@ async def test_a_hosted_call_is_pushed_into_the_room_and_a_spoken_name_wakes_onl
         assert [m["text"] for m in lines] == ["hello everyone", "Codex, how much is gas in Los Angeles?"]
         assert all(m["from"] == "bob" and m["host"] == device and m["via"] == "meeting" for m in lines)
         assert lines[1]["mentions"] == ["codex-1"] and lines[0]["mentions"] == []
-        con = sqlite3.connect(w.b.paths.db)
+        con = raw_db(w.b.paths.db)
         stored = con.execute(
             "SELECT meeting_id, sender_host FROM messages WHERE sender_kind='meeting'"
         ).fetchall()
@@ -644,7 +645,7 @@ async def test_closing_the_room_ends_its_hosted_call(world: World) -> None:
         assert w.relay.push([seg("into a closed room", 0, 1)]).status_code == 410
         ended = w.hosted_row()
         assert ended["state"] == "ended"
-        con = sqlite3.connect(w.b.paths.db)
+        con = raw_db(w.b.paths.db)
         said = [r[0] for r in con.execute("SELECT text FROM messages WHERE room_id=?", (row["room_id"],))]
         con.close()
         assert "The call ended because the room closed." in said and "the last words" in said
@@ -724,7 +725,7 @@ async def test_a_restart_ends_a_hosted_call_and_the_key_stays_refused(world: Wor
 
     # a killed broker never ran its shutdown: the row is still open when the next one starts
     w.b.stop()
-    con = sqlite3.connect(w.b.paths.db)
+    con = raw_db(w.b.paths.db)
     con.execute("UPDATE meetings SET state='live', ended_at=NULL, error=NULL WHERE source='hosted'")
     con.commit()
     con.close()
@@ -1180,7 +1181,7 @@ async def test_the_key_and_its_hash_are_nowhere_in_what_is_stored_logged_or_show
         w.relay.push([], key="sbc_" + secrets.token_hex(32))  # a refused key is not logged either
         frames = json.dumps([w.settings(), w.messages(), w.notices()], ensure_ascii=False)
         assert KEY not in frames and H not in frames and FP in frames
-        con = sqlite3.connect(w.b.paths.db)
+        con = raw_db(w.b.paths.db)
         con.row_factory = sqlite3.Row
         for table in ("meetings", "messages", "events", "agent_tokens", "batches", "deliveries"):
             for row in con.execute(f"SELECT * FROM {table}"):
@@ -1189,10 +1190,8 @@ async def test_the_key_and_its_hash_are_nowhere_in_what_is_stored_logged_or_show
                 assert (H in blob) == (table == "meetings"), table
         con.close()
         w.b.stop()  # the file is closed: its raw bytes hold only the hash, and only once the call is stored
-        raw = (w.b.paths.db).read_bytes() + b"".join(
-            p.read_bytes() for p in w.b.paths.db.parent.glob("*.db-wal")
-        )
-        assert KEY.encode() not in raw
+        stored = stored_bytes(w.b.paths.db)
+        assert KEY.encode() not in stored
         # the key is in no log at all; the hash, which is no secret, is in none of switchboard's own (a
         # library at DEBUG may print the tool call's arguments, which are the agent's)
         ours = "\n".join(r.getMessage() for r in caplog.records if r.name.startswith("switchboard"))
@@ -1229,7 +1228,7 @@ async def test_only_the_person_whose_call_it_is_or_an_admin_can_end_it(
         ours, theirs = "sbc_" + secrets.token_hex(32), "sbc_" + secrets.token_hex(32)
         assert (await host(mine, "#build", keys.key_hash(ours)))["ok"]
         assert (await host(his, "#uploads", keys.key_hash(theirs)))["ok"]  # one per person, not one overall
-        rows = {r[0]: r[1] for r in b.state.store.con.execute("SELECT host, owner_person_id FROM meetings")}
+        rows = {r[0]: r[1] for r in raw(b.state.store).execute("SELECT host, owner_person_id FROM meetings")}
         assert sorted(v for v in rows.values() if v is not None) == [bob_id]
 
         # each key reaches its own call and room, and the lines carry the machine of the person who hosts
@@ -1246,7 +1245,7 @@ async def test_only_the_person_whose_call_it_is_or_an_admin_can_end_it(
         }
         hosts = {
             r[0]: r[1]
-            for r in b.state.store.con.execute("SELECT owner_person_id IS NULL, host FROM meetings")
+            for r in raw(b.state.store).execute("SELECT owner_person_id IS NULL, host FROM meetings")
         }
         assert in_room == {"build": [("alice's call", hosts[1])], "uploads": [("bob's call", hosts[0])]}
         assert hosts[0] != hosts[1]
@@ -1256,10 +1255,15 @@ async def test_only_the_person_whose_call_it_is_or_an_admin_can_end_it(
             refused.status_code == 403
             and "Only alice, who hosts it, or an admin" in refused.json()["message"]
         )
-        assert b.state.store.open_meeting(b.state.store.get_room("#build").id) is not None
+
+        # on the broker's loop, where its store's one connection is used (not a second thread, on Postgres)
+        def open_call(name: str) -> object:
+            return b.state.store.open_meeting(b.state.store.get_room(name).id)
+
+        assert b.on_loop(open_call, "#build") is not None
         for who, room in ((bob, "uploads"),):
             assert who.post(f"/api/rooms/{room}/command", {"text": "/meeting leave"}).status_code == 200
-        assert b.state.store.open_meeting(b.state.store.get_room("#uploads").id) is None  # bob ended his own
+        assert b.on_loop(open_call, "#uploads") is None  # bob ended his own
         assert his_relay.push([]).status_code == 410  # bob's key is refused, and alice's is not
         assert mine_relay.push([]).status_code == 200
 

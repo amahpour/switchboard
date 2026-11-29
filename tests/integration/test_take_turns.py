@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 from conftest import InProcBroker
 from fakes.fake_agent import FakeAgent, ids_in
+from pg_suite import home_store, raw_db
 
 from switchboard.config import Config
 
@@ -42,7 +43,7 @@ def person_says(b: InProcBroker, text: str) -> int:
 
 
 def rows(b: InProcBroker, sql: str, *args: Any) -> list[sqlite3.Row]:
-    con = sqlite3.connect(f"file:{b.paths.db}?mode=ro", uri=True, timeout=5)
+    con = raw_db(b.paths.db, readonly=True)
     con.row_factory = sqlite3.Row
     try:
         return con.execute(sql, args).fetchall()
@@ -245,11 +246,8 @@ async def test_the_report_counts_the_says_that_were_held(broker: InProcBroker, s
     await ag["alpha"].say("#build", "42", reply_to=q)
     for name in ("bravo", "charlie"):
         assert (await ag[name].say("#build", "42", reply_to=q))["code"] == "taken"
-    con = report.open_ro(broker.paths.db)
-    try:
-        rep = report.build(con, "#build")
-    finally:
-        con.close()
+    with home_store(broker.paths.db, readonly=True) as store:  # either engine (tests/pg_suite.py)
+        rep = report.build(store, "#build")
     assert rep["rules"]["reply_taken"] == 2
     held = {a["name"]: a["says_held"] for a in rep["agents"]}
     assert held == {"alpha": 0, "bravo": 1, "charlie": 1}

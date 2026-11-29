@@ -21,6 +21,7 @@ import pytest
 from conftest import FakeClock, InProcBroker, SubprocBroker, make_tmp_home
 from cryptography.hazmat.primitives.asymmetric import ec
 from fakes.fake_authenticator import Excluded, SoftAuthenticator
+from pg_suite import raw
 
 from switchboard.broker import app as broker_app
 from switchboard.broker.auth import SESSION_TTL_S, WebOrigin
@@ -276,7 +277,7 @@ def test_the_claim(hosted: InProcBroker) -> None:
     assert me["hosted"] is True and me["passkeys"] == 1 and me["fresh"] is True
     assert "/static/app.js" in br.get("/").text  # signed in
     assert (
-        st.store.web_session_via(next(iter(st.store.con.execute("SELECT id_hash FROM web_sessions")))[0])
+        st.store.web_session_via(next(iter(raw(st.store).execute("SELECT id_hash FROM web_sessions")))[0])
         == "claim"
     )
     assert events(hosted, "claim") == [{"what": "claim", "via": "web", "passkey": "MacBook Pro"}]
@@ -383,7 +384,7 @@ def test_sign_in_with_a_passkey(hosted: InProcBroker) -> None:
     assert br.get("/api/me").status_code == 200
     row = hosted.state.store.passkey(auth.last_id)
     assert row.sign_count == 3 and row.last_used_at is not None
-    sessions = {r[0]: r[1] for r in hosted.state.store.con.execute("SELECT id_hash, via FROM web_sessions")}
+    sessions = {r[0]: r[1] for r in raw(hosted.state.store).execute("SELECT id_hash, via FROM web_sessions")}
     assert sorted(sessions.values()) == ["claim", "passkey:MacBook Pro"]
     assert events(hosted, "session")[0] == {
         "what": "session",

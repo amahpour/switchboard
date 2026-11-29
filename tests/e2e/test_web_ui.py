@@ -215,7 +215,9 @@ def open_room(page: Page, room: str) -> None:
     """Click a room in the sidebar (opening the drawer first at phone width) and wait for its
     header (and, for #build, its seeded log and members)."""
     tab = page.locator(f'#tabs .room[data-room="#{room}"]')
-    if not tab.is_visible():
+    # a phone by the stylesheet alone (the toggle is narrow-only), never by whether the room's row is drawn
+    # yet: a row still on its way read as a phone, and the toggle's click hid the sidebar it was coming in
+    if page.locator("#rooms-toggle").is_visible() and not tab.is_visible():
         page.click("#rooms-toggle")
     tab.click()
     expect(page.locator("#room-title")).to_have_text(room)
@@ -268,11 +270,16 @@ def tap_more(page: Page, name: str) -> None:
 
 
 def show_board(page: Page) -> None:
-    """Click the header's review board button; on a phone it is the first row of the More sheet."""
-    if page.locator("#board-toggle").is_visible():
-        page.click("#board-toggle")
-    else:
+    """Click the header's review board button; on a phone it is the first row of the More sheet. A phone by
+    the stylesheet alone (the rooms toggle is narrow-only), never by whether the button is shown yet: it
+    appears once the page has the board, and a slower broker read as a phone before it did."""
+    # the page has the board once its button is no longer hidden (on a phone the stylesheet still hides
+    # it, and the More sheet lists it from then on)
+    expect(page.locator("#board-toggle")).not_to_have_class(re.compile(r"\bhidden\b"))
+    if page.locator("#rooms-toggle").is_visible():
         tap_more(page, "Review board")
+    else:
+        page.click("#board-toggle")
 
 
 # Issue #110: where a caret placed after `caretPos` characters of #input's value would sit, found
@@ -2239,13 +2246,19 @@ def test_settings_shows_seven_tabs_on_a_desktop_broker(ui: UI) -> None:
     Backups explains the CLI fallback until desktop reauthentication exists; Sign out stays in the rail."""
     page = ui.open()
     open_settings(page)
-    expect(page.locator("#settings-rail [role='tab']")).to_have_count(7)
+    # a Postgres store (the whole suite on it, #1030) has no Backups tab: backups are SQLite's file
+    postgres = ui.world.broker.state.store.backend == "postgresql"
+    expect(page.locator("#settings-rail [role='tab']")).to_have_count(6 if postgres else 7)
     expect(page.locator("#settings-tab-files")).to_be_visible()
     expect(page.locator("#settings-tab-links")).to_be_visible()
     expect(page.locator("#settings-tab-agents")).to_be_visible()
-    expect(page.locator("#settings-tab-backups")).to_be_visible()
     expect(page.locator("#settings-tab-security")).to_have_count(0)
     expect(page.locator("#settings-sign-out")).to_be_visible()
+    if postgres:
+        expect(page.locator("#settings-tab-backups")).to_have_count(0)
+        page.keyboard.press("Escape")
+        return
+    expect(page.locator("#settings-tab-backups")).to_be_visible()
     page.click("#settings-tab-backups")
     expect(page.locator("#backup-start")).to_be_disabled()
     expect(page.locator("#backup-status")).to_contain_text("switchboard backup <archive>")
@@ -2267,6 +2280,7 @@ def test_settings_agents_make_a_token_with_no_check_on_a_desktop_broker(ui: UI) 
     page.keyboard.press("Escape")
 
 
+@pytest.mark.sqlite_only("the owner's last tab is Backups, which a Postgres store doesn't offer")
 def test_settings_tabs_respond_to_arrow_keys_tab_and_escape(ui: UI) -> None:
     """The rail is a WAI-ARIA tablist: Up/Down (and Home/End) move and select a tab at once
     (automatic activation), Tab from the selected tab enters its panel, and Esc still closes."""
@@ -2760,6 +2774,8 @@ def test_a_refused_copy_says_so_and_selects_the_join_line(ui: UI) -> None:
     ui.world.create_room("#e2e-copy-refused")
     page = ui.open(room="e2e-copy-refused")
     page.evaluate(REFUSE_CLIPBOARD)
+    # the hint as the room's own state draws it, before the click: a redraw after it would drop the selection
+    expect(page.locator("#join-line")).to_have_text(re.compile("e2e-copy-refused"))
     copy = page.locator("#copy-join")
     copy.click()
     expect(copy.locator("span")).to_have_text("Couldn’t copy")
@@ -3558,10 +3574,17 @@ def test_a_contested_findings_sides_stack_in_a_narrow_card(ui: UI) -> None:
     assert abs(first["y"] - second["y"]) <= 1 and second["x"] > first["x"]  # side by side
     page.locator("#board-divider").focus()
     page.keyboard.press("Home")  # the card at its narrowest, 340 px
-    first, second = sides.nth(0).bounding_box(), sides.nth(1).bounding_box()
-    assert first and second
-    assert second["y"] >= first["y"] + first["height"], (first, second)  # one above the other
-    assert first["width"] > 280 and abs(first["x"] - second["x"]) <= 1
+    # one above the other, each the card's width, once the card has its new width: a frame that redraws
+    # the board in between (a slower store, #1030) leaves no box to measure for a moment
+    wait_js(
+        page,
+        """() => {
+          const s = [...document.querySelectorAll('#board .board-detail .board-side')];
+          if (s.length !== 2) return false;
+          const a = s[0].getBoundingClientRect(), b = s[1].getBoundingClientRect();
+          return b.top >= a.top + a.height && a.width > 280 && Math.abs(a.left - b.left) <= 1;
+        }""",
+    )
 
 
 def test_the_open_card_goes_under_the_lanes_when_both_cannot_fit(ui: UI) -> None:

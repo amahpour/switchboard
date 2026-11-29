@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 from conftest import FakeClock, InProcBroker, cookie_of, ws_connect
 from fakes.fake_agent import FakeAgent
+from pg_suite import raw_db
 from test_passkeys import hosted_broker, stop
 from test_people import join_as_bob, set_up
 
@@ -36,7 +37,7 @@ def broker(tmp_home: Path, clock: FakeClock):
 
 
 def q(b: InProcBroker, sql: str, *args: Any) -> list[sqlite3.Row]:
-    con = sqlite3.connect(f"file:{b.paths.db}?mode=ro", uri=True, timeout=5)
+    con = raw_db(b.paths.db, readonly=True)
     con.row_factory = sqlite3.Row
     try:
         return con.execute(sql, args).fetchall()

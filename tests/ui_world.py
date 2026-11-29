@@ -45,6 +45,7 @@ from typing import Any
 
 import httpx
 from conftest import TEST_HUMAN, InProcBroker, make_tmp_home
+from pg_suite import raw
 
 # The four agents in #build, in join order.
 AGENTS = ("claude-1", "codex-1", "devin-1", "bench")
@@ -212,7 +213,6 @@ async def seed(b: InProcBroker, agents: dict[str, Any]) -> None:
     # The agents' profiles. The scripted agents make no more calls after this (a rewritten
     # host, harness or session key would no longer match the session that joined).
     def profile() -> None:
-        from switchboard import db
         from switchboard.models import session_key
 
         st = b.state
@@ -222,33 +222,33 @@ async def seed(b: InProcBroker, agents: dict[str, Any]) -> None:
             m = s.find_member(room.id, name)
             s.update_participant(m.participant_id, tier=tier, approval_mode=mode, session_id=sid)
             s.set_status(m.participant_id, status, "hook:PreToolUse" if status == "busy" else "hook:Stop")
-            with db.tx(s.con):  # fixtures only: a test agent's harness and host never change
+            with s.tx():  # fixtures only: a test agent's harness and host never change
                 # its session key too, as a session of that harness names it (§6.3): /catchup and the
                 # Inspector read the session id from it
-                s.con.execute(
+                raw(s).execute(
                     "UPDATE participants SET harness=?, host=?, session_key=? WHERE id=?",
                     (harness, host, session_key(harness, host, sid), m.participant_id),
                 )
-                s.con.execute(
+                raw(s).execute(
                     "UPDATE messages SET sender_harness=?, sender_host=? WHERE sender_membership_id=?",
                     (harness, host or None, m.membership_id),
                 )
                 # its join line, as the broker words it for that harness and host
                 where = f"{harness} on {host}" if host else harness
-                s.con.execute(
+                raw(s).execute(
                     "UPDATE messages SET text=? WHERE sender_membership_id=? AND kind='join'",
                     (f"joined ({where}, {tier})", m.membership_id),
                 )
             if name in ("claude-1", "bench"):
                 # these two have "read" the room: nothing left for the engine to park them over
                 # (a scripted agent has no wake path, so an idle one with a mention would park)
-                with db.tx(s.con):
-                    s.con.execute(
+                with s.tx():
+                    raw(s).execute(
                         "UPDATE deliveries SET state='handled', handled_at=? WHERE membership_id=?"
                         " AND state IN ('pending','offered','in_context')",
                         (time.time(), m.membership_id),
                     )
-                    s.con.execute(
+                    raw(s).execute(
                         "UPDATE batches SET state='cancelled' WHERE membership_id=? AND state='offered'",
                         (m.membership_id,),
                     )
@@ -491,14 +491,13 @@ class UIWorld:
         b = self.broker
 
         def update() -> None:
-            from switchboard import db
 
             st = b.state
             s = st.store
             member = s.find_member(s.get_room(room).id, name)
             then = st.clock.now() - seconds_ago
-            with db.tx(s.con):
-                s.con.execute(
+            with s.tx():
+                raw(s).execute(
                     "UPDATE participants SET last_seen=?, status_at=?, last_say_at=NULL WHERE id=?",
                     (then, then, member.participant_id),
                 )
@@ -515,22 +514,21 @@ class UIWorld:
         b = self.broker
 
         def update() -> None:
-            from switchboard import db
 
             st = b.state
             s = st.store
             member = s.find_member(s.get_room(room).id, name)
-            with db.tx(s.con):
-                s.con.execute(
+            with s.tx():
+                raw(s).execute(
                     "UPDATE participants SET harness=? WHERE id=?", (harness, member.participant_id)
                 )
-                s.con.execute(
+                raw(s).execute(
                     "UPDATE messages SET sender_harness=? WHERE sender_membership_id=?",
                     (harness, member.membership_id),
                 )
                 if tier:
                     shown, note = st.engine.adapter_for(harness).tier(None)
-                    s.con.execute(
+                    raw(s).execute(
                         "UPDATE participants SET tier=?, tier_note=? WHERE id=?",
                         (shown, note, member.participant_id),
                     )

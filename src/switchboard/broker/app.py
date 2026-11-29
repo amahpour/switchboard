@@ -18,7 +18,7 @@ from typing import Any
 
 from fastapi import FastAPI
 
-from switchboard import db, store_engine
+from switchboard import store_open
 from switchboard.adapters import build_adapters
 from switchboard.adapters.base import waits_over_client_limit
 from switchboard.broker import agent_http, call_http, listener_keys, oauth, oidc, web, webhook
@@ -70,6 +70,8 @@ class BrokerState:
     # where browsers reach the web UI (DESIGN.md §30): switchboard.localhost:<port>, or --public-url
     web_origin: WebOrigin = None  # type: ignore[assignment]
     store: Store = None  # type: ignore[assignment]
+    # the store as opened (store_open.py, §4.4): its engine, a reader for a worker thread, and its close
+    opened: store_open.Opened = None  # type: ignore[assignment]
     sessions: Sessions = None  # type: ignore[assignment]
     hub: Hub = None  # type: ignore[assignment]
     service: RoomService = None  # type: ignore[assignment]
@@ -253,9 +255,10 @@ def create_app(
                 asked,
                 limit,
             )
-        store_engine.check_start(cfg.store_url, paths.db)  # SQLite only, until #1018 is done (§4.1)
-        con = db.open_db(paths.db)  # a version-1 database is migrated here, after a backup (§27.6)
-        state.store = Store(con, clock)
+        # SQLite's file (a version-1 database is migrated here, after a backup, §27.6), or Postgres (§4.4)
+        opened = store_open.open_store(cfg.store_url, paths.db, clock)
+        state.opened = opened
+        state.store = opened.store
         state.store.meta_set("passkey_rp_id", web_origin.hostname)
         # public rooms have members since schema 54: once, each person joins the rooms they had used (§63)
         joined = state.store.join_day_one()
@@ -314,7 +317,7 @@ def create_app(
         try:
             await state.rpc.start()
         except BaseException:
-            con.close()
+            opened.close()
             raise
         if test_mode:
             _write_test_token(state)
@@ -362,9 +365,7 @@ def create_app(
             await state.runner.stop()
             state.hub.close_all()
             await asyncio.sleep(0)  # let WS senders see their close sentinel
-            with contextlib.suppress(Exception):
-                db.checkpoint(con, "TRUNCATE")
-            con.close()
+            opened.close()  # SQLite's WAL truncated first, or Postgres's pool closed
             for f in (paths.test_login_token, paths.test_claim_link):
                 with contextlib.suppress(FileNotFoundError):
                     f.unlink()
@@ -479,7 +480,7 @@ async def _maintenance(state: BrokerState) -> None:
     while True:
         await asyncio.sleep(MAINTENANCE_S)
         try:
-            db.checkpoint(state.store.con)
+            state.store.checkpoint()  # SQLite's WAL; nothing on Postgres
             state.store.web_session_purge()
             state.store.say_key_purge()
             state.login_tokens.purge()

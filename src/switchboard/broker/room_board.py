@@ -16,7 +16,7 @@ import secrets
 from collections.abc import Callable
 from typing import Any
 
-from switchboard import board, board_checks, board_flow, db
+from switchboard import board, board_checks, board_flow
 from switchboard.broker.agent_icons import PNG_SIGNATURE, IconError, png_size
 from switchboard.broker.service import ServiceError
 from switchboard.delivery import rules
@@ -211,7 +211,7 @@ class RoomBoard:
         published: dict[str, Any] | None = None
         added: tuple[str, ...] = ()
         problems: tuple[str, ...] = ()
-        with db.tx(self.state.store.con):
+        with self.state.store.tx():
             seq, elements = self.state.store.board_load(room.id)
             if raw is None:
                 assert action is not None and params is not None

@@ -314,8 +314,8 @@ class Config:
     # loopback and http://switchboard.localhost:<port> unless both are set
     listen: str = "127.0.0.1"
     public_url: str = ""
-    # where the store lives (§4.1, #1018): "" is this home's switchboard.db; a Postgres URL is accepted
-    # here and refused at start until #1018 is done. Kept out of repr: a Postgres URL can hold a password
+    # where the store lives (§4.1, §4.4): "" is this home's switchboard.db, or a Postgres URL, which the
+    # broker opens since #1030. Kept out of repr: a Postgres URL can hold a password
     store_url: str = field(default="", repr=False)
     delivery: DeliveryCfg = field(default_factory=DeliveryCfg)
     claude: ClaudeCfg = field(default_factory=ClaudeCfg)

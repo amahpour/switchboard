@@ -8,7 +8,6 @@ and is "not connected" when it holds none and has been quiet for 30 minutes. Not
 
 from __future__ import annotations
 
-import sqlite3
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -16,6 +15,7 @@ from typing import Any
 
 import pytest
 from conftest import FakeClock, InProcBroker
+from pg_suite import raw_db
 from test_agents_http_claude import SESSION_1, Claude
 from test_agents_http_wake import joined_claude, listen, parked, participant, row, until
 
@@ -64,7 +64,7 @@ def say_as_person(b: InProcBroker, text: str) -> int:
 
 
 def room_text(b: InProcBroker) -> str:
-    con = sqlite3.connect(f"file:{b.paths.db}?mode=ro", uri=True, timeout=5)
+    con = raw_db(b.paths.db, readonly=True)
     try:
         return "\n".join(r[0] for r in con.execute("SELECT text FROM messages ORDER BY id"))
     finally:

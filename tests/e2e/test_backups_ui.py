@@ -18,7 +18,10 @@ from ui_world import HostedWorld
 
 from switchboard import backup
 
-pytestmark = pytest.mark.e2e
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.sqlite_only("Settings → Backups, which a Postgres store doesn't offer (§57)"),
+]
 ADMIN_PW = "correct horse battery"
 
 

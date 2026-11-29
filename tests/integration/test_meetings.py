@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import logging
-import sqlite3
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -18,6 +17,7 @@ import pytest
 from conftest import InProcBroker
 from fakes.fake_agent import FakeAgent
 from fakes.fake_joinly import FakeJoinly
+from pg_suite import raw_db, stored_bytes
 
 from switchboard.config import Config, MeetingCfg
 
@@ -113,7 +113,7 @@ def meeting_lines(b: InProcBroker) -> list[dict]:
 
 
 def open_calls(b: InProcBroker) -> int:
-    con = sqlite3.connect(b.paths.db)
+    con = raw_db(b.paths.db)
     n = con.execute("SELECT COUNT(*) FROM meetings WHERE state!='ended'").fetchone()[0]
     con.close()
     return int(n)
@@ -121,7 +121,7 @@ def open_calls(b: InProcBroker) -> int:
 
 def call_states(b: InProcBroker) -> list[str]:
     """The state of every call that is not over, in the order they began."""
-    con = sqlite3.connect(b.paths.db)
+    con = raw_db(b.paths.db)
     rows = con.execute("SELECT state FROM meetings WHERE state!='ended' ORDER BY id").fetchall()
     con.close()
     return [r[0] for r in rows]
@@ -129,7 +129,7 @@ def call_states(b: InProcBroker) -> list[str]:
 
 def meeting_rows(b: InProcBroker) -> int:
     """Every call ever started, over or not: a refused start must not add one."""
-    con = sqlite3.connect(b.paths.db)
+    con = raw_db(b.paths.db)
     n = con.execute("SELECT COUNT(*) FROM meetings").fetchone()[0]
     con.close()
     return int(n)
@@ -367,10 +367,7 @@ async def test_a_link_off_the_allowlist_is_refused_and_the_passcode_is_nowhere(
     await wait_until(
         lambda: any(m.get("sender_kind") == "meeting" or "joining" in m["text"] for m in history(broker))
     )
-    blob = Path(broker.paths.db).read_bytes()
-    wal = Path(str(broker.paths.db) + "-wal")
-    if wal.exists():
-        blob += wal.read_bytes()
+    blob = stored_bytes(broker.paths.db)
     assert SECRET.encode() not in blob
     assert SECRET not in notices(broker)
     assert SECRET not in caplog.text
@@ -411,7 +408,7 @@ def test_without_a_meeting_server_the_command_names_the_setup(tmp_home: Path) ->
         assert r.status_code == 200, r.text
         text = r.json()["text"]
         assert "DEPLOY.md" in text and "joinly_url" in text and "SWITCHBOARD_JOINLY_URL" in text
-        con = sqlite3.connect(b.paths.db)
+        con = raw_db(b.paths.db)
         assert con.execute("SELECT COUNT(*) FROM meetings").fetchone()[0] == 0
         con.close()
     finally:
@@ -430,7 +427,7 @@ async def test_a_join_failure_ends_the_call_and_still_leaves(
         lambda: "couldn't join" in notices(broker).lower() or "could not" in notices(broker).lower()
     )
     await wait_until(lambda: joinly.leaves >= 1)
-    con = sqlite3.connect(broker.paths.db)
+    con = raw_db(broker.paths.db)
     row = con.execute("SELECT state, error FROM meetings").fetchone()
     con.close()
     assert row[0] == "ended" and row[1]

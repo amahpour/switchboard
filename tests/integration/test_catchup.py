@@ -21,6 +21,7 @@ from typing import Any
 import pytest
 from conftest import InProcBroker
 from fakes.fake_agent import FakeAgent, ids_in
+from pg_suite import home_store, raw_db
 from test_agents_http import THREAD_A, Codex, make_token
 from test_agents_http_claude import SESSION_1 as SID
 from test_agents_http_claude import Claude
@@ -70,7 +71,7 @@ def web_cmd(b: InProcBroker, text: str) -> Any:
 
 
 def q(b: InProcBroker, sql: str, *args: Any) -> list[sqlite3.Row]:
-    con = sqlite3.connect(f"file:{b.paths.db}?mode=ro", uri=True, timeout=5)
+    con = raw_db(b.paths.db, readonly=True)
     con.row_factory = sqlite3.Row
     try:
         return con.execute(sql, args).fetchall()
@@ -187,11 +188,8 @@ async def test_the_report_counts_a_catchup_request_on_the_agent_it_went_to(
         assert web_cmd(broker, "/catchup catcher on claude-1").status_code == 200
         [msg] = human_chat(broker)
         got = await asyncio.wait_for(t, 5)
-    con = report.open_ro(broker.paths.db)
-    try:
-        rep = report.build(con, "#build")
-    finally:
-        con.close()
+    with home_store(broker.paths.db, readonly=True) as store:  # either engine (tests/pg_suite.py)
+        rep = report.build(store, "#build")
     by_name = {a["name"]: a for a in rep["agents"]}
     request = by_name["catcher"]["chars"]["catchup"]
     assert request == {"n": 1, "chars": len(msg["text"]), "tokens_est": round(len(msg["text"]) / 4)}

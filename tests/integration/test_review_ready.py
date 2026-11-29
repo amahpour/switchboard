@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 from conftest import InProcBroker
 from fakes.fake_agent import FakeAgent
+from pg_suite import raw_db
 
 from switchboard.config import Config
 
@@ -50,7 +51,7 @@ def person(b: InProcBroker, text: str) -> None:
 
 
 def rows(b: InProcBroker, sql: str, *args: Any) -> list[sqlite3.Row]:
-    con = sqlite3.connect(f"file:{b.paths.db}?mode=ro", uri=True, timeout=5)
+    con = raw_db(b.paths.db, readonly=True)
     con.row_factory = sqlite3.Row
     try:
         return con.execute(sql, args).fetchall()

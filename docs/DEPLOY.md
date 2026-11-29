@@ -47,6 +47,7 @@ The image sets everything but the public URL.
 | `SWITCHBOARD_MEETING_MAX_CALLS` | (unset: 1) | How many calls the broker follows at once, in all rooms together: a whole number from 1 to 50. It sets `[meeting] max_calls` over `config.toml`, and an empty value leaves the file's. Each live call takes about 2.7 GiB in the meeting bot, so size the bot first ([A meeting bot](#a-meeting-bot), [Meetings on Kubernetes](#meetings-on-kubernetes)). A bad value stops the broker at start with a message that names the variable. |
 | `SWITCHBOARD_MEETING_TRANSCRIBER` | (unset: `captions`) | How the server's meeting bot turns a call into text: `captions` (the call's own captions, Zoom only, no speech model) or `whisper` (experimental). It sets `[meeting] transcriber` over `config.toml`. Unset means captions, unless `SWITCHBOARD_MEETING_STT_MODEL` is set, which keeps Whisper for installs that chose a model. Anything else stops the broker at start. |
 | `SWITCHBOARD_MEETING_STT_MODEL` | (unset: joinly's own) | The speech-to-text model the meeting bot transcribes with: `base`, `small`, `distil-large-v3` or `large-v3-turbo`. It sets `[meeting] stt_model` over `config.toml`, and an empty value leaves the file's. Unset, joinly keeps the model inside its image. A name makes joinly download the model on the first call ([The speech model, and a GPU](#the-speech-model-and-a-gpu)). Anything else stops the broker at start, with a message that names the variable and the four models. |
+| `SWITCHBOARD_STORE_URL` | (unset: the SQLite file in the home) | Where the data lives. Unset, it is `switchboard.db` on the volume, the default. Or a Postgres database you run, `postgresql+psycopg://<user>:<password>@<host>:5432/<database>`: keep it in your platform's secrets, since it holds a password ([A Postgres store](#a-postgres-store)). It sets `store_url` over `config.toml`. A value that is neither stops the broker at start. |
 | `SWITCHBOARD_RESET_OWNER` | (unset) | Recovery: set it to a new value and restart to forget the admin, everyone else, and every password, passkey and session ([Signing in](#signing-in)). It acts once per value. |
 
 `SWITCHBOARD_PUBLIC_URL`, `SWITCHBOARD_LISTEN` and `SWITCHBOARD_PORT` are the environment versions of `switchboard start --public-url`, `--listen` and `--port`. `config.toml` can also set `public_url` and `listen`, and a flag or variable wins over it. `SWITCHBOARD_JOINLY_URL`, `SWITCHBOARD_MEETING_MAX_CALLS` and `SWITCHBOARD_MEETING_STT_MODEL` are the environment versions of `[meeting] joinly_url`, `[meeting] max_calls` and `[meeting] stt_model`, for a manifest that has no file on the volume to write; they win over the file too. The container runs `switchboard start --foreground --log-stdout`: logs go to stdout, where the platform collects them, instead of `logs/broker.log`.
@@ -57,6 +58,41 @@ The admin's name in the rooms is `me` unless you set it. The easiest way is **Se
 docker exec -u switchboard switchboard sh -c 'echo "human_name = \"ari\"" >> "$SWITCHBOARD_HOME/config.toml"'
 docker restart switchboard
 ```
+
+## A Postgres store
+
+The data lives in one SQLite file on the volume by default, and that is right for most servers: nothing to run beside the broker, and backups and restore built in ([Backups](#backups)). You can choose a Postgres database instead, when you want a managed one with its own backups and point-in-time recovery, or data that outlives the container's disk.
+
+- **Postgres 16 or newer**, a database of its own and a user that can create tables in it. The broker creates its tables at its first start and brings them up to date at each upgrade, under a lock, so there is nothing to run by hand.
+- **The store URL**, `postgresql+psycopg://<user>:<password>@<host>:5432/<database>`, in `SWITCHBOARD_STORE_URL` (or `store_url` in `config.toml`). It holds a password: put it in your platform's secrets, never in a manifest or a values file. libpq's own settings go in its query, for example `?sslmode=require`.
+- **The image has the driver.** From PyPI, install `pip install 'switchboard-chat[postgres]'`: psycopg 3 comes only with that extra, so a SQLite install pulls in no database driver. Without it the broker says which extra to install and doesn't start.
+- **The volume still matters.** The home keeps `config.toml`, the logs and every attachment (`files/`); only the rows move to Postgres. Back up the volume's `files/` with the database.
+- **The database should be near the broker,** on the same host or in the same zone. The broker calls its store on its one event loop, so each statement's round trip adds to every request ([DESIGN.md §4.3](DESIGN.md#43-fewer-round-trips-on-postgres-1029)).
+- **One broker a database,** as one broker a volume. Two brokers on one database are not supported, and nothing stops them yet.
+
+If the broker can't reach the database at start, it stops with the reason (`can't open the Postgres store:` and the server's own message; never the password) and `docker logs` shows it.
+
+**Not yet on a Postgres store**, each refused with a message that says so rather than run against the wrong data:
+
+- **Backups and restore.** `switchboard backup`, `switchboard restore`, an archive waiting in `restore/` and **Settings → Backups** archive only SQLite's file. On Postgres the command refuses and the Backups tab isn't shown; an archive in `restore/` keeps the broker from starting until you take it out. Back up with the database's own tools (`pg_dump`, your provider's snapshots or point-in-time recovery) and the volume's `files/`. Litestream replicates only SQLite's file: leave it off (the Helm chart refuses both together).
+- **Deleting a room** (`switchboard rooms delete`), which takes a verified backup of the whole database first. Closing a room works.
+
+Moving an existing SQLite home's data into Postgres isn't built either: a broker given a Postgres URL starts from an empty database, and leaves the old `switchboard.db` on the volume untouched. Point it back at SQLite (unset the URL) and it is all there.
+
+With Helm, name a Secret that holds the URL:
+
+```bash
+kubectl -n switchboard create secret generic switchboard-store \
+  --from-literal=url='postgresql+psycopg://switchboard:<password>@db.example.com:5432/switchboard?sslmode=require'
+```
+
+```yaml
+# switchboard-values.yaml
+store:
+  existingSecret: switchboard-store   # its key `url` (store.secretKey) becomes SWITCHBOARD_STORE_URL
+```
+
+With the plain Kubernetes manifest or Compose, set `SWITCHBOARD_STORE_URL` on the broker's container from a Secret or an env file the same way.
 
 ## Sizing
 
@@ -527,6 +563,8 @@ retry without a key can still post twice. See [Retry a say](USAGE.md#retry-a-say
 for key limits and queued sends.
 
 ## Backups
+
+These are a SQLite store's. On a [Postgres store](#a-postgres-store), back up the database with its own tools; the commands below refuse.
 
 `switchboard backup` copies a live database with SQLite's backup API. The broker keeps running:
 rooms, agents and sign-in carry on. The copy passes an integrity check and row counts from the

@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 from conftest import PHASE_REPORTS, sanitize_env
 from fakes.tls_hook import HOST, TlsHook
+from pg_suite import raw
 from playwright.sync_api import Browser, Page, expect
 from test_web_ui import PHONE, UI
 from ui_world import UIWorld
@@ -391,7 +392,7 @@ def test_a_saved_webhook_that_is_not_used_says_why_and_can_be_fixed_or_removed(u
     expect(problem).to_be_hidden()
 
     def lose_zone() -> None:
-        st.store.con.execute("UPDATE webhooks SET quiet_tz='Mars/Olympus_Mons' WHERE person=0")
+        raw(st.store).execute("UPDATE webhooks SET quiet_tz='Mars/Olympus_Mons' WHERE person=0")
 
     ui.world.broker.on_loop(lose_zone)
     page = open_settings(ui)

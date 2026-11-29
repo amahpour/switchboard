@@ -184,3 +184,20 @@ def upgrade_postgres(engine: sa.Engine, location: str | os.PathLike | None = Non
         if _meta_version(c) != head or _recorded(c) != f"schema_{head}":
             raise db.SchemaError(f"the revisions did not set schema version {head}")
     return head
+
+
+def check_postgres(engine: sa.Engine, location: str | os.PathLike | None = None) -> int:
+    """A Postgres database a reader opens (``switchboard report``, §4.4): at this release's head, and never
+    changed. Refused when it has no schema yet, is older (the broker brings it up at start) or is newer."""
+    head = head_version(location)
+    with engine.connect() as c:
+        if not sa.inspect(c).has_table(schema.META.name):
+            raise db.SchemaError(
+                "the Postgres store has no switchboard schema yet (has the broker run on it?)"
+            )
+        v, _ = _check_known(c, head)
+    if v != head:
+        raise db.SchemaError(
+            f"the Postgres store is at schema version {v}; start the broker once to bring it to {head}"
+        )
+    return v

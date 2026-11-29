@@ -4,9 +4,10 @@ A ported statement is a module-level ``text()`` with named binds (a ``PerEngine`
 SQL differs) run through ``Store.sql`` on either engine (§4.1): meta (#1024); rooms, messages, people,
 web sessions and sign-in (#1026); agents, memberships, the delivery engine, tokens, files, whiteboards,
 review boards, usage and the report (#1027); search (#1028), whose index is each engine's own (FTS5 on
-SQLite, a ``tsvector`` on Postgres, §58.7). Only SQLite's own maintenance still uses ``?`` statements on
-``Store.con``, SQLite's connection: SQLite's search (FTS5), deleting a room (its foreign-key pragma and
-backup counts, part 6) and ``ping`` (``SQLITE_ONLY`` in ``tests/unit/test_store_ported.py``).
+SQLite, a ``tsvector`` on Postgres, §58.7). Only SQLite's own halves still use ``?`` statements on
+``Store.con``, SQLite's connection: its search (FTS5), its ``ping`` and WAL checkpoint, and deleting a room
+(its foreign-key pragma and the counts its backup was checked against), which a Postgres store refuses by
+name (``Unsupported``, §4.4, #1030): ``SQLITE_ONLY`` in ``tests/unit/test_store_ported.py``.
 
 The broker is the only writer. It calls the store synchronously on its event loop; every write is
 wrapped in a transaction: ``Store.sql.tx()``, which on SQLite is ``db.tx``'s ``BEGIN IMMEDIATE``.
@@ -21,7 +22,7 @@ import re
 import sqlite3
 import threading
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from typing import Any, cast
 
 from sqlalchemy import text
@@ -118,6 +119,11 @@ class NotFound(StoreError):
     pass
 
 
+class Unsupported(StoreError):
+    """What a Postgres store can't do yet (§4.4, #1030): deleting a room, which first makes a verified backup
+    of SQLite's file. Refused by name, never run against the wrong engine."""
+
+
 class Ambiguous(StoreError):
     """A room reference that names several closed rooms (``resolve_room``): ``names``,
     newest first."""
@@ -131,8 +137,17 @@ PING_BUSY_MS = 500  # how long a /readyz probe waits for a lock another process 
 
 
 # The store's ported statements (§4.1, #1024): ``text()`` with named binds, run through ``Store.sql`` on
-# either engine. Only SQLite's search, deleting a room and ``ping`` still use ``?`` on ``Store.con``.
+# either engine. Only SQLite's own halves (search, ping, checkpoint, deleting a room) use ``?`` on
+# ``Store.con``.
 META_GET = text("SELECT value FROM meta WHERE key=:key")
+# ``ping`` on Postgres (§30.3): one read of a real table, a round trip to the server
+PING_POSTGRES = text("SELECT 1 FROM meta LIMIT 1")
+# why a room can't be deleted on Postgres (§4.4, #1030): the delete is gated on a verified backup (§28.6)
+NO_ROOM_DELETE_ON_POSTGRES = (
+    "deleting a room isn't supported on a Postgres store yet: switchboard makes a verified backup of the"
+    " database before it deletes anything (§28.6), and it can back up only a SQLite file. Close the room"
+    " instead; a Postgres store is backed up with its own tools (pg_dump, point-in-time recovery)"
+)
 META_SET = text(
     "INSERT INTO meta(key, value) VALUES(:key, :value) ON CONFLICT(key) DO UPDATE SET value=excluded.value"
 )
@@ -1801,9 +1816,24 @@ class Store:
 
     @classmethod
     def on_postgres(cls, sql: store_engine.PostgresStatements, clock: Clock | None = None) -> Store:
-        """A store on Postgres, for the ported areas' tests until #1018 is done: ``con`` refuses every
-        use (``store_engine.Unported``), so an unported call fails by name."""
+        """A store on Postgres (§4.1): every statement runs through ``sql``, and ``con`` refuses every use
+        (``store_engine.Unported``), so a SQLite-only call that slipped past its guard fails by name."""
         return cls(cast(sqlite3.Connection, store_engine.Unported()), clock, sql=sql)
+
+    @property
+    def backend(self) -> str:
+        """``sqlite`` or ``postgresql``: the engine this store runs on."""
+        return self.sql.backend
+
+    def tx(self) -> AbstractContextManager[None]:
+        """One transaction on whichever engine (``Statements.tx``): on SQLite ``db.tx``'s ``BEGIN
+        IMMEDIATE``, exactly what a caller outside the store opened on ``Store.con`` before #1030."""
+        return self.sql.tx()
+
+    def _sqlite_only(self, what: str) -> None:
+        """The guard of a method that runs only on SQLite's connection: a clear refusal on Postgres."""
+        if self.sql.backend != store_engine.SQLITE:
+            raise Unsupported(what)
 
     # ------------------------------------------------------------------ rooms
     def create_room(
@@ -2093,7 +2123,8 @@ class Store:
     )
 
     def room_delete_counts(self, room_id: int) -> dict[str, int]:
-        """What ``delete_room`` would remove now, per table (``ROOM_DELETE_TABLES``)."""
+        """What ``delete_room`` would remove now, per table (``ROOM_DELETE_TABLES``). SQLite only."""
+        self._sqlite_only(NO_ROOM_DELETE_ON_POSTGRES)
         got = {
             t: int(self.con.execute(f"SELECT COUNT(*) FROM {where}", (room_id,) * n).fetchone()[0])
             for t, where, n in self._ROOM_ROWS
@@ -2116,7 +2147,9 @@ class Store:
         not) and the database still has the row counts its backup was checked against
         (``expect_counts``, every table). Then the foreign keys and every table's count
         are checked again; any failure rolls it all back. Records ``room_delete`` with
-        ``room_id`` NULL (ids may be reused). Returns the rows removed per table."""
+        ``room_id`` NULL (ids may be reused). Returns the rows removed per table. SQLite only: on Postgres
+        it is refused (``Unsupported``, §4.4)."""
+        self._sqlite_only(NO_ROOM_DELETE_ON_POSTGRES)
         self._written(frozenset({store_engine.ALL}))  # its statements are SQLite's own, past the seam
         with db.tx(self.con):
             room = self.room_by_id(room_id)
@@ -3356,8 +3389,16 @@ class Store:
         return str(r[0]) if r else None
 
     def ping(self) -> None:
-        """One cheap read that reaches the file, for ``/readyz`` (§30.3): raises ``sqlite3.Error`` when it
-        can't be read. The connection's page cache goes first: a warm connection answers this SELECT from
+        """One cheap read that reaches the database, for ``/readyz`` (§30.3): raises one of ``store_engine.
+        DB_ERRORS`` when it can't be read. On Postgres it is a round trip to the server; on SQLite,
+        ``_ping_sqlite``."""
+        if self.sql.backend == store_engine.POSTGRES:
+            self.sql.one(PING_POSTGRES)
+            return
+        self._ping_sqlite()
+
+    def _ping_sqlite(self) -> None:
+        """SQLite's probe. The connection's page cache goes first: a warm connection answers this SELECT from
         memory, and says all is well with every disk read failing (#953). Only the event loop uses this
         connection, so the shorter wait for a lock is the probe's alone, and it is put back."""
         busy_ms = self.con.execute("PRAGMA busy_timeout").fetchone()[0]
@@ -3367,6 +3408,16 @@ class Store:
             self.con.execute("SELECT 1 FROM meta LIMIT 1").fetchone()
         finally:
             self.con.execute(f"PRAGMA busy_timeout={int(busy_ms)}").fetchall()
+
+    def checkpoint(self, mode: str = "PASSIVE") -> None:
+        """SQLite's WAL checkpoint (``db.checkpoint``: the maintenance loop's ``PASSIVE``, the shutdown's
+        ``TRUNCATE``); nothing on Postgres, whose server keeps its own log."""
+        if self.sql.backend == store_engine.POSTGRES:
+            return
+        self._checkpoint_sqlite(mode)
+
+    def _checkpoint_sqlite(self, mode: str) -> None:
+        db.checkpoint(self.con, mode)
 
     def meta_set(self, key: str, value: str) -> None:
         with self.sql.tx():

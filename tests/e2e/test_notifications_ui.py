@@ -18,6 +18,7 @@ from typing import Any
 
 import pytest
 from conftest import PHASE_REPORTS, sanitize_env
+from pg_suite import raw
 from playwright.sync_api import Browser, Page, expect
 from test_web_ui import UI
 from ui_world import UIWorld
@@ -146,14 +147,26 @@ def set_harness(ui: UI, room: str, name: str, harness: str) -> None:
     """Make what a stand-in agent says from now on carry ``harness`` as its sender's, as the message of a real
     session of that harness does. The stand-in's own session is untouched (it still calls as a test agent), so
     a trigger stamps each message it posts, in the same transaction, before the page can read it."""
-    from switchboard import db
 
     def update() -> None:
         s = ui.world.broker.state.store
         m = s.find_member(s.get_room(f"#{room}").id, name)
-        with db.tx(s.con):
-            s.con.execute(f"DROP TRIGGER IF EXISTS stamp_{m.membership_id}")
-            s.con.execute(
+        mid = int(m.membership_id)
+        if s.backend == "postgresql":  # the same stamp, as Postgres writes a trigger (the whole suite on it)
+            with s.tx():
+                raw(s).execute(
+                    f"CREATE OR REPLACE FUNCTION stamp_{mid}() RETURNS trigger LANGUAGE plpgsql AS"
+                    f" $$ BEGIN NEW.sender_harness := '{harness}'; RETURN NEW; END $$"
+                )
+                raw(s).execute(f"DROP TRIGGER IF EXISTS stamp_{mid} ON messages")
+                raw(s).execute(
+                    f"CREATE TRIGGER stamp_{mid} BEFORE INSERT ON messages FOR EACH ROW"
+                    f" WHEN (NEW.sender_membership_id = {mid}) EXECUTE FUNCTION stamp_{mid}()"
+                )
+            return
+        with s.tx():
+            raw(s).execute(f"DROP TRIGGER IF EXISTS stamp_{m.membership_id}")
+            raw(s).execute(
                 f"CREATE TRIGGER stamp_{m.membership_id} AFTER INSERT ON messages "
                 f"WHEN NEW.sender_membership_id = {int(m.membership_id)} BEGIN "
                 f"UPDATE messages SET sender_harness = '{harness}' WHERE id = NEW.id; END"

@@ -28,6 +28,9 @@ from evalkit import graders, results, scenario  # noqa: E402
 from evalkit.scripted import Item, Move, Policy, ScriptedWorld  # noqa: E402
 from evalkit.trial import Limits, run_trial  # noqa: E402
 
+# the graders read a room's record from SQLite's file, read-only (evalkit/record.py), as the evals run it
+pytestmark = pytest.mark.sqlite_only("the eval graders read SQLite's file (tests/evals/evalkit/record.py)")
+
 SCENARIOS = scenario.load_all()
 # quick: a scripted room settles in under a second, and nothing here waits on a model
 FAST = Limits(settle_s=40.0, quiet_s=0.6, poll_s=0.05, token_poll_s=0.05, budget_per_hour=1000, hop_limit=0)

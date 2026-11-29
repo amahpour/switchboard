@@ -192,26 +192,27 @@ def run_foreground(
     try:
         setup_logging(paths, stdout=log_stdout)
         # Create the database, or migrate a version-1 one (after a verified backup,
-        # DESIGN.md §27.6), here: under the single-instance lock and before anything
-        # listens, with a refusal on stderr (broker.out, which `switchboard start`
-        # shows) and not only in broker.log. The lifespan then finds it current.
-        from switchboard import backup, store_engine
+        # DESIGN.md §27.6), or reach a Postgres store and bring its schema to head (§4.4), here: under
+        # the single-instance lock and before anything listens, with a refusal on stderr (broker.out,
+        # which `switchboard start` shows) and not only in broker.log. The lifespan then finds it current.
+        from switchboard import backup, store_engine, store_open
 
         try:
-            store_engine.check_start(cfg.store_url, paths.db)  # SQLite only, until #1018 is done
+            store_engine.check_start(cfg.store_url, paths.db)
         except store_engine.StoreURLError as e:
             log.error("store refused: %s", e)
             print(f"switchboard: {e}", file=sys.stderr)
             return 1
         try:
-            restored = backup.restore_pending(paths, (public or WebOrigin.local(cfg.port)).hostname)
+            hostname = (public or WebOrigin.local(cfg.port)).hostname
+            restored = backup.restore_pending(paths, hostname, store_url=cfg.store_url)
             if restored:
                 log.warning("restored archive; previous data kept in %s", restored.previous.name)
                 if restored.warning:
                     log.warning("%s", restored.warning)
                     print(f"switchboard: {restored.warning}", file=sys.stderr)
-            db.open_db(paths.db).close()
-        except (db.SchemaError, backup.BackupError) as e:
+            store_open.prepare(cfg.store_url, paths.db)
+        except (db.SchemaError, backup.BackupError, store_engine.StoreURLError) as e:
             log.error("database refused: %s", e)
             print(f"switchboard: {e}", file=sys.stderr)
             return 1
