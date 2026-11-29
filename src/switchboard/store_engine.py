@@ -38,6 +38,7 @@ one of ``INTEGRITY_ERRORS`` on either engine.
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
@@ -57,6 +58,8 @@ SQLITE = "sqlite"
 POSTGRES = "postgresql"
 URL_MAX = 2048  # a setting from outside is cut to a length (CLAUDE.md); no real URL is near this
 POSTGRES_DRIVER = "postgresql+psycopg"
+AUTOCOMMIT = "AUTOCOMMIT"  # a lone statement on Postgres: one round trip (#1029)
+TX_LEVEL = "READ COMMITTED"  # a transaction on Postgres: its default level, as before #1029
 NOT_SUPPORTED_YET = (
     "a Postgres store is not supported yet (#1018): leave store_url and SWITCHBOARD_STORE_URL"
     " unset to use this home's SQLite file"
@@ -234,6 +237,8 @@ class Statements(Protocol):
     one transaction, rolled back on any exception, a nested one joins the outer."""
 
     backend: str
+    # called before a statement that writes, with the tables it writes (``writes_of``): the store's cache
+    on_write: Callable[[frozenset[str]], None] | None
 
     def all(self, stmt: Stmt, params: Params = None) -> list[Any]: ...
 
@@ -242,6 +247,10 @@ class Statements(Protocol):
     def run(self, stmt: Stmt, params: Params = None) -> int: ...
 
     def tx(self) -> AbstractContextManager[None]: ...
+
+    def in_tx(self) -> bool:
+        """Whether a transaction is open: the store's cache serves no read inside one (``Store._cached``)."""
+        ...
 
 
 _SQLITE = _SQLiteDialect()
@@ -306,17 +315,69 @@ def _compile_sqlite(stmt: sa.Executable) -> _Plan:
     return plan
 
 
+# What a statement writes (#1029): the tables named after INSERT INTO, UPDATE, DELETE FROM or REPLACE INTO
+# anywhere in its text (a CTE's write included). A statement that reads only writes nothing; one that is
+# neither a read nor a write the pattern sees (a PRAGMA, a CREATE) counts as writing every table, ALL.
+ALL = "*"
+_WRITE_TARGET = re.compile(
+    r"\b(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|UPDATE(?:\s+OR\s+\w+)?|DELETE\s+FROM|REPLACE\s+INTO)\s+\"?(\w+)",
+    re.IGNORECASE,
+)
+_READ_HEAD = re.compile(r"\s*(?:SELECT|WITH|VALUES)\b", re.IGNORECASE)
+_NO_WRITES: frozenset[str] = frozenset()
+_writes_by_stmt: dict[int, tuple[sa.Executable, frozenset[str]]] = {}
+
+
+def writes_of_text(sql: str) -> frozenset[str]:
+    """The tables a statement's text writes, lower case; ``{ALL}`` when it can't say."""
+    # DO UPDATE SET, FOR UPDATE: an upsert's own table is named by its INSERT, and a lock writes nothing
+    found = {
+        t.lower() for t in _WRITE_TARGET.findall(sql) if t.upper() not in ("SET", "OF", "SKIP", "NOWAIT")
+    }
+    if found:
+        return frozenset(found)
+    return _NO_WRITES if _READ_HEAD.match(sql) else frozenset({ALL})
+
+
+def writes_of(stmt: sa.Executable) -> frozenset[str]:
+    """``writes_of_text`` of a statement, kept by the statement itself (a ported one is a constant)."""
+    hit = _writes_by_stmt.get(id(stmt))
+    if hit is not None and hit[0] is stmt:
+        return hit[1]
+    if isinstance(stmt, TextClause):
+        tables = writes_of_text(stmt.text)
+    elif getattr(stmt, "is_select", False):
+        tables = _NO_WRITES
+    elif getattr(stmt, "is_dml", False) and getattr(stmt, "table", None) is not None:
+        tables = frozenset({str(stmt.table.name).lower()})  # type: ignore[attr-defined]
+    else:
+        tables = frozenset({ALL})
+    if len(_writes_by_stmt) >= _PLANS_BY_STMT_MAX:
+        _writes_by_stmt.clear()
+    _writes_by_stmt[id(stmt)] = (stmt, tables)
+    return tables
+
+
 class SQLiteStatements:
     """A ported statement on SQLite: compiled to SQLite's ``?`` form and run on the store's own
     ``sqlite3.Connection``, in the same transaction as every unported statement (``db.tx``)."""
 
     backend = SQLITE
+    on_write: Callable[[frozenset[str]], None] | None = None
 
     def __init__(self, con: sqlite3.Connection):
         self.con = con
 
+    def in_tx(self) -> bool:
+        return self.con.in_transaction
+
     def _execute(self, stmt: Stmt, params: Params) -> sqlite3.Cursor:
-        plan = _compile_sqlite(stmt.sqlite if isinstance(stmt, PerEngine) else stmt)
+        one = stmt.sqlite if isinstance(stmt, PerEngine) else stmt
+        plan = _compile_sqlite(one)
+        if self.on_write is not None:
+            tables = writes_of(one)
+            if tables:
+                self.on_write(tables)
         given = params or {}
         # a cached text() has no values of its own, so the caller's are all there is; any other
         # statement may carry some (a Core insert's .values()), which construct_params merges in
@@ -349,24 +410,47 @@ class SQLiteStatements:
 
 class PostgresStatements:
     """A ported statement on Postgres, on one SQLAlchemy ``Connection``. Outside ``tx`` each
-    statement is its own transaction, as on SQLite's autocommit connection."""
+    statement commits on its own, as on SQLite's autocommit connection.
+
+    **A lone statement runs in autocommit** (#1029): the connection's isolation level is ``AUTOCOMMIT``,
+    so a statement outside ``tx`` is one round trip, not three (``BEGIN``, the statement, ``COMMIT``), and
+    still commits on its own as before. ``tx`` sets ``READ COMMITTED`` (Postgres's default, what every
+    transaction ran at before) for its one transaction and puts autocommit back after it, so a
+    transaction's ``BEGIN``, rollback on any exception and ``COMMIT`` are as they were. Neither switch is
+    a round trip: psycopg sends the level with the ``BEGIN``."""
 
     backend = POSTGRES
+    on_write: Callable[[frozenset[str]], None] | None = None
 
     def __init__(self, engine: sa.Engine):
         self.engine = engine
         self.conn = engine.connect()
+        self.conn.execution_options(isolation_level=AUTOCOMMIT)
+        self._depth = 0  # how deep in tx(): a nested one joins the outer
 
     def _execute(self, stmt: Stmt, params: Params) -> tuple[list[Row], int]:
-        """The rows (read before a statement of its own commits) and the rowcount."""
+        """The rows and the rowcount."""
         if isinstance(stmt, PerEngine):
             stmt = stmt.postgresql
-        with self._tx():
+        if self.on_write is not None:
+            tables = writes_of(stmt)
+            if tables:
+                self.on_write(tables)
+        if self._depth:
             result = self.conn.execute(stmt, dict(params or {}))
-            if not result.returns_rows:
-                return [], int(result.rowcount)
-            keys = list(result.keys())
-            return [Row(tuple(r), keys) for r in result.fetchall()], int(result.rowcount)
+            return self._rows(result)
+        # SQLAlchemy marks a transaction even in autocommit; nothing of it is sent, and closing it at once
+        # leaves the connection free for tx() to change its level
+        with self.conn.begin():
+            result = self.conn.execute(stmt, dict(params or {}))
+            return self._rows(result)
+
+    @staticmethod
+    def _rows(result: sa.CursorResult[Any]) -> tuple[list[Row], int]:
+        if not result.returns_rows:
+            return [], int(result.rowcount)
+        keys = list(result.keys())
+        return [Row(tuple(r), keys) for r in result.fetchall()], int(result.rowcount)
 
     def all(self, stmt: Stmt, params: Params = None) -> list[Any]:
         return self._execute(stmt, params)[0]
@@ -378,13 +462,26 @@ class PostgresStatements:
     def run(self, stmt: Stmt, params: Params = None) -> int:
         return self._execute(stmt, params)[1]
 
+    def in_tx(self) -> bool:
+        return self._depth > 0
+
     @contextmanager
     def _tx(self) -> Iterator[None]:
-        if self.conn.in_transaction():
-            yield
+        if self._depth:
+            self._depth += 1
+            try:
+                yield
+            finally:
+                self._depth -= 1
             return
-        with self.conn.begin():
-            yield
+        self.conn.execution_options(isolation_level=TX_LEVEL)
+        self._depth = 1
+        try:
+            with self.conn.begin():
+                yield
+        finally:
+            self._depth = 0
+            self.conn.execution_options(isolation_level=AUTOCOMMIT)
 
     def tx(self) -> AbstractContextManager[None]:
         return self._tx()

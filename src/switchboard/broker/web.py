@@ -140,6 +140,7 @@ OAUTH_NEXT_COOKIE = "switchboard_oauth_next"
 WRONG_SIGNIN = "wrong email or password (no email set for you yet? ask the admin to set one)"
 DEVICE_TTL_S = 30 * 24 * 3600
 OPEN_CHECKS_MAX = 32  # strangers' password checks running or queued; past this, refused before scrypt
+DISK_FULL = "not enough free space on the server for this: ask its operator"  # 507, the host said no (#1051)
 ROOM_ID_RE = re.compile(r"[1-9][0-9]{0,18}")  # a room id in /api/closed-rooms/{rid}/reopen
 MAX_ROOM_ID = 2**63 - 1  # SQLite's INTEGER: 19 digits can be more (OverflowError, not 400)
 
@@ -260,30 +261,45 @@ def install(app: FastAPI, state: "BrokerState") -> None:
     # shared by every app in the process (broker/host.py). One check at a time per
     # guessing budget: every failure is counted before that budget's next try, so parallel guesses
     # can't outrun it.
+    # Each app has its own place in the workers' line and, when the host gives one, its own share of
+    # the strangers' queue (#1051): a flood in one app fills its share and waits its turn, and
+    # another app's checks go next. One app alone is today's FIFO queue of OPEN_CHECKS_MAX.
     work = state.host.password_work
-    open_work, trusted_work = work.open_work, work.trusted_work
+    share = min(work.app_share or OPEN_CHECKS_MAX, OPEN_CHECKS_MAX)
+    turn = object()  # this app's place in the workers' line
     checking: set[str] = set()
+    queued = 0  # this app's strangers' checks running or queued
 
     def refuse_check(budget: str, trusted: bool) -> Response | None:
-        """A 429 when this budget has a check in flight, or strangers' checks are full."""
+        """A 429 when this budget has a check in flight, or strangers' checks are full: the host's
+        queue, or this app's share of it."""
         if budget in checking:
             return _err(429, "slow_down", "this sign-in is being checked: try again in a moment")
-        if not trusted and work.open_queued >= OPEN_CHECKS_MAX:
+        if not trusted and (work.open_queued >= OPEN_CHECKS_MAX or queued >= share):
             return _err(429, "busy", "too many sign-ins right now: try again in a few seconds")
         return None
 
     async def check_password(typed: Any, stored: str | None, budget: str, trusted: bool) -> bool:
         """One scrypt check, the dummy hash when there's no real one (#179). The caller has
         ``refuse_check``ed and records the outcome before its next ``await``."""
+        nonlocal queued
         checking.add(budget)
-        work.open_queued += 0 if trusted else 1
+        step = 0 if trusted else 1
+        work.open_queued += step
+        queued += step
         try:
-            async with trusted_work if trusted else open_work:
+            async with (work.trusted_work if trusted else work.open_work).slot(turn):
                 matched = await asyncio.to_thread(verify_password, typed, stored or DUMMY_HASH)
         finally:
             checking.discard(budget)
-            work.open_queued -= 0 if trusted else 1
+            work.open_queued -= step
+            queued -= step
         return stored is not None and matched
+
+    def no_room(size: int) -> bool:
+        """The host's disk check (``HostPolicy.disk_room``, #1051), asked before any byte is written: True
+        when it refuses ``size`` more bytes in this home. With no check, never."""
+        return not state.host.room_on_disk(state.paths.home, size)
 
     def device_id(request: Request, account: str) -> str | None:
         sealed = state.sealer.unseal(request.cookies.get(cn(DEVICE_COOKIE)))
@@ -1578,6 +1594,9 @@ def install(app: FastAPI, state: "BrokerState") -> None:
                 # broker the one person signed in, on a hosted one an admin (§51)
                 "can_set_icons": w.is_admin,
                 "can_backup": w.is_admin,
+                # calls hosted on a person's machine (§54): a host may turn them off, and then the
+                # palette offers no `/meeting <link> mine` (#1051)
+                "hosted_calls": state.hosted_calls_on is True,
                 # the admin's reference-link rules (§60): shown to every signed-in person, for the page to
                 # link !42 and ABC-123 with; only an admin may change them
                 "ref_links": [r.to_dict() for r in ref_links.load(state.store)],
@@ -1789,6 +1808,8 @@ def install(app: FastAPI, state: "BrokerState") -> None:
             got = agent_icons.check(raw, request.headers.get("content-type"))
         except agent_icons.IconError as e:
             return _err(e.status, e.code, e.message)
+        if no_room(len(raw)):
+            return _err(507, "insufficient_storage", DISK_FULL)
         icon = state.store.agent_icon_set(harness, scheme, got.mime, raw, got.width, got.height, got.sha256)
         state.store.add_event(
             "icons",
@@ -2687,6 +2708,9 @@ def install(app: FastAPI, state: "BrokerState") -> None:
             why = att.length_refusal(int(declared), limit)
             if why is not None:
                 return _err(413, "too_large", why[1])
+        # what it may write: the length it declared, or with none the most it may send
+        if no_room(int(declared) if declared is not None else limit):
+            return _err(507, "insufficient_storage", DISK_FULL)
         part = att.folder.part_path(new_part_id())
         try:
             got = await _spool_upload(request, part, limit)
@@ -2735,6 +2759,8 @@ def install(app: FastAPI, state: "BrokerState") -> None:
             why = att.length_refusal(int(declared), limit)
             if why is not None:
                 return PlainTextResponse(why[1] + "\n", status_code=why[0], headers=NO_STORE)
+        if no_room(int(declared) if declared is not None else limit):
+            return PlainTextResponse(DISK_FULL + "\n", status_code=507, headers=NO_STORE)
         part = att.folder.part_path(new_part_id())  # its own, so two uploads on one link never share it
         got = await _spool_upload(request, part, limit)
         if got is None:

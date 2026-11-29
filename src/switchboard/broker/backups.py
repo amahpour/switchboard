@@ -37,6 +37,7 @@ class Refused(ServiceError):
         "slow_down": 429,
         "not_ready": 409,
         "expired": 410,
+        "insufficient_storage": 507,
     }
 
 
@@ -88,6 +89,9 @@ class Backups:
         now = self.state.clock.now()
         if now < self.next_at:
             raise Refused("slow_down", "one backup every five minutes; try again later")
+        if not self.state.host.room_on_disk(self.state.paths.home, self.needs()):
+            # the host's disk check (#1051): refused before a job, an event or a byte
+            raise Refused("insufficient_storage", "not enough free space on the server for a backup")
         job = Job(secrets.token_hex(16), who.person_id, who.name)
         self.state.store.add_event("backup", data={"what": "started", "person": who.name, "id": job.id})
         # Bound memory too. Files are pruned by the worker before another archive is written.
@@ -97,6 +101,18 @@ class Backups:
         self.task = asyncio.create_task(self._run(job))
         self._notify(job, f"{job.name} started a backup. Rooms and agents can keep working.")
         return job
+
+    def needs(self) -> int:
+        """About what a backup writes: the database's verified copy, then the archive of that copy
+        and every stored file (``backup.create``). What the host's disk check is asked about (#1051)."""
+        db = self.state.paths.db
+        size = 0
+        for path in (db, db.with_name(db.name + "-wal")):
+            try:
+                size += path.stat().st_size
+            except OSError:
+                pass
+        return 2 * size + self.state.store.stored_file_bytes()
 
     def ready(self, job_id: str) -> Job:
         if not ID_RE.fullmatch(job_id) or job_id not in self.jobs:

@@ -42,6 +42,7 @@ from switchboard.broker.service import ServiceError
 from switchboard.meeting import keys
 from switchboard.meeting.hosted import (
     BODY_MAX,
+    OFF,
     Refused,
     done_in,
     parse_segments,
@@ -116,6 +117,9 @@ class _CallRoute:
         if _header(scope, b"origin") is not None:
             await _reply(send, 403, {"error": "forbidden", "message": "a relay, not a browser"})
             return None
+        if not _on(self.state):
+            await _off(send)
+            return None
         scheme, _, value = (_header(scope, b"authorization") or "").partition(" ")
         value = value.strip()
         if scheme.lower() != "bearer" or not value.startswith(keys.PREFIX):
@@ -156,6 +160,16 @@ async def _hung_up(receive: Receive) -> None:
     ``http.disconnect`` only once the connection is gone, as the listener's does (§49.4)."""
     while (await receive())["type"] != "http.disconnect":
         pass
+
+
+def _on(state: "BrokerState") -> bool:
+    """Whether this app takes hosted calls (#1051): a host may turn them off, and only True is on."""
+    return state.hosted_calls_on is True
+
+
+async def _off(send: Send) -> None:
+    """Every hosted-call route's answer while they are off, before a credential or a body is read."""
+    await _reply(send, 403, {"error": "hosted_calls_off", "message": OFF})
 
 
 async def _refused(send: Send, e: Refused) -> None:
@@ -308,6 +322,9 @@ class MeetingHost:
             return
         if _header(scope, b"origin") is not None:
             await _reply(send, 403, {"error": "forbidden", "message": "a script, not a browser"})
+            return
+        if not _on(self.state):
+            await _off(send)
             return
         auth = self.state.agent_auth
         door = await auth.door(scope, send, "an agent token is needed")

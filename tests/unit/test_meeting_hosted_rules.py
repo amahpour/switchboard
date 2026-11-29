@@ -90,6 +90,7 @@ class World:
             clock=clock,
             cfg=self.cfg,
             open_calls=self.store.count_open_meetings,
+            hosted_calls_on=True,  # what create_app sets when its host says nothing (#1051)
         )
         self.calls = HostedCalls(self.state)  # type: ignore[arg-type]
         self.build = self.store.create_room("#build", "alice", 60, 30)
