@@ -20,6 +20,7 @@ def seed(home: Path, value: str = "before") -> Paths:
     paths = Paths.from_home(home)
     paths.ensure()
     con = db.open_db(paths.db)
+    db.ensure_instance_id(con)
     Store(con).meta_set("test_value", value)
     Store(con).meta_set("passkey_rp_id", "old.example.com")
     con.close()
@@ -38,7 +39,7 @@ def test_archive_is_private_data_only_and_restore_keeps_old_data(tmp_home: Path,
     dest = seed(tmp_path / "dest", "current")
     (dest.files_dir / ("a" * 32)).write_bytes(b"old file")
     dest.config.write_text("keep this")
-    result = backup.restore(dest, archive, hostname="new.example.com")
+    result = backup.restore(dest, archive, hostname="new.example.com", from_another_server=True)
     assert "passkeys" in result.warning.lower() and "enrol" in result.warning.lower()
     assert result.previous is not None
     assert (result.previous / "files" / ("a" * 32)).read_bytes() == b"old file"
@@ -343,3 +344,109 @@ def test_extension_headers_are_refused_before_reading_their_payload(
     with pytest.raises(backup.BackupError, match="extended header"):
         backup.restore(paths, archive)
     assert not paths.restore_marker.exists()
+
+
+def instance_of(paths: Paths) -> str | None:
+    with db.connect(paths.db, readonly=True) as con:
+        return Store(con).instance_id()
+
+
+def test_instance_id_is_made_once_and_survives_restart_and_migration(tmp_home: Path) -> None:
+    """The id is made at first open and kept: reopening, and a migration of an old database, keep it."""
+    paths = seed(tmp_home)
+    first = instance_of(paths)
+    assert first and len(first) == 32
+    con = db.open_db(paths.db)
+    assert db.ensure_instance_id(con) == first
+    con.close()
+    assert instance_of(paths) == first
+    fixture = Path(__file__).resolve().parents[1] / "fixtures/db/v0_37_2.sql"
+    old = Paths.from_home(tmp_home / "old")
+    old.ensure()
+    with sqlite3.connect(old.db) as con:
+        con.executescript(fixture.read_text())
+    assert instance_of(old) is None
+    con = db.open_db(old.db)
+    db.ensure_instance_id(con)
+    con.close()
+    made = instance_of(old)
+    assert made and made != first
+    con = db.open_db(old.db)
+    assert db.ensure_instance_id(con) == made
+    con.close()
+    assert instance_of(old) == made
+
+
+def test_same_instance_restores_and_the_archive_records_it(tmp_home: Path, tmp_path: Path) -> None:
+    """An archive of this home restores into it with no instance warning, and its manifest has the id."""
+    paths = seed(tmp_home)
+    archive = backup.create(paths, tmp_path / "saved.tar")
+    with tarfile.open(archive) as tar:
+        manifest = json.load(tar.extractfile("manifest.json"))
+    assert manifest["instance_id"] == instance_of(paths)
+    before = instance_of(paths)
+    result = backup.restore(paths, archive)
+    assert result.warning == "" and instance_of(paths) == before
+
+
+def test_another_instances_archive_is_refused_and_the_flag_allows_it(tmp_home: Path, tmp_path: Path) -> None:
+    """A wrong archive would bring another server's sessions and tokens: refuse it, naming the flag; with
+    the flag it restores and the home takes the archive's id (it is that server now)."""
+    other = seed(tmp_path / "other", "theirs")
+    archive = backup.create(other, tmp_path / "theirs.tar")
+    paths = seed(tmp_home, "mine")
+    mine = instance_of(paths)
+    assert mine != instance_of(other)
+    with pytest.raises(backup.BackupError, match="another switchboard") as e:
+        backup.restore(paths, archive)
+    assert "--from-another-server" in str(e.value)
+    assert instance_of(paths) == mine and archive.exists() and not paths.restore_marker.exists()
+    backup.restore(paths, archive, from_another_server=True)
+    assert instance_of(paths) == instance_of(other)
+    with db.connect(paths.db, readonly=True) as con:
+        assert Store(con).meta_get("test_value") == "theirs"
+
+
+def test_restore_at_start_refuses_another_instance_unless_the_env_says_move(
+    tmp_home: Path, tmp_path: Path
+) -> None:
+    """The restore applied at start checks too; its flag is the pending restore's keyword."""
+    other = seed(tmp_path / "other")
+    paths = seed(tmp_home)
+    paths.restore_dir.mkdir(mode=0o700)
+    backup.create(other, paths.restore_dir / "theirs.tar")
+    with pytest.raises(backup.BackupError, match="another switchboard"):
+        backup.restore_pending(paths, "localhost")
+    assert backup.restore_pending(paths, "localhost", from_another_server=True) is not None
+    assert instance_of(paths) == instance_of(other)
+
+
+def test_cli_restore_flag(tmp_home: Path, tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    """`switchboard restore` refuses another server's archive and `--from-another-server` allows it."""
+    other = seed(tmp_path / "other")
+    archive = backup.create(other, tmp_path / "theirs.tar")
+    seed(tmp_home)
+    assert cli.main(["restore", str(archive), "--home", str(tmp_home)]) == 1
+    assert "--from-another-server" in capsys.readouterr().err
+    assert cli.main(["restore", str(archive), "--home", str(tmp_home), "--from-another-server"]) == 0
+
+
+def test_archive_without_an_id_restores_with_a_warning_and_keeps_the_homes_id(
+    tmp_home: Path, tmp_path: Path
+) -> None:
+    """An archive from before ids can't be checked: accept it, warn, and keep this home's own id."""
+    old = Paths.from_home(tmp_path / "old")
+    old.ensure()
+    fixture = Path(__file__).resolve().parents[1] / "fixtures/db/v0_37_2.sql"
+    with sqlite3.connect(old.db) as con:
+        con.executescript(fixture.read_text())
+    archive = backup.create(old, tmp_path / "old.tar")
+    with tarfile.open(archive) as tar:
+        assert json.load(tar.extractfile("manifest.json"))["instance_id"] is None
+    paths = seed(tmp_home)
+    mine = instance_of(paths)
+    result = backup.restore(paths, archive)
+    assert "no instance id" in result.warning
+    assert instance_of(paths) == mine
+    db.open_db(paths.db).close()
+    assert instance_of(paths) == mine

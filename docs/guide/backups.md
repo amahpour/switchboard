@@ -51,6 +51,18 @@ replacing anything, keeps the old database and files in `before-restore-…`, an
 archive with `.used` so it cannot be used twice by accident. A newer schema is refused; an older
 one migrates at the next start. Your current deployment config stays in place.
 
+Each home has an instance id, made at its first start and recorded in every archive. Restore
+refuses an archive made by a different switchboard, since it would bring that server's
+sessions, agent tokens and keys here. To move a server to a new machine on purpose, add the
+flag, and the home becomes that server:
+
+```bash
+switchboard restore ~/switchboard-backup.tar --home ~/.switchboard --from-another-server
+```
+
+A fresh home that has never started accepts any archive. An archive made before ids existed
+restores with a warning, since it can't be checked.
+
 For a container or Kubernetes broker, put one archive in `$SWITCHBOARD_HOME/restore/` and
 restart. The broker checks and applies it before opening any listener. The deployment guide
 has the [Kubernetes recipe and interrupted-restore recovery](../DEPLOY.md#backups).

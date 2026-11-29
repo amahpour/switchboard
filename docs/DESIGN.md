@@ -4189,7 +4189,7 @@ are excluded. Temporary DB copies are private and cleaned on failure or completi
 
 The archive is an uncompressed tar, exclusively created with mode 0600: `switchboard.db`,
 `files/<id>` and `manifest.json`. The bounded manifest (16 MiB; at most 100,000 archive members)
-records format 1, schema, row counts, per-file SHA-256 and the last passkey RP hostname. Startup
+records format 1, schema, row counts, per-file SHA-256, the last passkey RP hostname and the home's instance id (§57.3). Startup
 records that hostname as `meta.passkey_rp_id`; no table or column changes. Older copies without
 it warn that the binding is unknown. The archive carries no configuration, logs or script keys
 from the filesystem. It does contain database credentials and private histories.
@@ -4215,6 +4215,21 @@ and enrol new passkeys. `SWITCHBOARD_RESET_OWNER` remains the destructive last-r
 and its warning says it removes people and credentials. No archive upload or scheduled backup
 HTTP endpoint is added here.
 
+
+### 57.3. An instance id per home
+
+Each home has an immutable instance id: 32 random hex characters, made by `db.ensure_instance_id` (the daemon and the app's lifespan call it) the first
+time the database is opened and kept in `meta.instance_id` (a row, so no schema bump). It
+survives restarts and migrations, and the archive's manifest records it (`instance_id`). A
+restore compares the archive's id with the home's own, before anything is replaced: the same id
+is accepted; a different one is refused, saying it is another switchboard's archive and naming
+the flag `--from-another-server` (or `SWITCHBOARD_RESTORE_FROM_ANOTHER_SERVER=1` for the restore
+applied at start). With it the archive is installed and the home takes its id, since it is that
+server now. A home with no database or no id yet (a fresh machine) accepts any archive. An
+archive from before ids has none: it is accepted with a warning that it can't be checked, and
+the home keeps its own id. The web admin never stages a restore, so the CLI and the start path
+are the only two places that check. The flag adds no authority: it only lets an operator
+who already has the home and the archive install it.
 
 ### 57.1. Background web backups and expiring downloads
 
