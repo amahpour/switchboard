@@ -38,7 +38,13 @@ class World:
         self.store = Store(db.open_db(tmp_path / "c.db"), clock)
         self.svc = RoomService(self.store, Hub(), self.cfg, BrokerInfo(port=7419, test_mode=True), clock)
         self.svc.hosted_calls = HostedCalls(
-            SimpleNamespace(store=self.store, service=self.svc, clock=clock, cfg=self.cfg)  # type: ignore[arg-type]
+            SimpleNamespace(  # type: ignore[arg-type]
+                store=self.store,
+                service=self.svc,
+                clock=clock,
+                cfg=self.cfg,
+                open_calls=self.store.count_open_meetings,
+            )
         )
         self.room = self.store.create_room("#build", "alice", 60, 30)
         self.n = 0

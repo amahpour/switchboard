@@ -150,4 +150,4 @@ async def test_who_cuts_an_overlong_status_line_the_way_away_is_cut(broker: InPr
         quoted = f"status_line={sanitize(raw, STATUS_LINE_MAX)}"
         assert quoted in line
         assert raw not in line and "<" not in line
-        assert "read() shows full" in line  # the same truncation note ``away`` uses
+        assert "more chars)" in line  # the same plain cut note ``away`` uses

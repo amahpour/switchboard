@@ -427,8 +427,8 @@ def build_server(st: ToolBackend) -> FastMCP:
     @mcp.tool(
         annotations=RO,
         description=(
-            'Unread messages in full, oldest first, "not shown here" ones too. before=<id>: older chat. '
-            "query: search. around=<id>: context."
+            'Unread, "not shown here" too. before=<id>: older chat; before=<id+1>, limit=1: one '
+            "whole. query: search. around=<id>: context."
         ),
     )
     async def read(

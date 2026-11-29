@@ -211,6 +211,9 @@ def open_page(ui: UI, b: InProcBroker, room: str, *, cookie: str | None = None, 
         page.goto(b.login_url())
     expect(page.locator("#st-conn")).to_have_text("Connected")
     tab = page.locator(f'#tabs .room[data-room="#{room}"]')
+    tab.or_(page.locator("#rooms-toggle")).filter(
+        visible=True
+    ).first.wait_for()  # the sidebar draws late (#1042)
     if not tab.is_visible():
         page.click("#rooms-toggle")
     tab.click()

@@ -215,6 +215,9 @@ def open_room(page: Page, room: str) -> None:
     """Click a room in the sidebar (opening the drawer first at phone width) and wait for its
     header (and, for #build, its seeded log and members)."""
     tab = page.locator(f'#tabs .room[data-room="#{room}"]')
+    tab.or_(page.locator("#rooms-toggle")).filter(
+        visible=True
+    ).first.wait_for()  # the sidebar draws late (#1042)
     if not tab.is_visible():
         page.click("#rooms-toggle")
     tab.click()
@@ -269,6 +272,9 @@ def tap_more(page: Page, name: str) -> None:
 
 def show_board(page: Page) -> None:
     """Click the header's review board button; on a phone it is the first row of the More sheet."""
+    # Wait for whichever the header draws, then choose: a sample taken before it is drawn sent a
+    # desktop run down the phone's path (#1042).
+    page.locator("#board-toggle:visible, #room-more:visible").first.wait_for()
     if page.locator("#board-toggle").is_visible():
         page.click("#board-toggle")
     else:
