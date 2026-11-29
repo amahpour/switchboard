@@ -241,8 +241,10 @@ def test_only_the_stuck_app_is_named_and_its_owner_task_carries_its_name(
         assert names == {f"switchboard-app:{n}" for n in NAMES}, names
         until(lambda: host.paused_writes() == 1, "the download never filled")
     finally:
-        client.close()
-        host.end()
+        try:
+            host.end()  # while the client still holds the download, so the drain finds it stuck
+        finally:
+            client.close()
     assert host.error is None, repr(host.error)
     stuck_lines = [r.getMessage() for r in caplog.records if "still running" in r.getMessage()]
     assert len(stuck_lines) == 1 and f"switchboard-app:{stuck}" in stuck_lines[0], stuck_lines
