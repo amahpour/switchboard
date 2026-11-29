@@ -340,6 +340,23 @@ A host runs a built app with `broker.lifecycle.AppRunner` and serves its HTTP wi
 - **Joined before the store closes.** `RpcServer.stop` closes the socket and every connection, then waits up to 5 s for the handlers still running (each connection's task, and the long polls), cancels the rest and waits for them. `AgentAuth.join_ending` does the same for the SessionEnds a DELETE left on their own task (§49.2). `MeetingBridge.shutdown` waits up to 20 s for each call to leave, then cancels the calls left and waits for their `finally`, which ends the call's row. Nothing uses the store after `_close_store` closes it; `tests/integration/test_app_lifecycle.py` holds a connection that fails and records any use after close.
 - **`sys.stop`** calls the stop callback the host gave `create_app` (`on_stop`, kept as `BrokerState.shutdown_cb`); it never exits the process itself. The daemon's callback sets uvicorn's `should_exit`, so `switchboard stop` behaves as before; an embedded app with none logs that a stop was asked for and keeps running.
 
+### 3.3 What an embedder gets: one home per app, and nothing shared but four things (#1017, #1023)
+
+A program may run several brokers in one process (#1017): an integration test with two, a supervisor that runs one per team, a host that wraps the broker. Each app it builds with `create_app` has a home of its own (two apps on one home can't both start: the second finds the first's socket alive, `RpcServer.start`), and everything that makes a credential good is that home's or that app's:
+
+- **In the home's database:** web sessions, agent tokens, listener keys, MCP sessions (for a reopen after a restart, §49.2), OAuth client registrations, file grants, join codes, hosted calls' key hashes, people and passkeys. Each is looked up by the hash of the secret in that home's store, never by an id alone.
+- **In the app's memory, made when it is built:** the login tokens, the claim's one-time password and its setup ceremony, the passkey ceremonies' `Sealer` key, the OAuth codes, Sign in with Google's flows, the backups' download ids and the batch-token key (made when its engine starts). None of them is a module global or a class attribute, so no two apps share one, and none survives the app: a new app on the same home mints them afresh (a ceremony, a login link or a backup link from before a restart has to be made again; a hosted call ends with its process, §54).
+
+What a host may share between its apps is four things, each passed in:
+
+- **`HostPolicy`** (§3.1): the password-hash limiter and the open-call count;
+- **the runner** it drives each app with (`AppRunner`, §3.2), and the ASGI server in front;
+- **the cookie setting**, the same in each app's config when the host wants it (`__Host-` cookies on an https origin; #1022, a pull request of its own);
+- **the instance id** each home keeps, which tells one server's archive from another's at a restore (#1021, a pull request of its own). It names a home; it opens nothing.
+
+Each app has its own `web_origin`, so each answers only to its own Host and Origin (`HostOriginGuard`, §5.4). `tests/integration/test_two_apps_credentials.py` is the contract: two apps in one process, with homes seeded by the same steps (so room 1, person 1, token 1, membership 1 and batch 1 exist in both) and one `HostPolicy`, behind their own uvicorn through `AppRunner`. Every credential minted the normal way on one is presented to the other with that app's Host and Origin, and is refused: no success, nothing written to its store, and the same answer a made-up credential of that shape gets. Each works on its own app, before and after both apps stop and start again in the process. The matrix is a table of cases (credential, how it is minted, how it is presented): the session cookie and the WebSocket it opens, an agent token, an MCP session id, a listener key, an OAuth code, a login token, a file grant, a sealed ceremony cookie, the OIDC binding, a backup download id, a hosted-call key, a join code given back as `resume=`, a batch token, and, before the claim, the claim code and its setup cookie. A credential added later is one row. The `__Host-` session cookie is a row that waits for #1022.
+
+
 ---
 
 ## 4. Data model (SQLite)
