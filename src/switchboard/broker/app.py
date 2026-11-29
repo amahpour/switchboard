@@ -1,4 +1,4 @@
-"""create_app(): the broker's FastAPI app; its lifespan wires everything (DESIGN.md §3).
+"""create_app(): the broker's FastAPI app; its lifespan wires everything (DESIGN.md §3, §3.1).
 
 The same event loop serves HTTP/WebSocket (TCP, 127.0.0.1 only) and the
 JSON-lines RPC server (0600 Unix socket). The broker is the only SQLite writer.
@@ -25,6 +25,7 @@ from switchboard.broker import agent_http, call_http, listener_keys, oauth, oidc
 from switchboard.broker.agents import AgentService
 from switchboard.broker.auth import HostOriginGuard, LoginTokens, SecurityHeaders, Sessions, WebOrigin
 from switchboard.broker.backups import Backups
+from switchboard.broker.host import HostPolicy
 from switchboard.broker.hub import Hub, WsSubscriber
 from switchboard.broker.passkeys import (
     CLAIM_TTL_S,
@@ -97,7 +98,11 @@ class BrokerState:
     webauthn: WebAuthn | None = None
     oidc: Any = None  # broker.oidc.OidcClient: Sign in with Google, when configured (§38)
     claim: ClaimTokens | None = None
-    claim_out: Callable[[str], None] = field(default_factory=lambda: lambda line: print(line, flush=True))
+    # where the admin's one-time password goes (§32.4): the daemon prints it, an embedder supplies its own
+    claim_out: Callable[[str], None] = field(default_factory=lambda: lambda line: None)
+    # what this app shares with others in its process (broker/host.py); each app has its own unless given
+    host: HostPolicy = field(default_factory=HostPolicy)
+    oidc_config: Any = None  # an oidc.OidcConfig from the host; None: no Sign in with Google
     sealer: Sealer = None  # type: ignore[assignment]
     used_challenges: UsedChallenges = None  # type: ignore[assignment]
     # per web session (its id hash): when it last passed a passkey or password check, and
@@ -176,6 +181,10 @@ class BrokerState:
         else:  # pragma: no cover
             log.warning("shutdown requested but no shutdown callback is set")
 
+    def open_calls(self) -> int:
+        """Calls joining or live, across the apps sharing this one's ``HostPolicy`` (§52)."""
+        return self.host.calls.total()
+
     def begin_shutdown(self) -> None:
         """End waits before draining HTTP, then store every accepted queued say (§15, #823)."""
         if self.draining:
@@ -205,14 +214,19 @@ def create_app(
     clock: Clock | None = None,
     web_origin: WebOrigin | None = None,
     reset_owner: str | None = None,
+    oidc_config: oidc.OidcConfig | None = None,
+    claim_out: Callable[[str], None] | None = None,
+    host: HostPolicy | None = None,
 ) -> FastAPI:
-    """Build the broker app. ``port`` is the real bound TCP port (default cfg.port);
+    """Build the broker app. It reads no environment and changes nothing about its process (#1019):
+    what the daemon reads, it passes in. ``port`` is the real bound TCP port (default cfg.port);
     ``web_origin`` is where browsers reach it (default ``http://switchboard.localhost:<port>``);
-    ``reset_owner`` is ``SWITCHBOARD_RESET_OWNER`` (§31.5; read from the environment when
-    not given)."""
+    ``reset_owner`` is the value of ``SWITCHBOARD_RESET_OWNER`` (§31.5), applied once per value;
+    ``oidc_config`` is Sign in with Google's settings (§38), used on a public origin;
+    ``claim_out`` takes the line with the admin's one-time password (§32.4; nothing without it);
+    ``host`` is what apps in one process share (broker/host.py; its own when not given)."""
     clock = clock or SystemClock()
-    if reset_owner is None:
-        reset_owner = os.environ.get(RESET_OWNER_ENV) or None
+    reset_owner = reset_owner or None
     port = cfg.port if port is None else port
     web_origin = web_origin or WebOrigin.local(port)
     state = BrokerState(
@@ -237,11 +251,14 @@ def create_app(
         search_limiter=SearchLimiter(clock),
         agent_search_limiter=SearchLimiter(clock),
         oauth=oauth.OAuthState(clock),
+        host=host or HostPolicy(),
+        oidc_config=oidc_config,
     )
+    if claim_out is not None:
+        state.claim_out = claim_out
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        os.umask(0o077)
         paths.ensure()
         if cfg.review.agentsview:
             # a 0.2.0 key: /catchup never looks for agentsview (DESIGN.md §26); once per start
@@ -266,81 +283,87 @@ def create_app(
         con = db.open_db(paths.db)  # a version-1 database is migrated here, after a backup (§27.6)
         db.ensure_instance_id(con)  # the home's immutable id, made once (§57.3)
         state.store = Store(con, clock)
-        state.store.meta_set("passkey_rp_id", web_origin.hostname)
-        # public rooms have members since schema 54: once, each person joins the rooms they had used (§63)
-        joined = state.store.join_day_one()
-        if joined:
-            log.info("room members: %d joined from what they had opened, said or had an agent in", joined)
-        state.listener_keys = listener_keys.ListenerKeys(state.store, clock)
-        state.recovery = state.store.recover_on_start()
-        if any(state.recovery.values()):
-            log.warning("restart recovery: %s", state.recovery)
-        state.sessions = Sessions(state.store)
-        _owner_start(state, reset_owner)
-        state.hub = Hub()
-        state.service = RoomService(state.store, state.hub, cfg, state.info, clock)
-        state.engine = Engine(
-            state.store, clock, cfg, build_adapters(cfg), SinkRegistry(), test_mode=test_mode
-        )
-        # a rename in Settings (#114) outlives a restart, unless SWITCHBOARD_HUMAN_NAME sets the name
-        saved = state.store.owner_name()
-        if saved and not cfg.human_name_from_env and saved != cfg.human_name:
-            state.set_human_name(saved)
-        state.runner = Runner(state)
-        state.agents = AgentService(state)
-        state.boards = Boards(state)
-        state.service.boards = state.boards
-        state.room_board = RoomBoard(state)
-        from switchboard.meeting.bridge import MeetingBridge
-        from switchboard.meeting.hosted import HostedCalls
-
-        state.meetings = MeetingBridge(state)
-        state.service.meetings = state.meetings
-        state.hosted_calls = HostedCalls(state)
-        state.service.hosted_calls = state.hosted_calls
-        from switchboard.meeting.talker import Talker
-
-        state.talker = Talker(state)
-        state.service.talker = state.talker
-        state.talker.recover()  # a talker a crash left in a room is ended
-        state.engine.voice_on = lambda room_id: (
-            state.meetings.voice(room_id) or state.hosted_calls.voice(room_id)
-        )
-        state.meetings.recover()
-        state.hub.set_board_source(state.boards.boards_named)
-        from switchboard.files import Attachments, FolderStore
-
-        state.attachments = Attachments(
-            state.store, FolderStore(paths.files_dir), clock, cfg, web_origin.origin, state.hub
-        )
-        state.attachments.ensure()
-        state.backups = Backups(state)
-        state.service.attachments = state.attachments
-        state.engine.attachments = state.attachments
-        state.files_swept = clock.now()
-        state.attachments.sweep()
-        state.service.delivery = state.agents
-        state.rpc = RpcServer(paths.sock, state)
+        state.host.calls.register(state, state.store.count_open_meetings)
+        # whatever fails before the yield leaves nothing registered in the host's shared call cap (#1019)
         try:
+            state.store.meta_set("passkey_rp_id", web_origin.hostname)
+            # public rooms have members since schema 54: once, each person joins the rooms they had used (§63)
+            joined = state.store.join_day_one()
+            if joined:
+                log.info("room members: %d joined from what they had opened, said or had an agent in", joined)
+            state.listener_keys = listener_keys.ListenerKeys(state.store, clock)
+            state.recovery = state.store.recover_on_start()
+            if any(state.recovery.values()):
+                log.warning("restart recovery: %s", state.recovery)
+            state.sessions = Sessions(state.store)
+            _owner_start(state, reset_owner)
+            state.hub = Hub()
+            state.service = RoomService(state.store, state.hub, cfg, state.info, clock)
+            state.service.open_calls_across_host = state.open_calls
+            state.engine = Engine(
+                state.store, clock, cfg, build_adapters(cfg), SinkRegistry(), test_mode=test_mode
+            )
+            # a rename in Settings (#114) outlives a restart, unless SWITCHBOARD_HUMAN_NAME sets the name
+            saved = state.store.owner_name()
+            if saved and not cfg.human_name_from_env and saved != cfg.human_name:
+                state.set_human_name(saved)
+            state.runner = Runner(state)
+            state.agents = AgentService(state)
+            state.boards = Boards(state)
+            state.service.boards = state.boards
+            state.room_board = RoomBoard(state)
+            from switchboard.meeting.bridge import MeetingBridge
+            from switchboard.meeting.hosted import HostedCalls
+
+            state.meetings = MeetingBridge(state)
+            state.service.meetings = state.meetings
+            state.hosted_calls = HostedCalls(state)
+            state.service.hosted_calls = state.hosted_calls
+            from switchboard.meeting.talker import Talker
+
+            state.talker = Talker(state)
+            state.service.talker = state.talker
+            state.talker.recover()  # a talker a crash left in a room is ended
+            state.engine.voice_on = lambda room_id: (
+                state.meetings.voice(room_id) or state.hosted_calls.voice(room_id)
+            )
+            state.meetings.recover()
+            state.hub.set_board_source(state.boards.boards_named)
+            from switchboard.files import Attachments, FolderStore
+
+            state.attachments = Attachments(
+                state.store, FolderStore(paths.files_dir), clock, cfg, web_origin.origin, state.hub
+            )
+            state.attachments.ensure()
+            state.backups = Backups(state)
+            state.service.attachments = state.attachments
+            state.engine.attachments = state.attachments
+            state.files_swept = clock.now()
+            state.attachments.sweep()
+            state.service.delivery = state.agents
+            state.rpc = RpcServer(paths.sock, state)
             await state.rpc.start()
+            if test_mode:
+                _write_test_token(state)
+            if state.claim is not None:
+                _announce_claim(state)
+                state.tasks.append(asyncio.create_task(_claim_loop(state)))
+            state.tasks.append(asyncio.create_task(_maintenance(state)))
+            state.tasks.append(asyncio.create_task(state.runner.run()))
+            state.tasks.append(asyncio.create_task(state.hosted_calls.run()))
+            state.notifier = webhook.Notifier(state)
+            state.tasks.append(asyncio.create_task(state.notifier.run()))
+            # agents over HTTPS (§49.2): the MCP session manager, once everything it calls is up
+            mcp_http = contextlib.AsyncExitStack()
+            if state.agent_http is not None:
+                await mcp_http.enter_async_context(state.agent_http.lifespan(state.agent_http))
+            log.info("broker up: pid %d port %d test_mode %s", os.getpid(), port, test_mode)
         except BaseException:
+            state.host.calls.unregister(state)
+            for t in state.tasks:
+                t.cancel()
             con.close()
             raise
-        if test_mode:
-            _write_test_token(state)
-        if state.claim is not None:
-            _announce_claim(state)
-            state.tasks.append(asyncio.create_task(_claim_loop(state)))
-        state.tasks.append(asyncio.create_task(_maintenance(state)))
-        state.tasks.append(asyncio.create_task(state.runner.run()))
-        state.tasks.append(asyncio.create_task(state.hosted_calls.run()))
-        state.notifier = webhook.Notifier(state)
-        state.tasks.append(asyncio.create_task(state.notifier.run()))
-        # agents over HTTPS (§49.2): the MCP session manager, once everything it calls is up
-        mcp_http = contextlib.AsyncExitStack()
-        if state.agent_http is not None:
-            await mcp_http.enter_async_context(state.agent_http.lifespan(state.agent_http))
-        log.info("broker up: pid %d port %d test_mode %s", os.getpid(), port, test_mode)
         try:
             yield
         finally:
@@ -374,6 +397,7 @@ def create_app(
             await asyncio.sleep(0)  # let WS senders see their close sentinel
             with contextlib.suppress(Exception):
                 db.checkpoint(con, "TRUNCATE")
+            state.host.calls.unregister(state)
             con.close()
             for f in (paths.test_login_token, paths.test_claim_link):
                 with contextlib.suppress(FileNotFoundError):
@@ -424,11 +448,7 @@ def _owner_start(state: BrokerState, reset_owner: str | None) -> None:
             )
         else:
             state.webauthn = WebAuthn(origin)
-        try:
-            cfg = oidc.from_env()
-        except ValueError as e:
-            log.warning("Sign in with Google is off: %s", e)
-            cfg = None
+        cfg = state.oidc_config
         if cfg is not None:
             state.oidc = oidc.OidcClient(cfg)
             log.info("sign-in with %s is on (client %s)", cfg.provider, cfg.client_id[:12])
