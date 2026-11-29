@@ -10,7 +10,10 @@ and that nothing reaches the store after the lifespan closes it. The last ones s
 from __future__ import annotations
 
 import asyncio
+import base64
+import contextlib
 import fcntl
+import json
 import os
 import socket
 import sqlite3
@@ -26,7 +29,7 @@ import pytest
 import uvicorn
 from conftest import InProcBroker, cookie_of, ws_connect
 from fakes.fake_agent import FakeAgent
-from fakes.fake_joinly import FakeJoinly
+from fakes.fake_joinly import FakeJoinly, tiny_png
 from starlette.responses import FileResponse
 from websockets.exceptions import ConnectionClosed, WebSocketException
 
@@ -497,25 +500,42 @@ def test_a_download_the_stop_cuts_ends_its_connection_and_the_stop_ends_cleanly(
         b.stop()
 
 
-# ------------------------------------------------------ a call cancelled at a stop, with its leave held
-def test_a_call_the_stop_cancels_ends_its_row_before_the_store_closes(
-    tmp_home: Path, monkeypatch: pytest.MonkeyPatch
+# ------------------------------------------------------ a call still running at a stop, with joinly stalled
+END_NOTICE = "The call ended because the broker stopped."
+
+
+@pytest.mark.parametrize("protocol_held", [False, True], ids=["leave-held", "cancel-and-delete-held-too"])
+def test_a_call_still_running_at_a_stop_has_its_end_written_once_before_the_store_closes(
+    tmp_home: Path, monkeypatch: pytest.MonkeyPatch, protocol_held: bool
 ) -> None:
-    """A call stalled in its join (joinly does not answer it) is cancelled LEAVE_WAIT_S into a stop, and its
-    ``finally`` still tries to leave, against a joinly that holds the leave too, and closes its client. The
-    stop waits for that: the call's row ends and the room is told before the store closes, and nothing uses
-    the store after it closes (#1036). Before, the stop waited 5 s after the cancel and closed the store
-    while the leave (up to 18 s) was still running, so the end and its notice were lost to a closed
-    connection. The call ``hold_work`` plants ends in a synchronous ``finally``, so it can't see this."""
+    """A call stalled in its join (joinly does not answer it) is still running LEAVE_WAIT_S into a stop. The
+    stop writes its end and its notice itself, once, while the store is open, then cancels it and gives it at
+    most CANCEL_JOIN_S to leave. The call still tries to leave against a joinly that holds the leave too,
+    and in the second case also the protocol's cancellation notifications and the session's DELETE, as an
+    endpoint or a proxy that stopped answering does: the MCP library's own waits on the way out (a courtesy
+    cancel of up to 5 s queued behind the held POST) then make the call outlast the stop's wait. Either way
+    the stop ends within its bound, and the call, let finish once the store has closed, touches nothing
+    (#1036). Before, the call's own ``finally`` wrote its end; with the protocol held it ran after the store
+    had closed, so the end and its notice were lost to a closed connection. The call ``hold_work`` plants
+    ends in a synchronous ``finally``, so it can't see this."""
     from switchboard.meeting import bridge
 
     monkeypatch.setattr(bridge, "LEAVE_WAIT_S", 0.5)
     joinly = FakeJoinly().start()
-    joinly.hold_join = True
-    joinly.hold_leave = True
+    joinly.hold_join = joinly.hold_leave = True
+    joinly.hold_protocol = protocol_held
     meeting = MeetingCfg(joinly_url=joinly.url, transcriber="whisper")
     host = Host(tmp_home, cfg=Config(human_name="alice").replace(meeting=meeting)).start()
+    ends: list[int] = []  # every call's end the store was asked to write, by meeting id
     try:
+        store = host.state.store
+        end_meeting = store.end_meeting
+
+        def counted(meeting_id: int, error: str | None) -> None:
+            ends.append(meeting_id)
+            end_meeting(meeting_id, error)
+
+        host.on_loop(setattr, store, "end_meeting", counted)
         web = host.web_client()
         headers = {"Origin": host.origin, "X-Switchboard": "1", "Content-Type": "application/json"}
         assert web.post("/api/rooms", json={"name": "#build"}, headers=headers).status_code == 200
@@ -525,19 +545,173 @@ def test_a_call_the_stop_cancels_ends_its_row_before_the_store_closes(
         assert said.status_code == 200, said.text
         web.close()
         until(lambda: joinly.join_attempts == 1, "the call never asked joinly to join")
+        began = time.monotonic()
         assert host.stop() is True
+        took = time.monotonic() - began
+        bound = DRAIN_S + bridge.LEAVE_WAIT_S + bridge.CANCEL_JOIN_S + 5.0  # 5 s for the rest of the teardown
+        assert took < bound, f"the stop took {took:.1f} s"
+        if protocol_held:
+            assert joinly.held_cancels >= 1  # the join's cancellation was held: the case is what it says
+        else:
+            assert joinly.leave_attempts == 1  # the cancelled call still tried to leave
+        # the store is closed now: let joinly answer, and see the call finish unwinding
+        joinly.release_protocol()
+        joinly.release_leave()
+        joinly.release_join()
+        until(lambda: not host.on_loop(lambda: bool(host.state.meetings._tasks)), "the call never ended")
     finally:
         host.end()
-        joinly.release_join()
+        joinly.release_protocol()
         joinly.release_leave()
+        joinly.release_join()
         joinly.stop()
     assert host.late == [], f"the store was used after it closed: {host.late}"
-    assert joinly.leave_attempts == 1  # the cancelled call still tried to leave
     con = sqlite3.connect(host.paths.db)
     try:
-        states = con.execute("SELECT state FROM meetings").fetchall()
-        notices = [text for (text,) in con.execute("SELECT text FROM messages WHERE kind = 'notice'")]
+        rows = con.execute("SELECT id, state FROM meetings").fetchall()
+        notices = [t for (t,) in con.execute("SELECT text FROM messages WHERE kind = 'notice'")]
     finally:
         con.close()
-    assert states == [("ended",)], states
-    assert "The call ended because the broker stopped." in notices, notices
+    assert [state for _, state in rows] == ["ended"], rows
+    assert ends == [rows[0][0]], ends  # the end was written once
+    assert notices.count(END_NOTICE) == 1, notices  # and its notice once
+
+
+class StalledJoinly:
+    """In place of the bridge's joinly client: it joins at once, then holds ``speak_text``,
+    ``get_video_snapshot`` and ``leave_meeting`` until ``go``, cancelled or not. That is the worst an MCP
+    library can do on the way out: a call, its speech and its snapshot go on after the stop for as long as
+    it likes, and only the bridge itself keeps them off the store."""
+
+    def __init__(self) -> None:
+        from switchboard.meeting import joinly
+
+        self.handler = joinly.Updates()
+        self.go = asyncio.Event()
+        self.held: set[str] = set()  # the calls being held, by tool name
+        self.segments: list[dict[str, Any]] = []
+        self.session = SimpleNamespace(subscribe_resource=self._subscribe)
+
+    async def __aenter__(self) -> StalledJoinly:
+        return self
+
+    async def __aexit__(self, *exc: Any) -> None:
+        return None
+
+    async def _subscribe(self, uri: str) -> None:
+        return None
+
+    async def list_tools(self) -> list[Any]:
+        return [SimpleNamespace(name="speak_text", inputSchema={"properties": {"text": {}}})]
+
+    async def read_resource(self, uri: str) -> str:
+        return json.dumps({"segments": self.segments})
+
+    async def call_tool(self, name: str, args: dict[str, Any], timeout: float | None = None) -> Any:
+        if name == "join_meeting":
+            return SimpleNamespace(data="joined", content=[])
+        if name == "transcription_status":
+            return SimpleNamespace(data=json.dumps({"ok": True, "reason": "on"}), content=[])
+        self.held.add(name)
+        while not self.go.is_set():
+            with contextlib.suppress(asyncio.CancelledError):  # a cancel is not answered, only go is
+                await self.go.wait()
+        if name == "get_video_snapshot":
+            picture = base64.b64encode(tiny_png()).decode()
+            return SimpleNamespace(content=[SimpleNamespace(type="image", data=picture)])
+        return SimpleNamespace(data="Finished speaking.", content=[])
+
+
+def test_a_live_calls_speech_snapshot_and_line_still_going_at_a_stop_touch_no_store_after_it_closes(
+    tmp_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """At the stop, a live call is speaking an agent's ``@call`` line and taking the snapshot a line on the
+    call asked for, and joinly answers neither, nor the leave, whether they are cancelled or not. The stop
+    writes the call's end once while the store is open and ends within its bound. Let go once the store has
+    closed, the speech, the snapshot, the line waiting for it and the call's own end all go on, and touch
+    nothing: no notice, no frame for the bar, no snapshot file or card, no line (#1036). Before, each of
+    them wrote to the closed store."""
+    from switchboard.meeting import bridge, joinly
+
+    monkeypatch.setattr(bridge, "LEAVE_WAIT_S", 0.5)
+    # what is held never ends by itself, so the stop's wait for it always runs out: no use waiting long
+    monkeypatch.setattr(bridge, "CANCEL_JOIN_S", 1.0)
+    stub = StalledJoinly()
+    monkeypatch.setattr(joinly, "open_client", lambda url, header: (stub, stub.handler))
+    meeting = MeetingCfg(joinly_url="http://127.0.0.1:9/mcp/")
+    cfg = Config(human_name="alice").replace(meeting=meeting)
+    cfg = cfg.with_delivery(quiet_s=0.0, max_hold_s=0.0, unaddressed_hold_s=0.0, rate_limit_s=0.0)
+    host = Host(tmp_home, cfg=cfg).start()
+    ends: list[int] = []
+    line = "claude-1, look at the screen"
+
+    def live() -> Any:
+        return next(iter(host.state.meetings._live.values()), None)
+
+    async def scenario() -> tuple[float, asyncio.Task[None]]:
+        web = await asyncio.to_thread(host.web_client)
+        headers = {"Origin": host.origin, "X-Switchboard": "1", "Content-Type": "application/json"}
+
+        def command(text: str) -> None:
+            r = web.post("/api/rooms/build/command", json={"text": text}, headers=headers)
+            assert r.status_code == 200, r.text
+
+        assert (
+            await asyncio.to_thread(web.post, "/api/rooms", json={"name": "#build"}, headers=headers)
+        ).is_success
+        agent = await FakeAgent(host.paths.home, "speaker").start()
+        try:
+            await agent.join("#build", "claude-1")
+            await asyncio.to_thread(command, "/meeting https://zoom.us/j/555")
+            await asyncio.to_thread(until, lambda: host.on_loop(live) is not None, "the call never went live")
+            await asyncio.to_thread(command, "/meeting voice on")
+            assert (await agent.say("#build", "@call the build is green")).get("posted_id")
+            await asyncio.to_thread(until, lambda: "speak_text" in stub.held, "the line was never spoken")
+            speech = host.on_loop(lambda: live().worker)
+
+            def hear() -> None:
+                stub.segments.append(
+                    {"text": line, "start": 0.0, "end": 1.0, "speaker": "bob", "role": "participant"}
+                )
+                stub.handler.updated.set()
+
+            host.on_loop(hear)
+            await asyncio.to_thread(until, lambda: "get_video_snapshot" in stub.held, "the line never asked")
+            web.close()
+            began = time.monotonic()
+            assert await asyncio.to_thread(host.stop) is True
+            return time.monotonic() - began, speech
+        finally:
+            await agent.close()
+
+    try:
+        store = host.state.store
+        end_meeting = store.end_meeting
+
+        def counted(meeting_id: int, error: str | None) -> None:
+            ends.append(meeting_id)
+            end_meeting(meeting_id, error)
+
+        host.on_loop(setattr, store, "end_meeting", counted)
+        took, speech = asyncio.run(scenario())
+        assert took < DRAIN_S + bridge.LEAVE_WAIT_S + bridge.CANCEL_JOIN_S + 5.0, (
+            f"the stop took {took:.1f} s"
+        )
+        host.on_loop(stub.go.set)  # the store is closed: let everything that was held go on
+        until(lambda: host.on_loop(lambda: not host.state.meetings._tasks), "the call never ended")
+        until(lambda: host.on_loop(speech.done), "the speech never ended")
+    finally:
+        host.end()
+    assert host.late == [], f"the store was used after it closed: {host.late}"
+    con = sqlite3.connect(host.paths.db)
+    try:
+        rows = con.execute("SELECT id, state FROM meetings").fetchall()
+        notices = [t for (t,) in con.execute("SELECT text FROM messages WHERE kind = 'notice'")]
+        posted = [t for (t,) in con.execute("SELECT text FROM messages WHERE sender_kind = 'meeting'")]
+        files = con.execute("SELECT COUNT(*) FROM files").fetchone()[0]
+    finally:
+        con.close()
+    assert [state for _, state in rows] == ["ended"], rows
+    assert ends == [rows[0][0]], ends  # the end was written once
+    assert notices.count(END_NOTICE) == 1, notices
+    assert posted == [] and files == 0, (posted, files)  # the line and its snapshot stayed off the store
