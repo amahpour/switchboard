@@ -17,6 +17,9 @@ sentence the tool fails with, and ``share_tools = False`` is a joinly without th
 ``hold_join`` keeps ``join_meeting`` waiting until ``release_join``,
 so a test can look at a call that is still joining. ``hold_leave`` does the same to ``leave_meeting``
 (counted in ``leave_attempts``) until ``release_leave``: a joinly that does not answer a leave.
+``hold_protocol`` keeps the protocol's own messages waiting until ``release_protocol``: a POST of a
+``notifications/cancelled`` (counted in ``held_cancels``) and the session's DELETE (``held_deletes``), as
+an endpoint or a proxy that has stopped answering does.
 """
 
 from __future__ import annotations
@@ -35,7 +38,7 @@ import mcp_types
 import uvicorn
 from fastmcp import FastMCP
 from mcp.server.context import ServerRequestContext
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 URI = "transcript://live/segments"
 INTERRUPTED = 'Interrupted by detected speech. Spoken until now: "Heading to the..."'
@@ -57,10 +60,11 @@ def tiny_png() -> bytes:
 class _Headers:
     """The ``joinly-settings`` header of each request, for the test to read."""
 
-    def __init__(self, app: ASGIApp, sink: list[str], refuse: Any = None):
+    def __init__(self, app: ASGIApp, sink: list[str], refuse: Any = None, fake: Any = None):
         self.app = app
         self.sink = sink
         self.refuse = refuse
+        self.fake = fake
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http":
@@ -72,6 +76,8 @@ class _Headers:
                     await send({"type": "http.response.start", "status": 500, "headers": []})
                     await send({"type": "http.response.body", "body": b"unknown stt"})
                     return
+            if self.fake is not None and self.fake.hold_protocol:
+                receive = await self.fake._hold_protocol(scope, receive)
         await self.app(scope, receive, send)
 
 
@@ -93,6 +99,12 @@ class FakeJoinly:
         self.hold_leave = False  # leave_meeting waits (counted in leave_attempts) until release_leave
         self.leave_attempts = 0
         self._leave_gate = asyncio.Event()
+        self.hold_protocol = (
+            False  # a cancellation notification and the session DELETE wait: release_protocol
+        )
+        self.held_cancels = 0
+        self.held_deletes = 0
+        self._protocol_gate = asyncio.Event()
         self.drop = False
         # the patched joinly's `transcription_status` (#764): the answer when captions are asked for;
         # None is a joinly without the tool (stock 0.5.4 never starts the session: see refuse_captions)
@@ -290,6 +302,7 @@ class FakeJoinly:
             mcp.http_app(path="/mcp/", transport="streamable-http", host_origin_protection=False),
             self.settings,
             lambda: fake.refuse_captions,
+            fake,
         )
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -338,6 +351,43 @@ class FakeJoinly:
         self.hold_leave = False
         if self.loop is not None:
             self.loop.call_soon_threadsafe(self._leave_gate.set)
+
+    def release_protocol(self) -> None:
+        """Let every held cancellation notification and DELETE, and every later one, through."""
+        self.hold_protocol = False
+        if self.loop is not None:
+            self.loop.call_soon_threadsafe(self._protocol_gate.set)
+
+    async def _hold_protocol(self, scope: Scope, receive: Receive) -> Receive:
+        """With ``hold_protocol``: hold the session's DELETE, and a POST whose body is a
+        ``notifications/cancelled``, until ``release_protocol``. What it read of a POST is given back to the
+        server by the ``receive`` this returns."""
+        if scope.get("method") == "DELETE":
+            self.held_deletes += 1
+            await self._protocol_gate.wait()
+            return receive
+        if scope.get("method") != "POST":
+            return receive
+        body, more = b"", True
+        while more:
+            message = await receive()
+            if message["type"] != "http.request":
+                return receive  # the client went away
+            body += message.get("body", b"")
+            more = message.get("more_body", False)
+        if b"notifications/cancelled" in body:
+            self.held_cancels += 1
+            await self._protocol_gate.wait()
+        first = True
+
+        async def replay() -> Message:
+            nonlocal first
+            if first:
+                first = False
+                return {"type": "http.request", "body": body, "more_body": False}
+            return await receive()
+
+        return replay
 
     def release_share(self) -> None:
         """Let every share_image that is waiting, and every later one, go on."""
