@@ -7,6 +7,7 @@ import json
 import os
 import sqlite3
 import tarfile
+import time
 from pathlib import Path
 
 import pytest
@@ -434,7 +435,7 @@ def test_start_passes_the_move_env_only_when_it_is_exactly_one(
     paths.ensure()
     seen: list[bool] = []
 
-    def fake(_paths: Paths, _host: str, *, from_another_server: bool = False) -> None:
+    def fake(_paths: Paths, _host: str, *, from_another_server: bool = False, **_kw: object) -> None:
         seen.append(from_another_server)
         raise backup.BackupError("stop here")
 
@@ -512,3 +513,131 @@ def test_archive_without_an_id_restores_with_a_warning_and_keeps_the_homes_id(
     assert instance_of(paths) == mine
     db.open_db(paths.db).close()
     assert instance_of(paths) == mine
+
+
+# ------------------------------------------------------------ for a host (§57.4, #1043)
+def test_inspect_says_what_an_archive_is_and_changes_nothing(tmp_home: Path, tmp_path: Path) -> None:
+    """``inspect`` reports the id, schema, time and file count of the home that made the archive, through
+    the restore's own verification, and leaves the archive where it was: a host refuses a restore into
+    the wrong home before anything is staged. Without it there was no way to read an archive's id short
+    of applying it."""
+    paths = seed(tmp_home)
+    name, _ = attachment(paths)
+    before = int(time.time())
+    archive = backup.create(paths, tmp_path / "saved.tar")
+    after = int(time.time())
+    data = archive.read_bytes()
+    info = backup.inspect(archive)
+    assert info.instance_id == instance_of(paths)
+    assert info.schema == db.SCHEMA_VERSION
+    assert info.created_at is not None and before <= info.created_at <= after
+    assert info.files == 1 and name
+    assert info.rp_id == "old.example.com"
+    assert archive.read_bytes() == data and not archive.with_name(archive.name + ".used").exists()
+    assert list(tmp_path.glob(".inspect-*")) == []
+
+
+def test_inspect_refuses_a_damaged_archive_and_a_symlink(tmp_home: Path, tmp_path: Path) -> None:
+    """It is the restore's verification, not a peek at the manifest: a forged manifest is refused."""
+    paths = seed(tmp_home)
+    archive = backup.create(paths, tmp_path / "saved.tar")
+    link = tmp_path / "link.tar"
+    link.symlink_to(archive)
+    with pytest.raises(backup.BackupError, match="symlink"):
+        backup.inspect(link)
+    rewrite(archive, "manifest.json", b'{"format": 1}')
+    with pytest.raises(backup.BackupError):
+        backup.inspect(archive)
+
+
+def test_an_old_archive_inspects_with_no_id_and_no_time(tmp_home: Path, tmp_path: Path) -> None:
+    """An archive made before ids and times were recorded reads as None for both, never a guess."""
+    old = Paths.from_home(tmp_path / "old")
+    old.ensure()
+    fixture = Path(__file__).resolve().parents[1] / "fixtures/db/v0_37_2.sql"
+    with sqlite3.connect(old.db) as con:
+        con.executescript(fixture.read_text())
+    archive = backup.create(old, tmp_path / "old.tar")
+    with tarfile.open(archive) as tar:
+        entries = [(m.name, tar.extractfile(m).read()) for m in tar if m.isfile()]
+    with tarfile.open(archive, "w") as tar:
+        for name, data in entries:
+            if name == "manifest.json":
+                manifest = json.loads(data)
+                del manifest["created_at"]
+                data = json.dumps(manifest).encode()
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    info = backup.inspect(archive)
+    assert (info.instance_id, info.created_at, info.files) == (None, None, 0)
+
+
+def test_a_strict_restore_refuses_an_archive_with_no_id(tmp_home: Path, tmp_path: Path) -> None:
+    """``require_instance_id`` refuses an archive from before ids, before the home is touched; the default
+    still accepts it with a warning (#1021). A host needs the refusal: nothing else says which home the
+    archive came from."""
+    old = Paths.from_home(tmp_path / "old")
+    old.ensure()
+    fixture = Path(__file__).resolve().parents[1] / "fixtures/db/v0_37_2.sql"
+    with sqlite3.connect(old.db) as con:
+        con.executescript(fixture.read_text())
+    archive = backup.create(old, tmp_path / "old.tar")
+    paths = seed(tmp_home, "mine")
+    with pytest.raises(backup.BackupError, match="no instance id"):
+        backup.restore(paths, archive, require_instance_id=True)
+    assert archive.exists() and not paths.restore_marker.exists()
+    with db.connect(paths.db, readonly=True) as con:
+        assert Store(con).meta_get("test_value") == "mine"
+    paths.restore_dir.mkdir(mode=0o700)
+    queued = archive.rename(paths.restore_dir / "old.tar")
+    with pytest.raises(backup.BackupError, match="no instance id"):
+        backup.restore_pending(paths, "localhost", require_instance_id=True)
+    assert queued.exists()
+    assert "no instance id" in backup.restore_pending(paths, "localhost").warning  # the default is as before
+
+
+def test_a_strict_restore_takes_an_archive_with_this_homes_id(tmp_home: Path, tmp_path: Path) -> None:
+    paths = seed(tmp_home)
+    archive = backup.create(paths, tmp_path / "saved.tar")
+    assert backup.restore(paths, archive, require_instance_id=True).warning == ""
+
+
+def test_the_pieces_of_restore_pending(tmp_home: Path) -> None:
+    """``interrupted_restore`` only reads the marker and ``pending_archive`` only names the queued archive;
+    ``apply_pending`` applies it; ``restore_pending`` is the two, refusing an interrupted restore first.
+    Before #1043 a host had to read the marker itself to ask the first question."""
+    paths = seed(tmp_home)
+    assert backup.interrupted_restore(paths) is False and backup.pending_archive(paths) is None
+    assert backup.apply_pending(paths, "old.example.com") is None
+    paths.restore_dir.mkdir(mode=0o700)
+    archive = backup.create(paths, paths.restore_dir / "saved.tar")
+    assert backup.pending_archive(paths) == archive and archive.exists()
+    paths.restore_marker.write_text("before-restore-x\n")
+    assert backup.interrupted_restore(paths) is True
+    with pytest.raises(backup.BackupError, match="interrupted restore"):
+        backup.restore_pending(paths, "old.example.com")
+    with pytest.raises(backup.BackupError, match="interrupted restore"):
+        backup.apply_pending(paths, "old.example.com")  # the restore itself refuses one too
+    assert archive.exists()
+    paths.restore_marker.unlink()
+    assert backup.apply_pending(paths, "old.example.com") is not None
+    assert backup.pending_archive(paths) is None and not archive.exists()
+    backup.create(paths, paths.restore_dir / "a.tar")
+    backup.create(paths, paths.restore_dir / "b.tar")
+    with pytest.raises(backup.BackupError, match="one archive"):
+        backup.pending_archive(paths)
+
+
+def test_a_backup_into_an_existing_file_says_so(
+    tmp_home: Path, tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    """The refusal names the reason, in the CLI too; before #1043 it was "backup failed" and a guess."""
+    paths = seed(tmp_home)
+    taken = tmp_path / "taken.tar"
+    taken.write_bytes(b"mine")
+    with pytest.raises(backup.BackupError, match="already exists"):
+        backup.create(paths, taken)
+    assert taken.read_bytes() == b"mine"
+    assert cli.main(["backup", str(taken), "--home", str(tmp_home)]) == 1
+    assert "already exists" in capsys.readouterr().err

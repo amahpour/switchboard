@@ -2,6 +2,9 @@
 
 An uncompressed tar streams bytes from disk. Only named regular data files are read or
 restored; tar paths, owners and modes are never applied. Configuration stays with the deployment.
+``inspect`` reads what an archive is without applying it, through the same verification a restore
+runs; a strict restore refuses an archive with no instance id; and the restore applied at start is
+two pieces a host can call apart: ``interrupted_restore`` and ``apply_pending`` (§57.4, #1043).
 """
 
 from __future__ import annotations
@@ -17,10 +20,11 @@ import sqlite3
 import stat
 import tarfile
 import tempfile
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, BinaryIO, Self
+from typing import BinaryIO, Self
 
 from switchboard import db
 from switchboard.paths import Paths, ensure_private_dir
@@ -35,10 +39,33 @@ class BackupError(RuntimeError):
     """A backup or restore was refused; no archive content is quoted in the error."""
 
 
+EXISTS = (
+    "backup failed: a file with that name already exists (a backup never overwrites one); choose a new name"
+)
+INTERRUPTED = "an interrupted restore needs recovery; see DEPLOY.md Backups before starting"
+NO_ID = (
+    "this archive has no instance id (it was made before ids were recorded), so nothing says which "
+    "switchboard it came from, and this restore requires one"
+)
+
+
 @dataclass(frozen=True)
 class Restored:
     previous: Path
     warning: str
+
+
+@dataclass(frozen=True)
+class ArchiveInfo:
+    """What a verified archive is (§57.4): the home it came from (None: made before ids were
+    recorded), its database's schema version, when it was made (seconds since the epoch; None: made
+    before archives recorded it), how many stored files it holds, and its passkey hostname."""
+
+    instance_id: str | None
+    schema: int
+    created_at: int | None
+    files: int
+    rp_id: str | None
 
 
 # Why a restore from another server needs the flag, and both ways to give it (§57.3).
@@ -100,7 +127,10 @@ def create(paths: Paths, archive: str | os.PathLike) -> Path:
             raise BackupError("no regular switchboard.db to back up")
         ensure_private_dir(paths.home)
         ensure_private_dir(paths.files_dir)
-        fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        try:
+            fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        except FileExistsError:
+            raise BackupError(EXISTS) from None
         made = True
         with (
             os.fdopen(fd, "wb") as output,
@@ -146,6 +176,7 @@ def create(paths: Paths, archive: str | os.PathLike) -> Path:
                         "schema": version,
                         "rp_id": rp_id,
                         "instance_id": instance_id,
+                        "created_at": int(time.time()),
                         "counts": counts,
                         "sha256": hashes,
                     }
@@ -168,8 +199,8 @@ def create(paths: Paths, archive: str | os.PathLike) -> Path:
             dest.unlink(missing_ok=True)
 
 
-def _unpack(archive: Path, stage: Path) -> tuple[dict[str, Any], str | None]:
-    """Verify an archive into ``stage``; returns its manifest and its instance id (None: it has none)."""
+def _unpack(archive: Path, stage: Path) -> ArchiveInfo:
+    """Verify an archive into ``stage`` and say what it is: ``inspect`` and a restore read this one thing."""
     hashes: dict[str, str] = {}
     manifest = None
     with _regular(archive) as source, tarfile.open(fileobj=source, mode="r|", tarinfo=_DataInfo) as tar:
@@ -235,7 +266,33 @@ def _unpack(archive: Path, stage: Path) -> tuple[dict[str, Any], str | None]:
             raise BackupError("archive has unreferenced attachment data")
     finally:
         con.close()
-    return manifest, instance
+    made = manifest.get("created_at")
+    rp_id = manifest.get("rp_id")
+    return ArchiveInfo(
+        instance_id=instance,
+        schema=version,
+        created_at=made if type(made) is int and made >= 0 else None,
+        files=len(files),
+        rp_id=rp_id if isinstance(rp_id, str) else None,
+    )
+
+
+def inspect(archive: str | os.PathLike, *, scratch: str | os.PathLike | None = None) -> ArchiveInfo:
+    """Open and verify an archive, as a restore would, and say what it is, changing nothing: no home
+    is read, locked or touched, and the archive keeps its name. It is unpacked into a private temporary
+    folder (under ``scratch`` when given, for the space it needs) that is removed before this returns."""
+    path = Path(archive)
+    if path.is_symlink():
+        raise BackupError("archive must be a regular file, never a symlink")
+    try:
+        with tempfile.TemporaryDirectory(prefix=".inspect-", dir=scratch) as td:
+            stage = Path(td)
+            (stage / "files").mkdir(mode=0o700)
+            return _unpack(path, stage)
+    except (OSError, sqlite3.Error, db.SchemaError, tarfile.TarError, ValueError) as e:
+        raise BackupError(
+            "archive failed verification or I/O; check the archive, permissions and free space"
+        ) from e
 
 
 def current_instance_id(paths: Paths) -> str | None:
@@ -305,10 +362,15 @@ def hostname_warning(old: object, hostname: str | None) -> str:
 
 
 def _restore_locked(
-    paths: Paths, archive: Path, hostname: str | None, *, from_another_server: bool = False
+    paths: Paths,
+    archive: Path,
+    hostname: str | None,
+    *,
+    from_another_server: bool = False,
+    require_instance_id: bool = False,
 ) -> Restored:
     if paths.restore_marker.exists():
-        raise BackupError("an interrupted restore needs recovery; see DEPLOY.md Backups before starting")
+        raise BackupError(INTERRUPTED)
     if archive.is_symlink():
         raise BackupError("restore archive must be a regular file, never a symlink")
     archive = archive.parent.resolve() / archive.name
@@ -319,7 +381,10 @@ def _restore_locked(
     with tempfile.TemporaryDirectory(prefix=".restore-", dir=paths.home) as td:
         stage = Path(td)
         (stage / "files").mkdir(mode=0o700)
-        manifest, archive_id = _unpack(archive, stage)
+        info = _unpack(archive, stage)
+        archive_id = info.instance_id
+        if archive_id is None and require_instance_id:
+            raise BackupError(NO_ID)  # before the home is touched, even to give an old one its id
         mint_instance_id(paths)
         have = current_instance_id(paths)
         notice = instance_warning(have, archive_id, move=from_another_server)
@@ -349,7 +414,7 @@ def _restore_locked(
         _sync_dir(archive.parent)
         paths.restore_marker.unlink()
         _sync_dir(paths.home)
-        warning = " ".join(w for w in (hostname_warning(manifest.get("rp_id"), hostname), notice) if w)
+        warning = " ".join(w for w in (hostname_warning(info.rp_id, hostname), notice) if w)
         return Restored(previous, warning)
 
 
@@ -382,21 +447,34 @@ def restore(
     *,
     hostname: str | None = None,
     from_another_server: bool = False,
+    require_instance_id: bool = False,
 ) -> Restored:
-    """Manual offline restore, under the same exclusive home lock as the broker."""
+    """Manual offline restore, under the same exclusive home lock as the broker. ``require_instance_id``
+    (a host's strict restore) refuses an archive with no instance id instead of warning (§57.4)."""
     try:
         with _home_lock(paths):
-            return _restore_locked(paths, Path(archive), hostname, from_another_server=from_another_server)
+            return _restore_locked(
+                paths,
+                Path(archive),
+                hostname,
+                from_another_server=from_another_server,
+                require_instance_id=require_instance_id,
+            )
     except (OSError, sqlite3.Error, db.SchemaError, tarfile.TarError, ValueError) as e:
         raise BackupError(
             "restore failed verification or I/O; check the archive, permissions and free space"
         ) from e
 
 
-def restore_pending(paths: Paths, hostname: str, *, from_another_server: bool = False) -> Restored | None:
-    """Called only by startup under its home lock, before opening the database or listening."""
-    if paths.restore_marker.exists():
-        raise BackupError("an interrupted restore needs recovery; see DEPLOY.md Backups before starting")
+def interrupted_restore(paths: Paths) -> bool:
+    """Whether a restore was interrupted in this home (its durable marker is there): the home's data is
+    then not to be trusted until an operator recovers it (DEPLOY.md, Backups). Reads one name only."""
+    return paths.restore_marker.exists()
+
+
+def pending_archive(paths: Paths) -> Path | None:
+    """The archive queued in ``restore/`` for the next start, or None; changes nothing. More than one
+    (besides ``.used`` ones) is refused: an operator chooses a single archive."""
     if not paths.restore_dir.exists() and not paths.restore_dir.is_symlink():
         return None
     ensure_private_dir(paths.restore_dir)
@@ -406,9 +484,36 @@ def restore_pending(paths: Paths, hostname: str, *, from_another_server: bool = 
             candidates.append(path)
             if len(candidates) > 1:
                 raise BackupError("restore/ must contain exactly one archive (besides .used archives)")
-    if not candidates:
+    return candidates[0] if candidates else None
+
+
+def apply_pending(
+    paths: Paths, hostname: str, *, from_another_server: bool = False, require_instance_id: bool = False
+) -> Restored | None:
+    """Apply the archive queued in ``restore/``, if there is one; under the home's lock, before the
+    database is opened or anything listens."""
+    archive = pending_archive(paths)
+    if archive is None:
         return None
     try:
-        return _restore_locked(paths, candidates[0], hostname, from_another_server=from_another_server)
+        return _restore_locked(
+            paths,
+            archive,
+            hostname,
+            from_another_server=from_another_server,
+            require_instance_id=require_instance_id,
+        )
     except (OSError, sqlite3.Error, db.SchemaError, tarfile.TarError, ValueError) as e:
         raise BackupError("pending restore failed verification or I/O; the broker has not started") from e
+
+
+def restore_pending(
+    paths: Paths, hostname: str, *, from_another_server: bool = False, require_instance_id: bool = False
+) -> Restored | None:
+    """Called only by startup under its home lock, before opening the database or listening: an
+    interrupted restore is refused, then a queued archive is applied."""
+    if interrupted_restore(paths):
+        raise BackupError(INTERRUPTED)
+    return apply_pending(
+        paths, hostname, from_another_server=from_another_server, require_instance_id=require_instance_id
+    )

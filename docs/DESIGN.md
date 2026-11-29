@@ -342,9 +342,10 @@ A host runs a built app with `broker.lifecycle.AppRunner` and serves its HTTP wi
 
 ### 3.3 What an embedder gets besides the app (#1038)
 
-Four more seams, so a host can prepare, run and release a home without a private function, a socket or an environment read:
+More seams, so a host can prepare, run and release a home without a private function, a socket or an environment read, and mint its owner's sign-in links from code:
 
-- **The home's lock and preparation** (`homelock.py`). `homelock.prepare(paths, hostname) -> PreparedHome` does what `run_foreground` did before `create_app`, in the same order: `Paths.ensure`, the `before_lock` hook (the daemon pins the home's start time there), the exclusive non-blocking `flock` on `run/broker.lock` (`HomeBusy` when held), the `after_lock` hook (the daemon sets up logging there), a pending restore (`on_restored` is told) and the database created or migrated after a verified backup (§27.6). A refusal (`db.SchemaError`, `backup.BackupError`) propagates with the lock already released. The host calls `PreparedHome.release()` after the app's `close()`, so the lock is held through the drain. `prepare_async` runs it on a worker thread, so a large migration doesn't hold the host's loop. `HomeLock` opens the file with `O_NOFOLLOW` and is the one lock `run_foreground` and an offline restore (`backup.py`) both take.
+- **The home's lock and preparation** (`homelock.py`). `homelock.prepare(paths, hostname) -> PreparedHome` does what `run_foreground` did before `create_app`, in the same order: `Paths.ensure`, the `before_lock` hook (the daemon pins the home's start time there), the exclusive non-blocking `flock` on `run/broker.lock` (`HomeBusy` when held), the `after_lock` hook (the daemon sets up logging there), a pending restore (`on_restored` is told) and the database created or migrated after a verified backup (§27.6). A refusal (`db.SchemaError`, `backup.BackupError`) propagates with the lock already released. The host calls `PreparedHome.release()` after the app's `close()`, so the lock is held through the drain. `prepare_async` runs it on a worker thread, so a large migration doesn't hold the host's loop. `HomeLock` opens the file with `O_NOFOLLOW` and is the one lock `run_foreground` and an offline restore (`backup.py`) both take. Three keywords are the restore's (#1043): `from_another_server` (§57.3), `require_instance_id` (a strict restore, §57.4) and `apply_restore=False`, which applies no queued archive: it stays in `restore/` and is named in `PreparedHome.pending`, so a host can `backup.inspect` it and refuse a wrong one without relying on the order of the hooks. An interrupted restore is refused either way. The daemon passes none but the first, as before.
+- **The owner's sign-in links from code** (#1043). On a running app's `BrokerState`, `login_link()` mints the owner's one-time login link, the same one `switchboard login` gets over the socket (`human.login_link` is built on it): it works once for `LOGIN_TTL_S` and posts the same `login` event and notice, with `via` `host` instead of `cli`. `fresh_claim()` sends a fresh claim line through `claim_out`, as the hourly rotation does (the old one-time password dies, the new one lives `CLAIM_TTL_S`), and starts the rotation's hour again so the fresh line isn't replaced early; it returns False, sending nothing, once the broker is claimed. Neither logs nor prints anything new.
 - **No RPC socket.** `create_app(..., rpc=False)` binds nothing on `paths.sock`: the CLI finds no broker, as when none runs. The default binds it, as before. A host whose workspaces have no shell users has no use for one per home, and its `sys.stop` could only log.
 - **Settings without the environment.** `Config.explicit(human_name, **fields)` builds a `Config` from the values given: it reads neither the login name nor any `SWITCHBOARD_*` variable, and holds the name to the rule `config.toml`'s is. `config.load` and the CLI are unchanged and still read the environment.
 - **The claim line says where only when it knows.** `create_app(..., claim_where="on stdout")` is the daemon's word for where its `claim_out` printed the one-time password; the log line repeats it ("a one-time password is on stdout"). A host's own callback leaves it out, and the line says the password "was announced".
@@ -4222,14 +4223,15 @@ are excluded. Temporary DB copies are private and cleaned on failure or completi
 
 The archive is an uncompressed tar, exclusively created with mode 0600: `switchboard.db`,
 `files/<id>` and `manifest.json`. The bounded manifest (16 MiB; at most 100,000 archive members)
-records format 1, schema, row counts, per-file SHA-256, the last passkey RP hostname and the home's instance id (§57.3). Startup
+records format 1, schema, row counts, per-file SHA-256, the last passkey RP hostname, the home's instance id (§57.3) and when it was made (`created_at`, seconds since the epoch, §57.4). Startup
 records that hostname as `meta.passkey_rp_id`; no table or column changes. Older copies without
 it warn that the binding is unknown. The archive carries no configuration, logs or script keys
 from the filesystem. It does contain database credentials and private histories.
 
 `switchboard restore` takes the daemon's exclusive home lock, refusing a running broker.
 `run_foreground` calls `restore_pending` while holding that lock, before `open_db` and before
-any listener. Exactly one candidate in `restore/` is allowed; `.used` archives are ignored.
+any listener. It is two pieces a host can call apart (§57.4): `interrupted_restore` (is the marker
+there) and `apply_pending` (apply the archive `pending_archive` names). Exactly one candidate in `restore/` is allowed; `.used` archives are ignored.
 Verification streams into a private staging directory. Paths are allowlisted; duplicates,
 links, devices, extension headers, sparse entries, unknown members and compressed archives are
 refused. Neither archive ownership nor modes are applied. Hashes, integrity, schema, counts and attachment
@@ -4263,6 +4265,28 @@ archive from before ids has none: it is accepted with a warning that it can't be
 the home keeps its own id. The web admin never stages a restore, so the CLI and the start path
 are the only two places that check. The flag adds no authority: it only lets an operator
 who already has the home and the archive install it.
+
+### 57.4. What a host reads and refuses (#1043)
+
+A host that runs several homes and gives its operator backup and restore commands needs to know
+what an archive is before it touches a home. `backup.inspect(archive)` runs the restore's own
+verification (`_unpack`, into a private temporary folder it removes) and returns an `ArchiveInfo`:
+the instance id (None for an archive from before ids), the schema version, `created_at` (None for
+an archive from before it was recorded), the number of stored files and the passkey hostname. It
+reads no home, takes no lock and leaves the archive's name alone. A restore reads the same
+`ArchiveInfo`, so the check and the restore can't disagree. `created_at` is informational: the
+manifest isn't signed, and nothing decides on it.
+
+A strict restore, `require_instance_id=True` on `restore`, `restore_pending`, `apply_pending` and
+`homelock.prepare`, refuses an archive with no instance id instead of warning, before the home is
+touched (not even an old database's id is minted). The default stays #1021's: a self-hoster moving
+their own old backup gets the warning.
+
+The restore at start is `interrupted_restore(paths)` (whether the durable marker is there),
+`pending_archive(paths)` (the one queued archive, or None; more than one is refused) and
+`apply_pending(paths, hostname, ...)`; `restore_pending` is the first refusing, then the last. A
+backup into a name that already exists says so ("a file with that name already exists"), rather
+than the general I/O refusal.
 
 ### 57.1. Background web backups and expiring downloads
 
