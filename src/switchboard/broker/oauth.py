@@ -277,7 +277,9 @@ def parse_authorize(state: "BrokerState", items: list[tuple[str, str]]) -> AuthR
     if redirect not in row.redirect_uris:
         raise OAuthError("invalid_request", "the agent's address for the answer isn't the one it registered")
     kind = redirect_kind(state, redirect)
-    if kind is None:  # an https one an admin took off the list, or cloud agents turned off, since it registered
+    if (
+        kind is None
+    ):  # an https one an admin took off the list, or cloud agents turned off, since it registered
         raise OAuthError(
             "invalid_request",
             "the address this sign-in answers to isn't one this switchboard allows now: an admin allows"
@@ -329,7 +331,9 @@ def consent_view(state: "BrokerState", req: AuthRequest, who: "Who") -> dict[str
         # where the token goes: a loopback address on this computer, or (https) the site's host, named plainly
         "kind": req.kind,
         "redirect_to": (
-            connector_redirects.host_of(req.redirect_uri) if https else urllib.parse.urlsplit(req.redirect_uri).netloc
+            connector_redirects.host_of(req.redirect_uri)
+            if https
+            else urllib.parse.urlsplit(req.redirect_uri).netloc
         ),
         "person": who.name,
         "email": people.email_of(state, who.person_id),

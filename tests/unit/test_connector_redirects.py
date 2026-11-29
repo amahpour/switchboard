@@ -30,9 +30,9 @@ def test_an_address_is_compared_by_its_parts_never_as_a_prefix() -> None:
     info, a query, a fragment, http, no dot in the host or no path doesn't parse. Fails if a near miss parses
     to the same parts as the allowed address."""
     assert connector_redirects.parse(CALLBACK) == ("claude.ai", 443, "/api/mcp/auth_callback")
-    assert connector_redirects.parse("https://claude.ai:443/api/mcp/auth_callback") == connector_redirects.parse(
-        CALLBACK
-    )
+    assert connector_redirects.parse(
+        "https://claude.ai:443/api/mcp/auth_callback"
+    ) == connector_redirects.parse(CALLBACK)
     assert connector_redirects.parse("https://Claude.AI/api/mcp/auth_callback") == connector_redirects.parse(
         CALLBACK
     )

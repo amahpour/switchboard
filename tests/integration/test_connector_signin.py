@@ -1,5 +1,5 @@
-"""Connector sign-in (#1055, DESIGN.md §49.10, §49.16): a chat app's connector signs in through the browser and
-answers at an ``https`` callback an admin allows, and its token is a cloud agent's.
+"""Connector sign-in (#1055, DESIGN.md §49.10, §49.16): a chat app's connector signs in through the browser
+and answers at an ``https`` callback an admin allows, and its token is a cloud agent's.
 
 Driven the way Anthropic's connector docs describe Claude's custom connector (2026-11-29): the discovery
 documents, dynamic client registration (the server offers no client ID metadata documents) with the redirect
@@ -41,7 +41,9 @@ NEAR_MISSES = (
 
 def set_list(broker: InProcBroker, web: httpx.Client, uris: list[str]) -> httpx.Response:
     """The admin's list, saved the way Settings saves it."""
-    return web.put("/api/settings/connector-redirects", json={"redirects": uris}, headers=broker.write_headers())
+    return web.put(
+        "/api/settings/connector-redirects", json={"redirects": uris}, headers=broker.write_headers()
+    )
 
 
 @pytest.fixture
@@ -111,7 +113,9 @@ def test_an_allowed_https_callback_signs_in_a_cloud_agent_end_to_end(
     view = web.get("/api/oauth/consent?" + connector.query()).json()
     assert view["kind"] == "https" and view["redirect_to"] == "claude.ai" and view["client_name"] == "Claude"
 
-    told = web.get("/oauth/authorize?" + connector.query(code_challenge_method="plain"), follow_redirects=False)
+    told = web.get(
+        "/oauth/authorize?" + connector.query(code_challenge_method="plain"), follow_redirects=False
+    )
     assert told.status_code == 303
     where = urllib.parse.urlsplit(told.headers["location"])
     assert f"{where.scheme}://{where.netloc}{where.path}" == CALLBACK

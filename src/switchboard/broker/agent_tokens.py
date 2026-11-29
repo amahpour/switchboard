@@ -105,7 +105,9 @@ def make_signin(
     cloud = signed_in_from is not None
     if cloud and not cloud_agents.enabled(state.store):
         raise ServiceError("forbidden", cloud_agents.OFF)
-    return _create(state, person_id, device, by, "oauth", client_name, cloud=cloud, signed_in_from=signed_in_from)
+    return _create(
+        state, person_id, device, by, "oauth", client_name, cloud=cloud, signed_in_from=signed_in_from
+    )
 
 
 def free(state: "BrokerState", person_id: int | None, device: str) -> None:

@@ -7,7 +7,9 @@
 // broker brings a signed-out browser back here, and this page also notices a sign-in made in
 // another tab); or the consent card. Approve and Deny are POSTs that carry the same query, so what
 // the person saw is what the broker re-checks. The answer is the agent's own loopback address, with
-// a one-time code or an access_denied, and the page opens it: that is how the agent hears. A hosted
+// a one-time code or an access_denied, and the page opens it: that is how the agent hears. A
+// connector's sign-in (#1055) answers instead at an https address an admin allows; the card names that
+// site's host plainly, since the token goes there, and the page opens only an address on it. A hosted
 // broker wants a password or passkey check in the last five minutes first (window.SBWebAuthn, as
 // the app's Confirm it's you). No HTML is built from text: every string goes in through textContent.
 (function () {
@@ -17,12 +19,14 @@
   const QUERY = location.search.replace(/^\?/, '');
   // the only place the broker ever sends the browser on: the agent's own machine
   const LOOPBACK = /^http:\/\/(localhost|127\.0\.0\.1|\[::1\]):[0-9]{1,5}\/[^\s]*$/;
+  const HTTPS = /^https:\/\/([a-z0-9.-]+(?::[0-9]{1,5})?)\/[^\s?#]*(\?[^\s#]*)?$/;
   const POLL_MS = 3000;
   const DEVICE_NAME = /^[a-z][a-z0-9-]{0,23}$/;  // models.HOST_RE: a device is a host, as in Settings → Agents
 
   let needsCheck = false;  // a hosted broker still wants a password or passkey check
   let deviceRule = '';     // what the broker says a device's name looks like
   let pollTimer = null;
+  let site = null;         // an https sign-in: the host the broker checked against the admin's list
 
   function $(id) { return document.getElementById(id); }
 
@@ -56,8 +60,11 @@
   }
 
   function goBack(url) {
-    // belt and braces: the broker only builds this from a redirect the agent registered
-    if (typeof url !== 'string' || !LOOPBACK.test(url)) throw new Error('the broker sent an address this page won’t open');
+    // belt and braces: the broker only builds this from a redirect the agent registered, and an https one only
+    // on the host the card named
+    const m = typeof url === 'string' ? HTTPS.exec(url) : null;
+    const ok = site ? !!(m && m[1] === site) : (typeof url === 'string' && LOOPBACK.test(url));
+    if (!ok) throw new Error('the broker sent an address this page won’t open');
     title('Back to the agent');
     show('step-error');
     $('step-error').querySelector('.fine').textContent = 'You can close this tab.';
@@ -68,11 +75,28 @@
   function showConsent(v) {
     needsCheck = !!(v.hosted && !v.fresh);
     deviceRule = v.device_rule || '';
-    title('Sign in an agent');
-    $('consent-lead').textContent = 'An agent is asking to connect to this switchboard.';
+    site = v.kind === 'https' && typeof v.redirect_to === 'string' ? v.redirect_to : null;
+    title(site ? 'Sign in a cloud agent' : 'Sign in an agent');
+    $('consent-lead').textContent = site
+      ? 'A connector at ' + site + ' is asking to connect to this switchboard as a cloud agent.'
+      : 'An agent is asking to connect to this switchboard.';
     $('consent-person').textContent = v.email ? v.person + ' (' + v.email + ')' : v.person;
     $('consent-client').textContent = v.client_name;
-    $('consent-redirect').textContent = 'a program on this computer, at ' + v.redirect_to;
+    $('consent-redirect').textContent = site
+      ? site + ', a site on the internet, not this computer: the token goes there'
+      : 'a program on this computer, at ' + v.redirect_to;
+    $('consent-device-rule').classList.toggle('hidden', !!site);
+    $('consent-device-rule-cloud').classList.toggle('hidden', !site);
+    $('consent-device').setAttribute('aria-describedby', site ? 'consent-device-rule-cloud' : 'consent-device-rule');
+    $('consent-grant').classList.toggle('hidden', !!site);
+    const grant = $('consent-grant-cloud');
+    grant.classList.toggle('hidden', !site);
+    if (site) {
+      grant.textContent = 'Approving sends a token to ' + site + '. Whoever holds it there can act as your cloud agent'
+        + ' on this device: join only the rooms that let cloud agents in, read them and post as an agent. It can’t'
+        + ' sign in here, post as you or run a command. Approve only if you just added this switchboard as a'
+        + ' connector at ' + site + ' yourself. You can revoke it any time in Settings → Agents.';
+    }
     const confirm = $('consent-confirm');
     confirm.classList.toggle('hidden', !needsCheck);
     $('consent-user').value = v.email || v.person;

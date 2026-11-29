@@ -919,7 +919,8 @@ MEMBERSHIP_KICKED = text(
 # NULL person_id is the owner: ``IS ?`` is two statements, since Postgres can't type a bind only compared
 # with NULL. A live device name or a hash held already is no row (``agent_tokens_device``, the unique hash)
 AGENT_TOKEN_INSERT = text(
-    "INSERT INTO agent_tokens(person_id, device, token_hash, created_at, via, client_name, cloud, signed_in_from)"
+    "INSERT INTO agent_tokens(person_id, device, token_hash, created_at, via, client_name, cloud,"
+    " signed_in_from)"
     " VALUES(:person, :device, :token_hash, :now, :via, :client_name, :cloud, :signed_in_from)"
     " ON CONFLICT DO NOTHING RETURNING *"
 )
