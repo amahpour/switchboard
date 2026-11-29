@@ -1,4 +1,4 @@
-"""Two apps in one process can't use each other's credentials (DESIGN.md §3.3, #1023, closes #1017).
+"""Two apps in one process can't use each other's credentials (DESIGN.md §3.4, #1023, closes #1017).
 
 A host runs two brokers in one process, the way a program that embeds switchboard does: one event loop,
 each app driven by its own ``AppRunner`` behind its own uvicorn (lifespan off), each with its own home and

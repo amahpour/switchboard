@@ -187,6 +187,7 @@ def test_the_daemon_reads_the_environment_and_hands_it_to_the_app(
         listener.close()
     assert seen["reset_owner"] == "2026-11-29"
     assert seen["oidc_config"] is not None and seen["oidc_config"].client_id == "id-for-test"
+    assert seen["claim_where"] == "on stdout"  # the claim's log line says where the daemon printed it
     seen["claim_out"]("one line")
     assert capsys.readouterr().out == "one line\n"
 
