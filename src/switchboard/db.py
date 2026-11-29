@@ -37,6 +37,8 @@ survives a restart (§49.2); 59 (#914) indexes the messages that name someone or
 room's Mentions filter (§64); 65 (#976) adds a room's coordinator (§50.2).
 An older database is migrated once, after a verified 0600 backup (``migrate``), through
 every step up to the current version in one transaction; a newer one is refused.
+``open_db``'s connection comes from the store's SQLAlchemy engine (``store_engine``, §4.1), and
+``METADATA`` declares the tables ported to Postgres so far (#1018).
 """
 
 from __future__ import annotations
@@ -47,12 +49,15 @@ import logging
 import math
 import os
 import re
+import secrets
 import sqlite3
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import NamedTuple
+
+import sqlalchemy as sa
 
 from switchboard import reviews
 from switchboard.models import Room, room_slug
@@ -1854,6 +1859,17 @@ SCHEMA_STATEMENTS = [
     *ROOM_COORDINATORS_DDL,
 ]
 
+# The schema as SQLAlchemy MetaData, for a store on Postgres (§4.1, #1018). It grows a table at a time
+# as the store's areas are ported; today it is ``meta`` alone, and a test holds each table here to the
+# columns SQLite's DDL above gives it. SQLite's schema still comes from the statements above.
+METADATA = sa.MetaData()
+META = sa.Table(
+    "meta",
+    METADATA,
+    sa.Column("key", sa.Text, primary_key=True),
+    sa.Column("value", sa.Text, nullable=False),
+)
+
 
 def connect(path: str | os.PathLike, *, readonly: bool = False) -> sqlite3.Connection:
     """Open the database with WAL, NORMAL sync, foreign keys and a 5 s busy timeout."""
@@ -2153,14 +2169,34 @@ def delete_backup_path(db_path: str | os.PathLike, room: Room) -> Path:
     return p.with_name(f"{p.name}.delete-{room_slug(room.display_name)}-{room.id}.bak")
 
 
+def ensure_instance_id(con: sqlite3.Connection) -> str:
+    """The home's instance id (DESIGN.md §57.3): made once, the first time the broker opens its
+    database (the daemon and the app's lifespan call this), as a ``meta`` row (a row, so no
+    schema bump), and never changed after, but by a restore that installs another server's archive."""
+    with tx(con):
+        row = con.execute("SELECT value FROM meta WHERE key='instance_id'").fetchone()
+        if row and re.fullmatch(r"[0-9a-f]{32}", str(row[0])):
+            return str(row[0])
+        made = secrets.token_hex(16)
+        con.execute(
+            "INSERT INTO meta(key, value) VALUES('instance_id', ?)"
+            " ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (made,),
+        )
+        return made
+
+
 def open_db(path: str | os.PathLike) -> sqlite3.Connection:
     """connect() + migrate() (an older file is backed up to ``<db>.v<its version>.bak``
-    first), creating the file 0600."""
+    first), creating the file 0600. The connection comes from the store's SQLAlchemy engine,
+    whose creator is ``connect`` (§4.1, #1024), so it is exactly the connection it always was."""
+    from switchboard import store_engine  # it imports this module
+
     p = Path(path)
     if not p.exists():
         fd = os.open(p, os.O_CREAT | os.O_RDWR, 0o600)
         os.close(fd)
-    con = connect(p)
+    con = store_engine.sqlite_connection(store_engine.sqlite_engine(lambda: connect(p)))
     try:
         v = schema_version(con)
         migrate(con, backup_to=backup_path_for(p, v) if v else None)
