@@ -163,7 +163,10 @@ async def test_tool_list_fits_the_review_budget() -> None:
     # input) and pays for it in the review tool's own wording: the actions are listed without a space after
     # each comma (-19, +8 for the name). The list measured 4,918 before and 4,907 after, so the cap moves
     # down to it. No new field.
-    assert size == 4907, size
+    # #1016 tells an agent how to read one message whole (`before=<id+1>, limit=1`) in the read tool's
+    # description and pays for it in that description's own wording ("Unread messages in full, oldest
+    # first" becomes "Unread"): 4,907 before, 4,906 after, so the cap moves down by one.
+    assert size == 4906, size
     claim = next(t for t in tools if t.name == "claim")
     assert "note" in claim.input_schema["properties"]
     assert "note" in (claim.description or "")
