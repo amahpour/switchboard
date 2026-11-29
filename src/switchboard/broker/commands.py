@@ -110,10 +110,16 @@ _TALKER_HELP = (
 )
 
 
-def help_text(talker: bool) -> str:
+# the line of a call hosted on your own machine, which /help leaves out when they are off (#1051)
+_MINE_HELP = "  /meeting <link> mine  ask your own agent to host it; no model sees the link (web only)\n"
+
+
+def help_text(talker: bool, hosted: bool = True) -> str:
     """The /help list. ``talker``: the server has a talker with a key (``Talker.available``); without one,
-    /meeting talker on can only refuse, so its line is left out (#854, parked; the command still answers)."""
-    return HELP_TEXT if talker else HELP_TEXT.replace(_TALKER_HELP, "")
+    /meeting talker on can only refuse, so its line is left out (#854, parked; the command still answers).
+    ``hosted``: this app takes hosted calls (§54); off, ``/meeting <link> mine`` is left out (#1051)."""
+    text = HELP_TEXT if talker else HELP_TEXT.replace(_TALKER_HELP, "")
+    return text if hosted else text.replace(_MINE_HELP, "")
 
 
 _NO_ARGS = frozenset({"pause", "resume", "who", "status", "help", "close"})
@@ -991,6 +997,8 @@ def _meeting_mine(room: Room, actor: Actor, svc: "RoomService", link: "MeetingLi
     """Keep the secret out of every persisted command result, notice, event and model message (§54)."""
     if svc.hosted_calls is None:
         return Result(True, "Hosted calls are not available.")
+    if not svc.hosted_calls.on:
+        return Result(True, svc.hosted_calls.OFF)  # a host turned them off (#1051): nobody is woken
     targets = svc.hosted_calls.request(room, actor.person_id, link)
     if not targets:
         return Result(
@@ -1398,7 +1406,9 @@ def apply(cmd: Command, room: Room, actor: Actor, svc: "RoomService") -> Result:
         renamed = svc.rename_room(room, cmd.args[0], actor.who(svc.cfg.human_name))
         return Result(True, f"{room.name} renamed to {renamed.name}", done=True)
     if name == "help":
-        return Result(True, help_text(svc.talker is not None and svc.talker.available()))
+        # only an app that says they are off leaves the line out; one with none (no lifespan) is unchanged
+        hosted = svc.hosted_calls is None or svc.hosted_calls.on
+        return Result(True, help_text(svc.talker is not None and svc.talker.available(), hosted))
     if name == "who":
         return Result(True, svc.who_text(room))
     if name == "status":

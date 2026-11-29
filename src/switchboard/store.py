@@ -1114,6 +1114,7 @@ STORED_FILE_NAMED = text(
 BACKUP_FILES = text("SELECT id, size, sha256 FROM files WHERE state='stored' ORDER BY id LIMIT :n")
 FILE_IDS_OF_ROOM = text("SELECT id FROM files WHERE room_id=:room")
 ROOM_STORED_BYTES = text("SELECT COALESCE(SUM(size), 0) FROM files WHERE room_id=:room AND state='stored'")
+STORED_FILE_BYTES = text("SELECT COALESCE(SUM(size), 0) FROM files WHERE state='stored'")
 GRANT_INSERT = text(
     "INSERT INTO file_grants(token_hash, file_id, kind, expires_at, membership_id)"
     " VALUES(:token_hash, :file, :kind, :expires_at, :membership)"
@@ -5187,6 +5188,11 @@ class Store:
 
     def file_ids_of_room(self, room_id: int) -> list[str]:
         return [r[0] for r in self.sql.all(FILE_IDS_OF_ROOM, {"room": room_id})]
+
+    def stored_file_bytes(self) -> int:
+        """Every stored attachment's bytes, in every room: what a backup copies (§57.1)."""
+        # int(): SUM of a BIGINT is Postgres's NUMERIC, a Decimal here
+        return int(self.sql.all(STORED_FILE_BYTES, {})[0][0])
 
     def room_stored_bytes(self, room_id: int) -> int:
         # int(): SUM of a BIGINT is Postgres's NUMERIC, a Decimal here

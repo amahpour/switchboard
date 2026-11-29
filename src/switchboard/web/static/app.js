@@ -3761,6 +3761,22 @@
     if (after) target.append(after);
   }
 
+  // /meeting without `mine` (#1051): a host may turn calls hosted on a person's machine off (§54), and the
+  // palette offers `mine` only when /api/me says they are on, so a page that hasn't heard yet offers it not
+  const MEETING_NO_MINE = {
+    args: '[<link>|leave]',
+    usage: '/meeting   /meeting <link>   leave   voice on|off   voice <name> <voice>   snapshot   share <file>|stop',
+    detail: 'The link is not kept. Voice lets agents speak with @call; a snapshot posts the shared screen; share shows a PNG or JPEG of this room in a Zoom call.',
+  };
+  let commandsNoMine = null;  // made once, so the highlighted row is kept across keystrokes (keepSel)
+  function paletteCommands() {
+    if (state.me && state.me.hosted_calls === true) return COMMANDS;
+    if (!commandsNoMine) {
+      commandsNoMine = COMMANDS.map(function (c) { return c.cmd === 'meeting' ? Object.assign({}, c, MEETING_NO_MINE) : c; });
+    }
+    return commandsNoMine;
+  }
+
   // What should be open for the text before the caret: the palette, the mention list, or nothing.
   function updatePopover() {
     const input = $('input');
@@ -3770,7 +3786,7 @@
     if (/^\/[a-z]*$/.test(v) && !v.startsWith('//')) {
       state.mentionIntent = false;
       const pre = v.slice(1);
-      const items = COMMANDS.filter(function (c) { return c.cmd.startsWith(pre); });
+      const items = paletteCommands().filter(function (c) { return c.cmd.startsWith(pre); });
       if (!items.length) return closePop();
       openPop({ kind: 'palette', items: items, sel: keepSel('palette', items), prefix: pre });
       return;

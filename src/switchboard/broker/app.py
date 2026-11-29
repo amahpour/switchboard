@@ -120,6 +120,8 @@ class BrokerState:
     claim_renewed: asyncio.Event = field(default_factory=asyncio.Event)
     # what this app shares with others in its process (broker/host.py); each app has its own unless given
     host: HostPolicy = field(default_factory=HostPolicy)
+    # calls hosted on people's machines (§54): a host may turn them off for this app (#1051)
+    hosted_calls_on: bool = True
     oidc_config: Any = None  # an oidc.OidcConfig from the host; None: no Sign in with Google
     sealer: Sealer = None  # type: ignore[assignment]
     used_challenges: UsedChallenges = None  # type: ignore[assignment]
@@ -264,6 +266,7 @@ def create_app(
     on_stop: Callable[[], None] | None = None,
     claim_where: str = "",
     rpc: bool = True,
+    hosted_calls: bool = True,
 ) -> FastAPI:
     """Build the broker app. It reads no environment and changes nothing about its process (#1019):
     what the daemon reads, it passes in. ``port`` is the real bound TCP port (default cfg.port);
@@ -274,6 +277,7 @@ def create_app(
     ``host`` is what apps in one process share (broker/host.py; its own when not given);
     ``claim_where`` is where the daemon put that line ("on stdout"); the log line says it only then;
     ``rpc=False`` binds no socket for the person's own CLI (§3.3);
+    ``hosted_calls=False`` turns off calls hosted on a person's machine (§54, §3.3): anything but True is off;
     ``on_stop`` is what ``sys.stop`` asks for (§3.2): the host stops this app, never the process.
     Run it with ``broker.lifecycle.AppRunner``, which also drains it."""
     clock = clock or SystemClock()
@@ -303,6 +307,7 @@ def create_app(
         agent_search_limiter=SearchLimiter(clock),
         oauth=oauth.OAuthState(clock),
         host=host or HostPolicy(),
+        hosted_calls_on=hosted_calls is True,  # fails closed: only True keeps them on
         oidc_config=oidc_config,
     )
     if claim_out is not None:
