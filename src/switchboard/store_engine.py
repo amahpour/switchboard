@@ -124,6 +124,8 @@ class _SQLiteDialect(SQLiteDialect_pysqlite):
     replaces SQLite's own ``floor`` with Python's. A home's connection holds exactly what
     ``db.connect`` made, as it did before there was an engine."""
 
+    supports_statement_cache = True  # what it changes is a connect hook, not how a statement compiles
+
     def on_connect(self) -> None:  # type: ignore[override]
         return None
 

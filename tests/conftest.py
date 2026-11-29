@@ -43,6 +43,7 @@ import time
 import types
 import zlib
 from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -372,15 +373,15 @@ def clock() -> FakeClock:
     return FakeClock()
 
 
-def _postgres_store(clock: FakeClock) -> Iterator[Any]:
-    """A store on Postgres in a schema of its own, dropped afterwards, so tests under ``-n auto``
-    never share rows: the tables ``db.METADATA`` has ported so far, and nothing else."""
+@contextmanager
+def _postgres_schema() -> Iterator[Any]:
+    """An engine on a Postgres schema of its own, dropped afterwards, so tests under ``-n auto`` never
+    share rows: empty, for the schema's revisions to fill (``schema_revisions``, §4.2)."""
     import uuid
 
     import sqlalchemy as sa
 
-    from switchboard import db, store_engine
-    from switchboard.store import Store
+    from switchboard import store_engine
 
     schema = f"sb_test_{uuid.uuid4().hex[:16]}"
     store_url = store_engine.resolve(POSTGRES_URL, "unused.db")
@@ -388,18 +389,44 @@ def _postgres_store(clock: FakeClock) -> Iterator[Any]:
     with admin.begin() as c:
         c.execute(sa.text(f'CREATE SCHEMA "{schema}"'))
     engine = store_engine.postgres_engine(store_url, connect_args={"options": f"-csearch_path={schema}"})
-    sql = None
     try:
-        db.METADATA.create_all(engine)
-        sql = store_engine.PostgresStatements(engine)
-        yield Store.on_postgres(sql, clock)
+        yield engine
     finally:
-        if sql is not None:
-            sql.close()
         engine.dispose()
         with admin.begin() as c:
             c.execute(sa.text(f'DROP SCHEMA "{schema}" CASCADE'))
         admin.dispose()
+
+
+def _postgres_store(clock: FakeClock) -> Iterator[Any]:
+    """A store on Postgres in a schema of its own, made by the schema's revisions from the baseline."""
+    from switchboard import schema_revisions, store_engine
+    from switchboard.store import Store
+
+    with _postgres_schema() as engine:
+        schema_revisions.upgrade_postgres(engine)
+        sql = store_engine.PostgresStatements(engine)
+        try:
+            yield Store.on_postgres(sql, clock)
+        finally:
+            sql.close()
+
+
+def _need_postgres() -> None:
+    if not POSTGRES_URL:
+        if POSTGRES_REQUIRED:
+            pytest.fail(f"SWITCHBOARD_REQUIRE_POSTGRES=1 and {POSTGRES_URL_ENV} is not set")
+        pytest.skip(f"{POSTGRES_URL_ENV} is not set")
+
+
+@pytest.fixture
+def postgres_engine() -> Iterator[Any]:
+    """An engine on an empty Postgres schema of its own, for a test marked ``postgres`` that needs the
+    database itself (the schema's revisions, #1025); skipped unless ``SWITCHBOARD_TEST_POSTGRES_URL`` is
+    set."""
+    _need_postgres()
+    with _postgres_schema() as engine:
+        yield engine
 
 
 @pytest.fixture(params=["sqlite", "postgres"])
@@ -417,10 +444,7 @@ def store_on(request: pytest.FixtureRequest, tmp_home: Path, clock: FakeClock) -
         finally:
             con.close()
         return
-    if not POSTGRES_URL:
-        if POSTGRES_REQUIRED:
-            pytest.fail(f"SWITCHBOARD_REQUIRE_POSTGRES=1 and {POSTGRES_URL_ENV} is not set")
-        pytest.skip(f"{POSTGRES_URL_ENV} is not set")
+    _need_postgres()
     yield from _postgres_store(clock)
 
 
