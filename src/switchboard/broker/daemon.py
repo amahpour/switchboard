@@ -196,16 +196,28 @@ def run_foreground(
         # DESIGN.md §27.6), here: under the single-instance lock and before anything
         # listens, with a refusal on stderr (broker.out, which `switchboard start`
         # shows) and not only in broker.log. The lifespan then finds it current.
-        from switchboard import backup
+        from switchboard import backup, store_engine
 
         try:
-            restored = backup.restore_pending(paths, (public or WebOrigin.local(cfg.port)).hostname)
+            store_engine.check_start(cfg.store_url, paths.db)  # SQLite only, until #1018 is done
+        except store_engine.StoreURLError as e:
+            log.error("store refused: %s", e)
+            print(f"switchboard: {e}", file=sys.stderr)
+            return 1
+        try:
+            restored = backup.restore_pending(
+                paths,
+                (public or WebOrigin.local(cfg.port)).hostname,
+                from_another_server=os.environ.get(backup.ANOTHER_SERVER_ENV) == "1",
+            )
             if restored:
                 log.warning("restored archive; previous data kept in %s", restored.previous.name)
                 if restored.warning:
                     log.warning("%s", restored.warning)
                     print(f"switchboard: {restored.warning}", file=sys.stderr)
-            db.open_db(paths.db).close()
+            con = db.open_db(paths.db)
+            db.ensure_instance_id(con)
+            con.close()
         except (db.SchemaError, backup.BackupError) as e:
             log.error("database refused: %s", e)
             print(f"switchboard: {e}", file=sys.stderr)

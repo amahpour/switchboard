@@ -305,6 +305,16 @@ class NotifyCfg:
 
 
 @dataclass(frozen=True)
+class WebCfg:
+    """[web] (DESIGN.md §30.2, #1022): ``host_cookies`` names the session, browser-binding and ceremony
+    cookies ``__Host-<name>`` (``Secure``, ``Path=/``, no ``Domain``) when the origin is https, so a sibling
+    host under the same parent domain can't set a cookie of the same name over them. Off by default; it
+    does nothing on a desktop http origin, where the browser would refuse a ``__Host-`` cookie."""
+
+    host_cookies: bool = False
+
+
+@dataclass(frozen=True)
 class Config:
     human_name: str = field(default_factory=default_human_name)
     # SWITCHBOARD_HUMAN_NAME set it: then it wins over a rename in Settings too (#114, §41)
@@ -314,6 +324,9 @@ class Config:
     # loopback and http://switchboard.localhost:<port> unless both are set
     listen: str = "127.0.0.1"
     public_url: str = ""
+    # where the store lives (§4.1, #1018): "" is this home's switchboard.db; a Postgres URL is accepted
+    # here and refused at start until #1018 is done. Kept out of repr: a Postgres URL can hold a password
+    store_url: str = field(default="", repr=False)
     delivery: DeliveryCfg = field(default_factory=DeliveryCfg)
     claude: ClaudeCfg = field(default_factory=ClaudeCfg)
     codex: CodexCfg = field(default_factory=CodexCfg)
@@ -326,6 +339,7 @@ class Config:
     meeting: MeetingCfg = field(default_factory=MeetingCfg)
     notify: NotifyCfg = field(default_factory=NotifyCfg)
     files: FilesCfg = field(default_factory=FilesCfg)
+    web: WebCfg = field(default_factory=WebCfg)
     # the retired keys the file had (``section.key``), ignored: reported once when the broker starts
     retired: tuple[str, ...] = ()
 
@@ -349,6 +363,7 @@ _SECTIONS = {
     "meeting": MeetingCfg,
     "notify": NotifyCfg,
     "files": FilesCfg,
+    "web": WebCfg,
 }
 
 
@@ -392,7 +407,7 @@ def _section(cls: type, data: Any, where: str) -> Any:
 
 def from_dict(data: dict[str, Any]) -> Config:
     top = {k: v for k, v in data.items() if k not in _SECTIONS}
-    unknown = sorted(set(top) - {"human_name", "port", "listen", "public_url"})
+    unknown = sorted(set(top) - {"human_name", "port", "listen", "public_url", "store_url"})
     if unknown:
         raise ConfigError(f"unknown top-level key(s): {', '.join(unknown)}")
     kwargs: dict[str, Any] = {}
@@ -411,6 +426,10 @@ def from_dict(data: dict[str, Any]) -> Config:
             if not isinstance(top[key], str):
                 raise ConfigError(f"{key} must be a string")
             kwargs[key] = top[key]
+    if "store_url" in top:
+        if not isinstance(top["store_url"], str):
+            raise ConfigError("store_url must be a string")
+        kwargs["store_url"] = _store_url(top["store_url"], "store_url")
     retired: list[str] = []
     for key, cls in _SECTIONS.items():
         if key in data:
@@ -421,6 +440,19 @@ def from_dict(data: dict[str, Any]) -> Config:
                 table = {k: v for k, v in table.items() if k not in gone}
             kwargs[key] = _section(cls, table, key)
     return Config(**kwargs, retired=tuple(retired))
+
+
+def _store_url(raw: str, where: str) -> str:
+    """The store URL's own check (``store_engine.check_syntax``), its message under ``where``. The
+    value is never repeated: a Postgres URL can hold a password. This module imports sqlalchemy only then."""
+    if not raw.strip():
+        return ""
+    from switchboard import store_engine
+
+    try:
+        return store_engine.check_syntax(raw)
+    except store_engine.StoreURLError as e:
+        raise ConfigError(str(e).replace("store_url", where, 1)) from None
 
 
 TALKER_KEY_RE = re.compile(r"[A-Za-z0-9_.\-]{8,400}")
@@ -435,6 +467,8 @@ HUMAN_NAME_ENV = "SWITCHBOARD_HUMAN_NAME"
 # broker at joinly beside it in the pod, where config.toml sits on the volume and a manifest can't
 # write it (§52, docs/DEPLOY.md). As for the human's name, a non-empty value wins over the file.
 JOINLY_URL_ENV = "SWITCHBOARD_JOINLY_URL"
+# the store's URL from the environment, so a deployment keeps a Postgres password in its secrets (§4.1, #1018)
+STORE_URL_ENV = "SWITCHBOARD_STORE_URL"
 # how many calls the broker follows at once, from the environment for the same reason (§52)
 MAX_CALLS_ENV = "SWITCHBOARD_MEETING_MAX_CALLS"
 # the speech-to-text model, from the environment for the same reason (§52, #617)
@@ -449,7 +483,8 @@ def load(paths: Paths) -> Config:
     ``SWITCHBOARD_JOINLY_URL`` sets ``[meeting] joinly_url`` over the file, a non-empty
     ``SWITCHBOARD_MEETING_MAX_CALLS`` sets ``[meeting] max_calls`` over it, and a non-empty
     ``SWITCHBOARD_MEETING_STT_MODEL`` sets ``[meeting] stt_model`` over it, and a non-empty
-    ``SWITCHBOARD_MEETING_TRANSCRIBER`` sets ``[meeting] transcriber``."""
+    ``SWITCHBOARD_MEETING_TRANSCRIBER`` sets ``[meeting] transcriber``, and a non-empty
+    ``SWITCHBOARD_STORE_URL`` sets ``store_url``."""
     try:
         raw = paths.config.read_bytes()
     except FileNotFoundError:
@@ -505,4 +540,7 @@ def load(paths: Paths) -> Config:
                 f"{TALKER_MODEL_ENV} must be a model name of 1 to 80 letters, digits and . _ : -"
             )
         cfg = cfg.replace(meeting=dataclasses.replace(cfg.meeting, talker_model=env))
+    env = os.environ.get(STORE_URL_ENV, "").strip()
+    if env:  # never ignored, and never repeated: it can hold a password
+        cfg = cfg.replace(store_url=_store_url(env, STORE_URL_ENV))
     return cfg

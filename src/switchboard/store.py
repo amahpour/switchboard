@@ -1,5 +1,8 @@
 """Store: every SQL statement switchboard runs (DESIGN.md §4). Nothing else touches SQL.
 
+A ported statement is a ``text()`` with named binds run through ``Store.sql`` on either engine; the
+rest are ``?`` statements on ``Store.con``, SQLite's connection, until #1018 ports them (§4.1).
+
 The broker is the only writer. It calls the store synchronously on its event
 loop; every write is wrapped in ``db.tx`` (``BEGIN IMMEDIATE``).
 """
@@ -10,9 +13,11 @@ import json
 import re
 import sqlite3
 from collections.abc import Iterable, Sequence
-from typing import Any
+from typing import Any, cast
 
-from switchboard import claims, db, reviews
+from sqlalchemy import text
+
+from switchboard import claims, db, reviews, store_engine
 from switchboard.clock import Clock, SystemClock
 from switchboard.meeting import voices
 from switchboard.models import (
@@ -111,10 +116,34 @@ class Ambiguous(StoreError):
 PING_BUSY_MS = 500  # how long a /readyz probe waits for a lock another process holds (§30.3)
 
 
+# The store's ported statements (§4.1, #1024): ``text()`` with named binds, run through ``Store.sql`` on
+# either engine. The rest still use ``?`` on ``Store.con``, SQLite's connection, until #1018 ports them.
+META_GET = text("SELECT value FROM meta WHERE key=:key")
+META_SET = text(
+    "INSERT INTO meta(key, value) VALUES(:key, :value) ON CONFLICT(key) DO UPDATE SET value=excluded.value"
+)
+META_DELETE = text("DELETE FROM meta WHERE key=:key")
+
+
 class Store:
-    def __init__(self, con: sqlite3.Connection, clock: Clock | None = None):
+    def __init__(
+        self,
+        con: sqlite3.Connection,
+        clock: Clock | None = None,
+        *,
+        sql: store_engine.Statements | None = None,
+    ):
+        """``con`` is SQLite's connection, which every unported statement uses; ``sql`` is what the
+        ported ones run through, SQLite's own on ``con`` unless given (``on_postgres``)."""
         self.con = con
         self.clock = clock or SystemClock()
+        self.sql: store_engine.Statements = sql or store_engine.SQLiteStatements(con)
+
+    @classmethod
+    def on_postgres(cls, sql: store_engine.PostgresStatements, clock: Clock | None = None) -> Store:
+        """A store on Postgres, for the ported areas' tests until #1018 is done: ``con`` refuses every
+        use (``store_engine.Unported``), so an unported call fails by name."""
+        return cls(cast(sqlite3.Connection, store_engine.Unported()), clock, sql=sql)
 
     # ------------------------------------------------------------------ rooms
     def create_room(
@@ -1868,7 +1897,7 @@ class Store:
 
     # ------------------------------------------------------------------- meta
     def meta_get(self, key: str) -> str | None:
-        r = self.con.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+        r = self.sql.one(META_GET, {"key": key})
         return str(r[0]) if r else None
 
     def ping(self) -> None:
@@ -1885,16 +1914,20 @@ class Store:
             self.con.execute(f"PRAGMA busy_timeout={int(busy_ms)}").fetchall()
 
     def meta_set(self, key: str, value: str) -> None:
-        with db.tx(self.con):
-            self.con.execute(
-                "INSERT INTO meta(key, value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET"
-                " value=excluded.value",
-                (key, value),
-            )
+        with self.sql.tx():
+            self.sql.run(META_SET, {"key": key, "value": value})
+
+    INSTANCE_KEY = "instance_id"
+
+    def instance_id(self) -> str | None:
+        """This home's immutable instance id (§57.3), or None before ``db.ensure_instance_id`` ran (a
+        database an older release made)."""
+        v = self.meta_get(self.INSTANCE_KEY)
+        return v if v and re.fullmatch(r"[0-9a-f]{32}", v) else None
 
     def meta_delete(self, key: str) -> None:
-        with db.tx(self.con):
-            self.con.execute("DELETE FROM meta WHERE key=?", (key,))
+        with self.sql.tx():
+            self.sql.run(META_DELETE, {"key": key})
 
     # ---------------------------------------------------------- the owner (§31)
     # A hosted broker has one owner: whoever claimed it (DESIGN.md §31.3). ``owner_handle``
