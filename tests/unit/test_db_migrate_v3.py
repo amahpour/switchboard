@@ -235,7 +235,7 @@ def test_migration_needs_a_backup_path(tmp_path: Path) -> None:
     con = db.connect(p)
     with pytest.raises(
         db.SchemaError,
-        match=f"schema version 2 needs a migration to version {db.SCHEMA_VERSION}, and a migration",
+        match=f"schema version 2 needs a migration to version {db.last_step()}, and a migration",
     ):
         db.migrate(con)
     con.close()

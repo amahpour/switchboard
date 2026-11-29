@@ -8,15 +8,18 @@ Anything the index would read as an operator (``NEAR``, ``OR``, ``-``, ``:``, ``
 parentheses, a stray quote) is either an ordinary word or dropped. A query that leaves no term yields None,
 which the caller answers with no results.
 
-The store (``Store.search``) is the one place that knows the index is SQLite's FTS5. What it is given is the
-string ``match_query`` builds, and what it returns goes through ``parse_snippet``: a Postgres version (§58.7)
-replaces the store's method and the two builders here, and the route and the page stay as they are.
+The store (``Store.search``) is the one place that knows the index. What it is given is the string
+``match_query`` builds, and what it returns goes through ``parse_snippet``, on either engine (§58.7, #1028):
+SQLite's FTS5 reads the string as it is, and a Postgres store reads it back with ``phrases_of`` and asks its
+``tsvector`` index the same thing in ``ts_query``'s words, over lexemes that ``ts_vector`` wrote from FTS5's
+own tokens. The route and the page do not know which engine answered.
 """
 
 from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Iterable
 
 from switchboard.envelope import clean
 
@@ -33,6 +36,16 @@ ELLIPSIS = "…"
 _WORD = re.compile(r"[^\W_]+")
 # a phrase: straight or curly double quotes around anything without a quote in it
 _PHRASE = re.compile(r"[\"“”]([^\"“”]*)[\"“”]")
+# a term of what ``match_query`` made: a quoted run with no quote in it, and a ``*`` after it for a prefix
+_MATCH_TERM = re.compile(r'"([^"]*)"(\*?)')
+
+# Postgres's own limits on a tsvector (§58.7): a position past 16383 is stored as 16383, a lexeme keeps at
+# most 256 positions, and a lexeme is under 2048 bytes. A message is 4,000 characters by default, so the
+# first two are never reached by one; a word longer than the third can't be searched for on either engine
+# (a query's word is cut at ``MAX_TERM_CHARS``), so it is left out of the index.
+TSVECTOR_MAX_POS = 16383
+TSVECTOR_MAX_POSITIONS = 256
+TSVECTOR_MAX_LEXEME_BYTES = 2047
 
 
 def _words(text: str) -> list[str]:
@@ -83,6 +96,50 @@ def match_query(raw: object) -> str | None:
     if not phrase and len(last) >= PREFIX_MIN:
         parts[-1] += "*"
     return " ".join(parts)
+
+
+def phrases_of(match: str) -> list[tuple[str, bool]]:
+    """``match_query``'s string read back: each quoted term's text and whether it is a prefix. Anything
+    that is not a quoted term (which ``match_query`` never makes) is not read."""
+    return [(m.group(1), m.group(2) == "*") for m in _MATCH_TERM.finditer(match or "")]
+
+
+def _lexeme(token: str) -> str:
+    """A token as a quoted tsvector or tsquery lexeme: a quote doubled, a backslash escaped. FTS5's
+    tokens are letters and digits, so neither is ever there; the quoting holds anyway."""
+    return "'" + token.replace("\\", "\\\\").replace("'", "''") + "'"
+
+
+def ts_query(phrases: list[tuple[list[str], bool]]) -> str | None:
+    """Postgres's ``tsquery`` text for the query's phrases, each the tokens FTS5's tokenizer made of one
+    quoted term (folded: lower case, no accents), and whether its last token is a prefix. Phrases are ANDed
+    (``&``), a phrase's tokens follow each other (``<->``), a prefix is ``:*``. A term with no token in it
+    is left out, as FTS5 leaves it out; with none left the answer is None, which matches nothing."""
+    parts = []
+    for tokens, prefix in phrases:
+        if not tokens:
+            continue
+        lexemes = [_lexeme(t) for t in tokens]
+        if prefix:
+            lexemes[-1] += ":*"
+        parts.append(lexemes[0] if len(lexemes) == 1 else "(" + " <-> ".join(lexemes) + ")")
+    return " & ".join(parts) or None
+
+
+def ts_vector(tokens: Iterable[tuple[str, int]]) -> str:
+    """Postgres's ``tsvector`` text for a message, from FTS5's tokens of it: ``(token, position)``, the
+    position counted from 0 as FTS5 counts it (a tsvector counts from 1). Postgres's limits are kept here
+    (``TSVECTOR_MAX_*``), so the cast never fails and never changes a position silently."""
+    positions: dict[str, list[int]] = {}
+    for token, pos in tokens:
+        if not token or len(token.encode("utf-8")) > TSVECTOR_MAX_LEXEME_BYTES:
+            continue
+        kept = positions.setdefault(token, [])
+        if len(kept) < TSVECTOR_MAX_POSITIONS:
+            kept.append(min(int(pos) + 1, TSVECTOR_MAX_POS))
+    return " ".join(
+        f"{_lexeme(t)}:{','.join(str(p) for p in sorted(set(ps)))}" for t, ps in sorted(positions.items())
+    )
 
 
 def words_of(raw: object) -> list[str]:

@@ -3,8 +3,9 @@
 A ported statement is a module-level ``text()`` with named binds (a ``PerEngine`` where the engines'
 SQL differs) run through ``Store.sql`` on either engine (§4.1): meta (#1024); rooms, messages, people,
 web sessions and sign-in (#1026); agents, memberships, the delivery engine, tokens, files, whiteboards,
-review boards, usage and the report (#1027). Only SQLite's own maintenance still uses ``?`` statements on
-``Store.con``, SQLite's connection: search (FTS5, part 5), deleting a room (its foreign-key pragma and
+review boards, usage and the report (#1027); search (#1028), whose index is each engine's own (FTS5 on
+SQLite, a ``tsvector`` on Postgres, §58.7). Only SQLite's own maintenance still uses ``?`` statements on
+``Store.con``, SQLite's connection: SQLite's search (FTS5), deleting a room (its foreign-key pragma and
 backup counts, part 6) and ``ping`` (``SQLITE_ONLY`` in ``tests/unit/test_store_ported.py``).
 
 The broker is the only writer. It calls the store synchronously on its event loop; every write is
@@ -17,13 +18,15 @@ import functools
 import json
 import re
 import sqlite3
-from collections.abc import Iterable, Sequence
+import threading
+from collections.abc import Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from typing import Any, cast
 
 from sqlalchemy import text
 from sqlalchemy.sql.elements import TextClause
 
-from switchboard import claims, db, reviews, store_engine
+from switchboard import claims, db, reviews, search, store_engine
 from switchboard.clock import Clock, SystemClock
 from switchboard.meeting import voices
 from switchboard.models import (
@@ -124,7 +127,7 @@ PING_BUSY_MS = 500  # how long a /readyz probe waits for a lock another process 
 
 
 # The store's ported statements (§4.1, #1024): ``text()`` with named binds, run through ``Store.sql`` on
-# either engine. Only search, deleting a room and ``ping`` still use ``?`` on ``Store.con``, SQLite's own.
+# either engine. Only SQLite's search, deleting a room and ``ping`` still use ``?`` on ``Store.con``.
 META_GET = text("SELECT value FROM meta WHERE key=:key")
 META_SET = text(
     "INSERT INTO meta(key, value) VALUES(:key, :value) ON CONFLICT(key) DO UPDATE SET value=excluded.value"
@@ -246,6 +249,86 @@ ROOM_PEOPLE_DAY_ONE = text(
 )
 ROOMS_OF_PERSON = text("SELECT room_id FROM room_people WHERE person_id=:person")
 META_INSERT = text("INSERT INTO meta(key, value) VALUES(:key, :value)")
+
+# ---- search on Postgres (§58.7, #1028). ``messages_search`` is the index (schema 66): a row for each
+# searchable line, which a trigger adds (and drops and adds again when the text or kind changes) with no
+# words, and the store fills with FTS5's tokens of the text (``_SearchScratch``)
+SEARCHED_SENDERS = ("human", "agent", "meeting")
+PG_SEARCH_WORDS = text("UPDATE messages_search SET words=CAST(:words AS tsvector) WHERE id=:id")
+PG_SEARCH_PENDING = text(
+    "SELECT s.id, m.text FROM messages_search s JOIN messages m ON m.id=s.id"
+    " WHERE s.words IS NULL ORDER BY s.id LIMIT :n"
+)
+PG_SEARCH_PENDING_BATCH = 500
+# FTS5 on a scratch database, with the index's own tokenizer: one document's tokens, or the page's snippets
+_SCRATCH_DDL = (
+    f"CREATE VIRTUAL TABLE t USING fts5(text, tokenize='{db.SEARCH_TOKENIZE}')",
+    "CREATE VIRTUAL TABLE v USING fts5vocab(t, 'instance')",
+)
+_SCRATCH_INSERT = "INSERT INTO t(rowid, text) VALUES(?, ?)"
+_SCRATCH_TOKENS = 'SELECT doc, term, "offset" FROM v ORDER BY doc, "offset"'
+_SCRATCH_SNIPPETS = "SELECT rowid, snippet(t, 0, ?, ?, '\u2026', ?) FROM t WHERE t MATCH ?"
+
+
+class _SearchScratch:
+    """FTS5 on an in-memory SQLite database of its own, for a Postgres store's search (§58.7, #1028).
+
+    It is how both engines read text alike: Postgres's own parser and dictionaries split and fold words
+    differently from FTS5 (a URL or an e-mail address is one token there, accents are kept unless the
+    ``unaccent`` extension is installed, and a C locale reads only ASCII letters), so the same query would
+    find different lines. Here a message's tokens, a query's terms and a page's snippets are FTS5's own,
+    from the same tokenizer as SQLite's index, so the same words match and the same snippet is written.
+    Nothing stays in it: each use is one transaction, rolled back. A lock keeps one use at a time."""
+
+    def __init__(self) -> None:
+        self._con: sqlite3.Connection | None = None
+        self._lock = threading.Lock()
+
+    @contextmanager
+    def _with(self, docs: Iterable[tuple[int, str]]) -> Iterator[sqlite3.Connection]:
+        with self._lock:
+            if self._con is None:
+                con = sqlite3.connect(":memory:", isolation_level=None, check_same_thread=False)
+                for stmt in _SCRATCH_DDL:
+                    con.execute(stmt)
+                self._con = con
+            con = self._con
+            con.execute("BEGIN")
+            try:
+                con.executemany(_SCRATCH_INSERT, docs)
+                yield con
+            finally:
+                con.execute("ROLLBACK")
+
+    def tokens(self, texts: Sequence[str]) -> list[list[tuple[str, int]]]:
+        """Each text's tokens, ``(token, position)``, in order: what FTS5's index holds of it."""
+        out: list[list[tuple[str, int]]] = [[] for _ in texts]
+        with self._with(enumerate(texts, start=1)) as con:
+            for doc, term, pos in con.execute(_SCRATCH_TOKENS):
+                out[int(doc) - 1].append((str(term), int(pos)))
+        return out
+
+    def vector(self, text: str) -> str:
+        """A message's ``tsvector`` text."""
+        return search.ts_vector(self.tokens([text])[0])
+
+    def query(self, match: str) -> str | None:
+        """``match_query``'s string as a ``tsquery``, each term tokenized as FTS5 tokenizes it in a query."""
+        phrases = search.phrases_of(match)
+        tokens = self.tokens([t for t, _ in phrases]) if phrases else []
+        return search.ts_query(
+            [([t for t, _ in toks], prefix) for toks, (_, prefix) in zip(tokens, phrases, strict=True)]
+        )
+
+    def snippets(self, docs: Sequence[tuple[int, str]], match: str, nonce: str) -> dict[int, str]:
+        """The snippet FTS5 writes for each of the page's lines, as SQLite's ``search`` writes it."""
+        opening, closing = markers(nonce)
+        with self._with(docs) as con:
+            rows = con.execute(_SCRATCH_SNIPPETS, (opening, closing, SNIPPET_TOKENS, match)).fetchall()
+        return {int(r[0]): r[1] or "" for r in rows}
+
+
+_SCRATCH = _SearchScratch()
 
 # ---- messages (not search, §58), ported (#1026)
 MESSAGE_INSERT = text(
@@ -2131,6 +2214,13 @@ class Store:
                     },
                 )[0][0]
             )
+            if (
+                self.sql.backend == store_engine.POSTGRES
+                and kind == "chat"
+                and sender_kind in SEARCHED_SENDERS
+            ):
+                # the trigger added the line's row; its words are written here, in the same transaction
+                self.sql.run(PG_SEARCH_WORDS, {"id": mid, "words": _SCRATCH.vector(text)})
             if say_key_hash is not None:
                 receipt = self.sql.run(
                     SAY_KEY_RECEIPT,
@@ -2415,7 +2505,8 @@ class Store:
         ``search.match_query``
         made: never a person's text), newest first, at most ``limit`` (50 at most) with ``id < before``.
 
-        This is the one place that knows the index (FTS5, §58); a Postgres store answers the same call. The
+        This is the one place that knows the index: FTS5 on SQLite (``_search_sqlite``), a ``tsvector`` on
+        Postgres (``_search_postgres``, §58.7), which answer alike: the same lines, order and snippets. The
         rooms are the caller's to choose: only rooms the person can see are ever passed (§44), and a message
         of another room is never read. ``sender`` is a screen name (any case); ``since`` and ``until`` bound
         the time; ``calls=False`` leaves out lines from a call. With ``count`` the answer also carries
@@ -2427,6 +2518,35 @@ class Store:
         limit = max(1, min(int(limit), 50))
         if not room_ids or not match:
             return {"hits": [], "more": False, **({"total": 0, "capped": False} if count else {})}
+        way = self._search_postgres if self.sql.backend == store_engine.POSTGRES else self._search_sqlite
+        return way(
+            room_ids,
+            match,
+            nonce=nonce,
+            sender=sender,
+            since=since,
+            until=until,
+            calls=calls,
+            before=before,
+            limit=limit,
+            count=count,
+        )
+
+    def _search_sqlite(
+        self,
+        room_ids: list[int],
+        match: str,
+        *,
+        nonce: str,
+        sender: str | None,
+        since: float | None,
+        until: float | None,
+        calls: bool,
+        before: int | None,
+        limit: int,
+        count: bool,
+    ) -> dict[str, Any]:
+        """``search`` on SQLite's FTS5 index."""
         where = ["m.room_id IN (SELECT value FROM json_each(?))"]
         args: list[Any] = [json.dumps([int(r) for r in room_ids])]
         if sender is not None:
@@ -2484,6 +2604,99 @@ class Store:
             for r in rows[:limit]
         ]
         return out
+
+    def _search_postgres(
+        self,
+        room_ids: list[int],
+        match: str,
+        *,
+        nonce: str,
+        sender: str | None,
+        since: float | None,
+        until: float | None,
+        calls: bool,
+        before: int | None,
+        limit: int,
+        count: bool,
+    ) -> dict[str, Any]:
+        """``search`` on Postgres's index, ``messages_search`` (§58.7): its words are FTS5's tokens of each
+        line, the query is the same terms as a ``tsquery`` (``_SearchScratch.query``), and each hit's
+        snippet is the one FTS5 writes for it, so the answer is SQLite's. The filters are SQLite's, in
+        Postgres's words: a screen name compares in the ``nocase`` collation, as NOCASE does there."""
+        query = _SCRATCH.query(match)
+        if query is None:  # every term was something FTS5 reads no token in: FTS5 matches nothing too
+            return {"hits": [], "more": False, **({"total": 0, "capped": False} if count else {})}
+        rooms = [int(r) for r in room_ids]
+        where = [f"m.room_id IN ({_marks('r', len(rooms))})"]
+        params: dict[str, Any] = {"q": query, **_binds("r", rooms)}
+        if sender is not None:
+            where.append("m.sender_name = :sender COLLATE nocase")
+            params["sender"] = sender
+        if since is not None:
+            where.append("m.ts >= :since")
+            params["since"] = float(since)
+        if until is not None:
+            where.append("m.ts < :until")
+            params["until"] = float(until)
+        if not calls:
+            where.append("m.sender_kind != 'meeting'")
+        base = (
+            "FROM messages_search s JOIN messages m ON m.id = s.id"
+            f" WHERE s.words @@ CAST(:q AS tsquery) AND {' AND '.join(where)}"
+        )
+        out: dict[str, Any] = {}
+        with self.sql.tx():
+            self._search_catch_up()
+            if count:
+                n = int(
+                    self.sql.all(
+                        text(f"SELECT COUNT(*) FROM (SELECT 1 {base} LIMIT :cap) c"),
+                        {**params, "cap": self.SEARCH_COUNT_CAP + 1},
+                    )[0][0]
+                )
+                out["total"], out["capped"] = min(n, self.SEARCH_COUNT_CAP), n > self.SEARCH_COUNT_CAP
+            page_where = ""
+            if before is not None:
+                page_where = " AND m.id < :before"
+                params["before"] = int(before)
+            rows = self.sql.all(
+                text(
+                    "SELECT m.id, m.room_id, m.ts, m.sender_name, m.sender_kind, m.sender_harness,"
+                    f" m.sender_host, m.text {base}{page_where} ORDER BY m.id DESC LIMIT :n"
+                ),
+                {**params, "n": limit + 1},
+            )
+        out["more"] = len(rows) > limit
+        rows = rows[:limit]
+        snippets = _SCRATCH.snippets([(int(r[0]), r[7]) for r in rows], match, nonce)
+        out["hits"] = [
+            {
+                "id": int(r[0]),
+                "room_id": int(r[1]),
+                "ts": float(r[2]),
+                "sender_name": r[3],
+                "sender_kind": r[4],
+                "sender_harness": r[5],
+                "host": r[6],
+                "snippet": snippets.get(int(r[0]), ""),
+            }
+            for r in rows
+        ]
+        return out
+
+    def _search_catch_up(self) -> int:
+        """Write the words of every line the trigger marked and nothing has written yet (a line added or
+        edited other than by ``insert_message``, and the lines already there when schema 66 made the
+        index), so a search never misses one. Returns how many; none, almost always."""
+        done = 0
+        while True:
+            rows = self.sql.all(PG_SEARCH_PENDING, {"n": PG_SEARCH_PENDING_BATCH})
+            if not rows:
+                return done
+            vectors = [search.ts_vector(t) for t in _SCRATCH.tokens([r[1] for r in rows])]
+            for r, words in zip(rows, vectors, strict=True):
+                self.sql.run(PG_SEARCH_WORDS, {"id": int(r[0]), "words": words})
+            done += len(rows)
 
     # ------------------------------------------------------------ the home page (#626, §55)
     def home_lines(

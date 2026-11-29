@@ -3,10 +3,11 @@ whole: a ported method runs every statement through ``Store.sql`` and never touc
 ``db.tx``. On Postgres ``Store.con`` refuses every use by name, so a method that mixed the two would work
 on SQLite and fail only there; this finds it on any machine, before a Postgres run.
 
-The list grows with each part of #1018: #1024 ported ``meta``; #1026 rooms, messages (search is part 5),
-people, web sessions and sign-in, with the events, live claims and seen marks those read and write;
-#1027 the rest: agents and memberships, the delivery engine, tokens, files, boards, reviews, usage and the
-report. What is left on SQLite's connection is ``SQLITE_ONLY``, by name.
+The list grows with each part of #1018: #1024 ported ``meta``; #1026 rooms, messages, people, web
+sessions and sign-in, with the events, live claims and seen marks those read and write; #1027 the rest:
+agents and memberships, the delivery engine, tokens, files, boards, reviews, usage and the report; #1028
+search, which on Postgres is a method of its own beside SQLite's FTS5 one. What is left on SQLite's
+connection is ``SQLITE_ONLY``, by name.
 Each method here is run on both engines by the tests marked ``postgres``."""
 
 from __future__ import annotations
@@ -32,6 +33,8 @@ PORTED = {
     # messages
     "insert_message", "say_key_message", "say_key_purge", "get_message", "history", "chat_history_before",
     "room_addressed", "room_with_files", "count_messages", "last_message_id", "history_around", "chat_around",
+    # search (#1028): the one call, and its Postgres half; SQLite's half is FTS5's, in SQLITE_ONLY
+    "search", "_search_postgres", "_search_catch_up",
     # what those read and write: events, a room's live claims, a person's seen mark
     "add_event", "recent_events", "count_events", "claims_for_room", "home_mark_seen",
     # web sessions
@@ -136,8 +139,9 @@ def test_a_ported_method_runs_only_through_the_seam(method: str) -> None:
 
 # What still runs on SQLite's own connection after #1027, by name, and why: the constructor, which holds
 # it; deleting a room, which checks the foreign keys with SQLite's PRAGMA and the row counts its backup was
-# made against (backups are part 6); search, FTS5 (part 5); and ping, SQLite's health probe of pragmas (§30.3)
-SQLITE_ONLY = {"__init__", "room_delete_counts", "delete_room", "search", "ping"}
+# made against (backups are part 6); SQLite's search, on its FTS5 index (Postgres's is ``_search_postgres``,
+# #1028); and ping, SQLite's health probe of pragmas (§30.3)
+SQLITE_ONLY = {"__init__", "room_delete_counts", "delete_room", "_search_sqlite", "ping"}
 
 
 def _methods() -> list[str]:
@@ -145,10 +149,10 @@ def _methods() -> list[str]:
 
 
 def test_the_list_names_real_methods_and_an_unported_one_is_caught() -> None:
-    """Every name in the list is a ``Store`` method, and the check sees an unported one (``search``, part
-    5): fails if the AST walk stopped finding ``self.con``."""
+    """Every name in the list is a ``Store`` method, and the check sees one on SQLite's connection
+    (``_search_sqlite``, FTS5): fails if the AST walk stopped finding ``self.con``."""
     assert all(callable(getattr(Store, m, None)) for m in PORTED)
-    assert _touches("search") and _touches("delete_room")
+    assert _touches("_search_sqlite") and _touches("delete_room")
 
 
 def test_only_the_sqlite_only_methods_touch_sqlites_connection() -> None:
