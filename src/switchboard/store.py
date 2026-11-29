@@ -399,7 +399,8 @@ PEOPLE_REMOVE_ALL = text(
     " password_expires_at=NULL WHERE removed_at IS NULL"
 )
 PERSON = text("SELECT * FROM people WHERE id=:id")
-# people.name and people.email compare without case: SQLite's NOCASE, Postgres's nocase collation (§4.2)
+# people.name compares without case (SQLite's NOCASE, Postgres's nocase collation, §4.2); people.email
+# is plain text with a binary unique index, so its callers lowercase it
 PERSON_NAMED = text("SELECT * FROM people WHERE name=:name AND removed_at IS NULL")
 PERSON_BY_HANDLE = text("SELECT * FROM people WHERE handle=:handle")
 PERSON_BY_EMAIL = text("SELECT * FROM people WHERE email=:email AND removed_at IS NULL")
