@@ -581,7 +581,10 @@ class AgentService:
         fields: dict[str, Any] = dict(tier=tier, tier_note=note, session_id=tid, host=host)
         # a harness whose status comes from its sinks (the test agent) starts busy, as does a
         # session whose hooks were already seen: its next hook or wait() says otherwise
-        if adapter.sink_status or (existing is not None and existing.hooks_seen_at is not None):
+        if h == cloud_agents.HARNESS:
+            # a cloud agent has no hooks to report a state (§49.16): between its calls it is idle, never starting
+            fields.update(status="idle", status_at=now, status_src="join")
+        elif adapter.sink_status or (existing is not None and existing.hooks_seen_at is not None):
             fields.update(status="busy", status_at=now, status_src="join")
         elif existing is None or existing.status == "offline":
             fields.update(status="starting", status_at=now, status_src="join")
