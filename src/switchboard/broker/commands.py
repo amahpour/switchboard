@@ -16,6 +16,7 @@ once, §52.12), ``snapshot`` (a picture of its shared screen) and
 ``/room voice|listen on|off`` (§52.3) sets what every call in the room starts with, so it raises
 what agents can do and needs ``human`` too; ``/room`` alone only reads them. ``/room review on|off``
 (§37.16, #816) is the same: it lets an agent's new pull request link ask the room's other agents for a review.
+``/room cloud on|off`` (§49.16, #1054) lets a cloud agent join, only while an admin has cloud agents on.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from switchboard import reviews
-from switchboard.broker import catchup
+from switchboard.broker import catchup, cloud_agents
 from switchboard.delivery.rules import parse_mentions
 from switchboard.meeting import share, voices
 from switchboard.meeting.links import PLATFORM_LABEL, LinkError, MeetingLink, parse_link
@@ -110,10 +111,16 @@ _TALKER_HELP = (
 )
 
 
-def help_text(talker: bool) -> str:
+# the line of a call hosted on your own machine, which /help leaves out when they are off (#1051)
+_MINE_HELP = "  /meeting <link> mine  ask your own agent to host it; no model sees the link (web only)\n"
+
+
+def help_text(talker: bool, hosted: bool = True) -> str:
     """The /help list. ``talker``: the server has a talker with a key (``Talker.available``); without one,
-    /meeting talker on can only refuse, so its line is left out (#854, parked; the command still answers)."""
-    return HELP_TEXT if talker else HELP_TEXT.replace(_TALKER_HELP, "")
+    /meeting talker on can only refuse, so its line is left out (#854, parked; the command still answers).
+    ``hosted``: this app takes hosted calls (§54); off, ``/meeting <link> mine`` is left out (#1051)."""
+    text = HELP_TEXT if talker else HELP_TEXT.replace(_TALKER_HELP, "")
+    return text if hosted else text.replace(_MINE_HELP, "")
 
 
 _NO_ARGS = frozenset({"pause", "resume", "who", "status", "help", "close"})
@@ -421,19 +428,19 @@ def coordinator_refusal(cmd: Command, actor: Actor) -> str | None:
     return f"{why}. You may run: {coordinator_allowed_text(actor.allowed)}."
 
 
-ROOM_USAGE = "usage: /room [voice|listen|review|quiet on|off]"
+ROOM_USAGE = "usage: /room [voice|listen|review|quiet|cloud on|off]"
 
 
 def _parse_room(args: tuple[str, ...], raw: str) -> Command:
     """``/room`` (show), ``/room voice on|off`` and ``/room listen on|off`` (a room's hands-free call
     settings, §52.3), and ``/room review on|off`` (a review asked for when an agent posts a pull request
-    link, §37.16), and ``/room quiet on|off`` (agents here join quiet, §50.1). Anything else is refused, never
-    guessed at."""
+    link, §37.16), ``/room quiet on|off`` (agents here join quiet, §50.1), and ``/room cloud on|off``
+    (a cloud agent may join, §49.16). Anything else is refused, never guessed at."""
     if not args:
         return Command(name="room", args=(), raw=raw)
     if (
         len(args) == 2
-        and args[0].lower() in ("voice", "listen", "review", "quiet")
+        and args[0].lower() in ("voice", "listen", "review", "quiet", "cloud")
         and args[1].lower() in ("on", "off")
     ):
         return Command(name="room", args=(args[0].lower(), args[1].lower()), raw=raw)
@@ -954,7 +961,7 @@ def _meeting(cmd: Command, room: Room, actor: Actor, svc: "RoomService") -> Resu
     # the call is refused here, before a row is written or the link goes anywhere. The count is across
     # every room, and the message gives only the numbers: the person may not see the rooms that hold them.
     limit = svc.cfg.meeting.max_calls
-    if svc.store.count_open_meetings() >= limit:
+    if svc.open_calls() >= limit:
         raise CommandError(
             "conflict",
             f"This broker follows at most {limit} {'call' if limit == 1 else 'calls'} at once, and that many"
@@ -991,6 +998,8 @@ def _meeting_mine(room: Room, actor: Actor, svc: "RoomService", link: "MeetingLi
     """Keep the secret out of every persisted command result, notice, event and model message (§54)."""
     if svc.hosted_calls is None:
         return Result(True, "Hosted calls are not available.")
+    if not svc.hosted_calls.on:
+        return Result(True, svc.hosted_calls.OFF)  # a host turned them off (#1051): nobody is woken
     targets = svc.hosted_calls.request(room, actor.person_id, link)
     if not targets:
         return Result(
@@ -1043,19 +1052,22 @@ def _room_calls(cmd: Command, room: Room, svc: "RoomService") -> Result:
     to a call that is open now, so a person on a phone does not have to wait for the next call; turning
     one off leaves the open call as it is (``/meeting voice off`` and the call bar change that)."""
     if not cmd.args:
-        voice, listen, review, quiet = (
-            "on" if x else "off" for x in (room.call_voice, room.call_listen, room.review_on_link, room.quiet)
+        voice, listen, review, quiet, cloud = (
+            "on" if x else "off"
+            for x in (room.call_voice, room.call_listen, room.review_on_link, room.quiet, room.cloud_agents)
         )
         return Result(
             True,
             f"{room.name}: hands-free voice is {voice}; hands-free listening is {listen} (calls here);"
             f" a review is asked for when an agent posts a new pull request link: {review};"
-            f" agents here join quiet: {quiet}",
+            f" agents here join quiet: {quiet}; cloud agents may join: {cloud}",
         )
     setting, word = cmd.args
     on = word == "on"
     if setting == "quiet":
         return _room_quiet(on, room, svc)
+    if setting == "cloud":
+        return _room_cloud(on, room, svc)
     if setting == "review":
         if not svc.store.set_room_review_on_link(room.id, on):
             return Result(True, f"{room.name}: asking for a review on a posted link is already {word}")
@@ -1116,6 +1128,32 @@ def _room_quiet(on: bool, room: Room, svc: "RoomService") -> Result:
         room_changed=True,
         event="room_quiet",
         event_data={"on": on, "quieted": len(quieted)},
+    )
+
+
+def _room_cloud(on: bool, room: Room, svc: "RoomService") -> Result:
+    """``/room cloud on|off`` (§49.16, #1054): whether a cloud agent may join the room. Only a person's own
+    web session gets here (``/room`` is ``human``, and no coordinator action allows it). It can be turned on
+    only while an admin has cloud agents on; turning it off ends the cloud agents here at once."""
+    word = "on" if on else "off"
+    if on and not cloud_agents.enabled(svc.store):
+        raise CommandError("forbidden", cloud_agents.OFF)
+    if not svc.store.set_room_cloud_agents(room.id, on):
+        return Result(True, f"{room.name}: cloud agents are already {word} here")
+    ended = 0 if on else svc.end_cloud(room.id, cloud_agents.ENDED)
+    meaning = (
+        "a cloud agent with its person's cloud agent token may join, and hears only what it asks for"
+        if on
+        else "no cloud agent may join" + (f" ({ended} here left)" if ended else "")
+    )
+    return Result(
+        True,
+        f"{room.name}: cloud agents are {word} here",
+        notice=f"turned {word} cloud agents: {meaning}",
+        room_changed=True,
+        members_changed=bool(ended),
+        event="room_cloud",
+        event_data={"on": on, "ended": ended},
     )
 
 
@@ -1355,6 +1393,11 @@ def _coordinator(cmd: Command, room: Room, actor: Actor, svc: "RoomService") -> 
     member = store.find_member(room.id, target)
     if member is None:
         raise CommandError("not_found", f"no such member in {room.name}: {target}")
+    if member.harness == cloud_agents.HARNESS:
+        # a cloud agent runs no command (§49.16): it reads the web; a room action is a person's
+        raise CommandError(
+            "forbidden", f"{member.name} is a cloud agent: a cloud agent can't be a coordinator"
+        )
     if current is not None and current.membership_id == member.membership_id and current.actions == actions:
         return Result(True, f"{member.name} is already the coordinator with those actions")
     store.set_coordinator(room.id, member.membership_id, actions, who, actor.person_id)
@@ -1398,7 +1441,9 @@ def apply(cmd: Command, room: Room, actor: Actor, svc: "RoomService") -> Result:
         renamed = svc.rename_room(room, cmd.args[0], actor.who(svc.cfg.human_name))
         return Result(True, f"{room.name} renamed to {renamed.name}", done=True)
     if name == "help":
-        return Result(True, help_text(svc.talker is not None and svc.talker.available()))
+        # only an app that says they are off leaves the line out; one with none (no lifespan) is unchanged
+        hosted = svc.hosted_calls is None or svc.hosted_calls.on
+        return Result(True, help_text(svc.talker is not None and svc.talker.available(), hosted))
     if name == "who":
         return Result(True, svc.who_text(room))
     if name == "status":

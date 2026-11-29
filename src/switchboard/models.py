@@ -146,6 +146,7 @@ class Room:
     call_listen: bool = False  # every agent here listens on calls (§52.3)
     quiet: bool = False  # agents that join here join quiet (§50.1, #975)
     review_on_link: bool = False  # an agent's new PR or MR link asks for a review (§37.16, #816)
+    cloud_agents: bool = False  # a cloud agent may join here (§49.16, #1054): only a stored 1 is on
 
     @classmethod
     def from_row(cls, r: sqlite3.Row) -> "Room":
@@ -170,6 +171,7 @@ class Room:
             call_listen=bool(r["call_listen"]) if "call_listen" in r.keys() else False,
             quiet=bool(r["quiet"]) if "quiet" in r.keys() else False,
             review_on_link=bool(r["review_on_link"]) if "review_on_link" in r.keys() else False,
+            cloud_agents=r["cloud_agents"] == 1 if "cloud_agents" in r.keys() else False,
         )
 
     @property
@@ -436,10 +438,16 @@ class AgentTokenRow:
     revoked_at: float | None
     via: str = "token"  # how it was made: typed in Settings ("token"), or a browser sign-in ("oauth", §49.9)
     client_name: str | None = None  # a sign-in: what the agent called itself (a claim, cut to 80)
+    cloud: int = 0  # a cloud agent's token (§49.16, #1054): 1, set when it was made; anything else is not
 
     @classmethod
     def from_row(cls, r: sqlite3.Row) -> "AgentTokenRow":
         return cls(**{k: r[k] for k in r.keys()})
+
+    @property
+    def is_cloud(self) -> bool:
+        """A cloud agent's token: only a stored 1 says so (§49.16)."""
+        return self.cloud == 1
 
 
 @dataclass(frozen=True)

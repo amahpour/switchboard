@@ -69,13 +69,16 @@
   const HOPS_HINT = 'Pauses the room after this many agent messages in a row with none from a person. 0 means no limit.';
   const QUIET_HINT = 'Agents here wake only for messages addressed to them: from you, an @mention or a reply. ' +
     'Agents that join later are quiet too.';
+  // a room's cloud agents (§49.16, #1054): what letting them in means, in the room's wake dialog
+  const CLOUD_HINT = 'A chat app or another MCP client with a cloud agent token may join. Nothing wakes it: ' +
+    'it reads and posts only when its person asks. Off for every other room.';
 
   // harness key -> [avatar monogram, display name, avatar glyph (an ICONS name) shown instead,
   //                  a word written under the glyph on the Inspector's large avatar]
   const HARNESS = {
     claude: ['CC', 'Claude Code', 'bubble', 'Claude'], codex: ['CX', 'Codex'], devin: ['DV', 'Devin'],
     cursor: ['CU', 'Cursor'], opencode: ['OC', 'OpenCode', 'code', 'OC'], grok: ['GK', 'Grok Build'],
-    test: ['TS', 'Test'], unknown: ['??', 'Unknown'],
+    cloud: ['CL', 'Cloud agent'], test: ['TS', 'Test'], unknown: ['??', 'Unknown'],
   };
   const STATUS_WORD = {
     starting: 'Starting', idle: 'Idle', busy: 'Busy', 'waiting-approval': 'Waiting for approval', offline: 'Offline',
@@ -306,7 +309,7 @@
           updateCount();
           form.append(label, rulesInput, count);
         }
-        let budgetInput = null, hopsInput = null, quietBox = null, validWake = null;
+        let budgetInput = null, hopsInput = null, quietBox = null, cloudBox = null, validWake = null;
         if (options.kind === 'wake') {
           const init = options.initial || {};
           const budgetLabel = el('label', null, 'Wake budget per hour');
@@ -349,8 +352,14 @@
           // a quiet room (§50.1, #975): a plain checkbox, which Save types as the person's own /room quiet on|off
           const quiet = optionRow('app-dialog-quiet', 'Quiet room', QUIET_HINT, init.quiet === true);
           quietBox = quiet.box;
-          form.append(budgetLabel, budgetInput, budgetHint, hopsLabel, hopsInput, hopsHint, quiet.row,
-            wakeError);
+          form.append(budgetLabel, budgetInput, budgetHint, hopsLabel, hopsInput, hopsHint, quiet.row);
+          // cloud agents (§49.16, #1054): shown only while an admin has them on; Save types /room cloud on|off
+          if (typeof init.cloud === 'boolean') {
+            const cloud = optionRow('app-dialog-cloud', 'Cloud agents may join', CLOUD_HINT, init.cloud);
+            cloudBox = cloud.box;
+            form.append(cloud.row);
+          }
+          form.append(wakeError);
         }
         let voiceBox = null, listenBox = null;
         if (options.kind === 'calls') {
@@ -481,6 +490,7 @@
               answer = {
                 budget_per_hour: Number(budgetInput.value), hop_limit: Number(hopsInput.value), quiet: quietBox.checked,
               };
+              if (cloudBox) answer.cloud = cloudBox.checked;
             } else answer = true;
             dlg.close('action');
           });
@@ -910,6 +920,7 @@
     'grok:https': 'Grok Build over HTTPS: its Stop hook waits up to an hour for messages and wakes it, at most 7 times before you next type. After that, type in Grok to start listening again.',
     'devin:https': 'Devin hears idle mentions only while wait() is open. Stop reminders are capped; when they run out, type in Devin to restart listening.',
     'mcp-only': 'switchboard can’t wake it: it gets messages when it calls read() or wait()',
+    cloud: 'A cloud agent, pull only: nothing wakes it. It reads and posts when its person asks it to.',
   };
 
   function tierHow(m) {
@@ -3764,6 +3775,22 @@
     if (after) target.append(after);
   }
 
+  // /meeting without `mine` (#1051): a host may turn calls hosted on a person's machine off (§54), and the
+  // palette offers `mine` only when /api/me says they are on, so a page that hasn't heard yet offers it not
+  const MEETING_NO_MINE = {
+    args: '[<link>|leave]',
+    usage: '/meeting   /meeting <link>   leave   voice on|off   voice <name> <voice>   snapshot   share <file>|stop',
+    detail: 'The link is not kept. Voice lets agents speak with @call; a snapshot posts the shared screen; share shows a PNG or JPEG of this room in a Zoom call.',
+  };
+  let commandsNoMine = null;  // made once, so the highlighted row is kept across keystrokes (keepSel)
+  function paletteCommands() {
+    if (state.me && state.me.hosted_calls === true) return COMMANDS;
+    if (!commandsNoMine) {
+      commandsNoMine = COMMANDS.map(function (c) { return c.cmd === 'meeting' ? Object.assign({}, c, MEETING_NO_MINE) : c; });
+    }
+    return commandsNoMine;
+  }
+
   // What should be open for the text before the caret: the palette, the mention list, or nothing.
   function updatePopover() {
     const input = $('input');
@@ -3773,7 +3800,7 @@
     if (/^\/[a-z]*$/.test(v) && !v.startsWith('//')) {
       state.mentionIntent = false;
       const pre = v.slice(1);
-      const items = COMMANDS.filter(function (c) { return c.cmd.startsWith(pre); });
+      const items = paletteCommands().filter(function (c) { return c.cmd.startsWith(pre); });
       if (!items.length) return closePop();
       openPop({ kind: 'palette', items: items, sel: keepSel('palette', items), prefix: pre });
       return;
@@ -5570,7 +5597,48 @@
     state.agentTokenBusy = false;
     renderSettingsAgents(body);
     loadAgentTokens();
-    if (state.me && state.me.can_set_icons) buildNotConnectedSetting(panel);
+    if (state.me && state.me.can_set_icons) {
+      buildNotConnectedSetting(panel);
+      buildCloudAgentsSetting(panel, body);
+    }
+  }
+
+  // An admin's switch (§49.16, #1054): whether cloud agents may join at all. Off by default; off again ends every
+  // cloud agent in every room at once. A room still has to let them in, in its wake settings.
+  function buildCloudAgentsSetting(panel, tokensBody) {
+    panel.append(el('h3', null, 'Cloud agents'),
+      el('p', 'fine', 'A cloud agent is a chat app or another MCP client that reaches this switchboard over HTTPS'
+        + ' with a cloud agent token. Nothing wakes it: it reads and posts only when its person asks. It joins only'
+        + ' rooms that let cloud agents in, and every other room reads to it as no such room.'));
+    const row = el('label', 'check-row');
+    const box = el('input');
+    box.type = 'checkbox';
+    box.id = 'settings-cloud-on';
+    box.checked = !!(state.me && state.me.cloud_agents === true);
+    row.append(box, el('span', null, 'Let cloud agents join rooms that allow them'));
+    const note = el('p', 'fine', 'Turning this off ends every cloud agent in every room at once.');
+    note.id = 'settings-cloud-note';
+    const status = el('p', 'fine');
+    status.id = 'settings-cloud-status';
+    status.setAttribute('role', 'status');
+    const save = btn('btn btn-primary', 'Save');
+    save.id = 'settings-cloud-save';
+    panel.append(row, note, status, save);
+    box.addEventListener('change', function () { status.textContent = ''; status.classList.remove('bad'); });
+    save.addEventListener('click', async function () {
+      status.classList.remove('bad');
+      try {
+        const res = await api('PUT', '/api/settings/cloud-agents', { on: box.checked });
+        box.checked = res.on === true;
+        if (state.me) state.me.cloud_agents = res.on === true;
+        status.textContent = res.on ? 'Saved. Cloud agents may join rooms that allow them.'
+          : 'Saved. Cloud agents are off' + (res.ended ? ': ' + plural(res.ended, 'cloud agent', 'cloud agents') + ' left.' : '.');
+        renderSettingsAgents(tokensBody);
+      } catch (e) {
+        status.textContent = String(e.message || e);
+        status.classList.add('bad');
+      }
+    });
   }
 
   // An admin's setting (#814, §49.14): after how many days not connected a session is removed from its rooms.
@@ -5698,9 +5766,20 @@
     if (full) make.title = 'you have ' + list.max + ' already: revoke one first';
     row.append(input, make);
     form.append(label, row);
+    // a cloud agent's token (§49.16): offered only while an admin has cloud agents on
+    let cloudBox = null;
+    if (state.me && state.me.cloud_agents === true) {
+      const cloud = optionRow('agent-token-cloud', 'For a cloud agent',
+        'A chat app or another MCP client, not a coding agent. It joins only rooms that let cloud agents in.',
+        state.agentTokenCloud === true);
+      cloudBox = cloud.box;
+      cloudBox.dataset.focus = 'agent-token-cloud';
+      cloudBox.addEventListener('change', function () { state.agentTokenCloud = cloudBox.checked; });
+      form.append(cloud.row);
+    }
     form.addEventListener('submit', function (ev) {
       ev.preventDefault();
-      makeAgentToken(input.value);
+      makeAgentToken(input.value, !!(cloudBox && cloudBox.checked));
     });
     card.append(form);
     const out = el('div', 'fine passkey-result');
@@ -5735,7 +5814,8 @@
     const main = el('div', 'agent-token-main');
     const used = t.last_used_at ? 'last used ' + ago(t.last_used_at) : 'never used';
     // a browser sign-in (§49.9) says which agent it was; the name is the agent's own claim
-    const how = t.via === 'oauth' ? 'signed in from ' + (t.client || 'an agent') + ' · ' : '';
+    const how = t.via === 'oauth' ? 'signed in from ' + (t.client || 'an agent') + ' · '
+      : t.cloud === true ? 'cloud agent · ' : '';
     main.append(el('span', 'agent-token-device', t.device),
       el('span', 'agent-token-meta', how + 'made ' + stamp(t.created_at) + ' · ' + used));
     li.append(main);
@@ -5811,10 +5891,29 @@
     head.append(icon('key'), el('span', 'passkey-title', 'The token for ' + t.device));
     card.append(head);
     card.append(el('p', 'fine', 'Copy it now: it is shown only this once. Keep it like a password:'
-      + ' whoever has it can speak in your rooms as your agents on ' + t.device + '.'));
+      + (t.cloud ? ' whoever has it can speak as your cloud agent ' + t.device + ' in the rooms that let cloud agents in.'
+        : ' whoever has it can speak in your rooms as your agents on ' + t.device + '.')));
     card.append(copyLine('agent-token', t.token, 'agent-token-value', 'agent-token-copy'));
-    card.append(connectSteps(t));
+    card.append(t.cloud ? cloudConnectSteps(t) : connectSteps(t));
     return card;
+  }
+
+  // Connect a cloud agent (§49.16): the MCP server's address and the header its client sends. It is pull only.
+  function cloudConnectSteps(t) {
+    const box = el('div', 'agent-connect');
+    box.id = 'agent-connect';
+    box.append(el('h4', 'agent-connect-title', 'Connect the cloud agent ' + t.device));
+    const step = el('div', 'agent-connect-step');
+    step.id = 'agent-connect-cloud';
+    step.append(el('p', null, 'Add an MCP server to the client, at this address, over Streamable HTTP. It must reach'
+      + ' this switchboard over HTTPS from where it runs.'));
+    step.append(copyLine('agent-connect-cloud-url', location.origin + '/mcp', 'agent-connect-cloud-url'));
+    step.append(el('p', null, 'Have it send the token as a bearer token, in this header:'));
+    step.append(copyLine('agent-connect-cloud-header', 'Authorization: Bearer ' + t.token, 'agent-connect-cloud-header'));
+    step.append(el('p', null, 'Nothing wakes a cloud agent. Ask it to join a room that lets cloud agents in, and to'
+      + ' read or post there when you want it to.'));
+    box.append(step);
+    return box;
   }
 
   // Connect an agent on that device: one line to run in each harness, and what it asks for
@@ -5871,7 +5970,7 @@
 
   const DEVICE_NAME = /^[a-z][a-z0-9-]{0,23}$/;  // models.HOST_RE: a device is a host
 
-  async function makeAgentToken(raw) {
+  async function makeAgentToken(raw, cloud) {
     const device = String(raw || '').trim().toLowerCase();
     if (!DEVICE_NAME.test(device)) {
       state.agentTokenMsg = { text: 'A device’s name looks like work-laptop: a letter first, then letters, digits or dashes, at most 24.', bad: true };
@@ -5883,12 +5982,14 @@
     state.agentTokenBusy = true;
     state.agentTokenMsg = null;
     renderSettingsAgents();
-    const call = function () { return api('POST', '/api/agent-tokens', { device: device }); };
+    const body = cloud ? { device: device, cloud: true } : { device: device };
+    const call = function () { return api('POST', '/api/agent-tokens', body); };
     try {
       const res = await ((state.me || {}).hosted ? withFreshCheck(call) : call());
       state.agentTokenBusy = false;
       state.agentTokenDraft = '';
-      state.newAgentToken = { device: res.device, token: res.token };
+      state.agentTokenCloud = false;
+      state.newAgentToken = { device: res.device, token: res.token, cloud: res.cloud === true };
       state.copiedCmd = null;
       state.focusAfter = 'agent-token-copy';
       await loadAgentTokens();
@@ -9255,7 +9356,9 @@
     const answer = await openDialog({
       kind: 'wake', title: 'Wake settings for ' + r.name,
       body: 'What wakes the agents in this room. Both limits are off at 0.',
-      initial: { budget_per_hour: s.budget_per_hour || 0, hop_limit: s.hop_limit || 0, quiet: s.quiet === true },
+      initial: Object.assign({ budget_per_hour: s.budget_per_hour || 0, hop_limit: s.hop_limit || 0, quiet: s.quiet === true },
+        // the room's cloud-agents switch, offered only while an admin has cloud agents on (§49.16)
+        state.me && state.me.cloud_agents === true ? { cloud: s.cloud_agents === true } : {}),
       action: 'Save',
     });
     if (!answer) return;
@@ -9264,6 +9367,9 @@
         { budget_per_hour: answer.budget_per_hour, hop_limit: answer.hop_limit });
       // only a change is sent, as the command a person would type, so the broker checks the role (§50.1)
       if (answer.quiet !== (s.quiet === true)) await submitText('/room quiet ' + (answer.quiet ? 'on' : 'off'));
+      if (typeof answer.cloud === 'boolean' && answer.cloud !== (s.cloud_agents === true)) {
+        await submitText('/room cloud ' + (answer.cloud ? 'on' : 'off'));
+      }
     } catch (e) {
       await openDialog({ kind: 'notice', title: 'Wake settings not saved', body: String(e.message || e), action: 'Close' });
     }

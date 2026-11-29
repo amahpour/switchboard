@@ -600,7 +600,7 @@ def test_a_cut_item_is_notified_not_delivered_and_read_shows_it_whole(w: World) 
     p, m = w.agent("claude-1", harness="claude", status="busy", hooks=True)
     long = w.human("y" * 3001)  # above the 3,000-char addressed-message limit
     out = w.hook(p, "PostToolUse", ok=True)
-    assert "1501 more chars; read() shows full" in out.text
+    assert "1501 more chars; " in out.text and "shows it whole)" in out.text
     w.actions += w.engine.on_hook_ack(out.batch_id, out.ack)
     d = w.delivery(m, long)
     assert d["state"] == "pending" and d["notified_at"] is not None  # seen in part: pull-only now
@@ -614,7 +614,7 @@ def test_addressed_inline_message_is_in_context_without_read(w: World) -> None:
     p, m = w.agent("claude-1", harness="claude", status="busy", hooks=True)
     msg = w.human("y" * 3000)
     out = w.hook(p, "PostToolUse", ok=True)
-    assert "y" * 3000 in out.text and "read() shows full" not in out.text
+    assert "y" * 3000 in out.text and "shows it whole" not in out.text
     w.actions += w.engine.on_hook_ack(out.batch_id, out.ack)
     assert w.delivery(m, msg)["state"] == "in_context"
 

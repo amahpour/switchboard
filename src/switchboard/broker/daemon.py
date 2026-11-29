@@ -168,7 +168,8 @@ def run_foreground(
 ) -> int:
     import uvicorn
 
-    from switchboard.broker.app import create_app, default_peer_policy
+    from switchboard.broker import oidc
+    from switchboard.broker.app import RESET_OWNER_ENV, create_app, default_peer_policy
 
     listen = cfg.listen if listen is None else listen
     public_url = cfg.public_url if public_url is None else public_url
@@ -178,44 +179,49 @@ def run_foreground(
         print(f"switchboard: {e}", file=sys.stderr)
         return 1
     os.umask(0o077)
-    paths.ensure()
+    from switchboard import backup, homelock
     from switchboard.broker import proc
 
-    proc.pin_home_btime(paths)  # before the pidfile records this process's start
-    lock_fd = os.open(paths.lockfile, os.O_RDWR | os.O_CREAT, 0o600)
+    def pin_btime() -> None:
+        proc.pin_home_btime(paths)  # before the pidfile records this process's start
+
+    def restored_note(restored: backup.Restored) -> None:
+        log.warning("restored archive; previous data kept in %s", restored.previous.name)
+        if restored.warning:
+            log.warning("%s", restored.warning)
+            print(f"switchboard: {restored.warning}", file=sys.stderr)
+
+    # The lock, the directories, a pending restore and the database created or migrated (after a
+    # verified backup, DESIGN.md §27.6; or a Postgres store reached and brought to the schema's head,
+    # §4.4) happen in homelock.prepare: under the single-instance lock
+    # and before anything listens, with a refusal on stderr (broker.out, which `switchboard start`
+    # shows) and not only in broker.log. The lifespan then finds the database current. A store URL
+    # this release can't run is refused first, before the home is touched.
+    from switchboard import store_engine
+
     try:
-        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        os.close(lock_fd)
-        print("switchboard: another broker already runs from this home", file=sys.stderr)
+        store_engine.check_start(cfg.store_url, paths.db)
+    except store_engine.StoreURLError as e:
+        print(f"switchboard: {e}", file=sys.stderr)
         return 1
     try:
-        setup_logging(paths, stdout=log_stdout)
-        # Create the database, or migrate a version-1 one (after a verified backup,
-        # DESIGN.md §27.6), or reach a Postgres store and bring its schema to head (§4.4), here: under
-        # the single-instance lock and before anything listens, with a refusal on stderr (broker.out,
-        # which `switchboard start` shows) and not only in broker.log. The lifespan then finds it current.
-        from switchboard import backup, store_engine, store_open
-
-        try:
-            store_engine.check_start(cfg.store_url, paths.db)
-        except store_engine.StoreURLError as e:
-            log.error("store refused: %s", e)
-            print(f"switchboard: {e}", file=sys.stderr)
-            return 1
-        try:
-            hostname = (public or WebOrigin.local(cfg.port)).hostname
-            restored = backup.restore_pending(paths, hostname, store_url=cfg.store_url)
-            if restored:
-                log.warning("restored archive; previous data kept in %s", restored.previous.name)
-                if restored.warning:
-                    log.warning("%s", restored.warning)
-                    print(f"switchboard: {restored.warning}", file=sys.stderr)
-            store_open.prepare(cfg.store_url, paths.db)
-        except (db.SchemaError, backup.BackupError, store_engine.StoreURLError) as e:
-            log.error("database refused: %s", e)
-            print(f"switchboard: {e}", file=sys.stderr)
-            return 1
+        home = homelock.prepare(
+            paths,
+            (public or WebOrigin.local(cfg.port)).hostname,
+            before_lock=pin_btime,
+            after_lock=lambda: setup_logging(paths, stdout=log_stdout),
+            on_restored=restored_note,
+            from_another_server=os.environ.get(backup.ANOTHER_SERVER_ENV) == "1",
+            store_url=cfg.store_url,
+        )
+    except homelock.HomeBusy:
+        print("switchboard: another broker already runs from this home", file=sys.stderr)
+        return 1
+    except (db.SchemaError, backup.BackupError, store_engine.StoreURLError) as e:
+        log.error("database refused: %s", e)
+        print(f"switchboard: {e}", file=sys.stderr)
+        return 1
+    try:
         want = cfg.port if port is None else port
         try:
             tcp = loopback_listener(want) if listen == LOOPBACK else tcp_listener(listen, want)
@@ -225,8 +231,25 @@ def run_foreground(
         actual = tcp.getsockname()[1]
         origin = public or WebOrigin.local(actual)
         _write_pidfile(paths)
+        # what the app may not read itself (#1019): the environment, and where the admin's one-time
+        # password goes. Both are read here, once, for the one broker this process runs.
+        oidc_config = None
+        if origin.public:
+            try:
+                oidc_config = oidc.from_env()
+            except ValueError as e:
+                log.warning("Sign in with Google is off: %s", e)
         app = create_app(
-            paths, cfg, default_peer_policy(cfg, test_trust_uds), test_mode, port=actual, web_origin=origin
+            paths,
+            cfg,
+            default_peer_policy(cfg, test_trust_uds),
+            test_mode,
+            port=actual,
+            web_origin=origin,
+            reset_owner=os.environ.get(RESET_OWNER_ENV) or None,
+            oidc_config=oidc_config,
+            claim_out=lambda line: print(line, flush=True),
+            claim_where="on stdout",
         )
         server = BrokerServer(
             uvicorn.Config(
@@ -268,7 +291,7 @@ def run_foreground(
                 paths.pidfile.unlink()
             except FileNotFoundError:
                 pass
-        os.close(lock_fd)
+        home.release()
 
 
 # --------------------------------------------------------------------- start

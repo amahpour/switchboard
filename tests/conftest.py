@@ -29,6 +29,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import gc
 import os
 import shutil
@@ -523,6 +524,7 @@ class InProcBroker:
         test_mode: bool = True,
         clock: Any = None,
         web_origin: Any = None,
+        app_kw: dict[str, Any] | None = None,
     ):
         from switchboard.broker.peer import AllowAllHumans
         from switchboard.paths import Paths
@@ -536,6 +538,7 @@ class InProcBroker:
         # a broker.auth.WebOrigin: a public URL (DESIGN.md §30); or a callable of the bound port,
         # for a public URL that must name it (http://sb.localhost:<port>, the e2e passkey tests)
         self.web_origin = web_origin
+        self.app_kw = dict(app_kw or {})  # what a host gives create_app besides (``host``, ``hosted_calls``)
         self.port = 0
         self.app: Any = None
         self.server: Any = None
@@ -550,7 +553,8 @@ class InProcBroker:
     def start(self) -> "InProcBroker":
         import uvicorn
 
-        from switchboard.broker.app import create_app
+        from switchboard.broker import oidc
+        from switchboard.broker.app import RESET_OWNER_ENV, create_app
         from switchboard.broker.daemon import loopback_listener
         from switchboard.broker.restarts import BrokerServer
 
@@ -558,6 +562,11 @@ class InProcBroker:
         self.port = tcp.getsockname()[1]
         self.tcp = tcp
         origin = self.web_origin(self.port) if callable(self.web_origin) else self.web_origin
+        # the daemon's part (#1019): it reads the environment and hands what it read to the app
+        oidc_config = None
+        if origin is not None and origin.public:
+            with contextlib.suppress(ValueError):
+                oidc_config = oidc.from_env()
         self.app = create_app(
             self.paths,
             self.cfg,
@@ -566,6 +575,9 @@ class InProcBroker:
             port=self.port,
             clock=self.clock,
             web_origin=origin,
+            reset_owner=os.environ.get(RESET_OWNER_ENV) or None,
+            oidc_config=oidc_config,
+            **self.app_kw,
         )
         self.server = BrokerServer(
             uvicorn.Config(

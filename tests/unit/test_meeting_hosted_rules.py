@@ -84,7 +84,14 @@ class World:
         self.cfg = Config(human_name="alice").replace(meeting=MeetingCfg(max_calls=max_calls))
         self.store = Store(db.open_db(tmp_path / "h.db"), clock)
         self.service = Service(self.store, self.cfg)
-        self.state = SimpleNamespace(store=self.store, service=self.service, clock=clock, cfg=self.cfg)
+        self.state = SimpleNamespace(
+            store=self.store,
+            service=self.service,
+            clock=clock,
+            cfg=self.cfg,
+            open_calls=self.store.count_open_meetings,
+            hosted_calls_on=True,  # what create_app sets when its host says nothing (#1051)
+        )
         self.calls = HostedCalls(self.state)  # type: ignore[arg-type]
         self.build = self.store.create_room("#build", "alice", 60, 30)
         self.uploads = self.store.create_room("#uploads", "alice", 60, 30)

@@ -30,6 +30,7 @@ class Subscriber:
         self.q: asyncio.Queue[Any] = asyncio.Queue(maxsize=QUEUE_MAX)
         self.closed = False
         self.sid_hash: str | None = None
+        self.close_code = 1008  # what a WebSocket is closed with: a shutdown says 1012 (lifecycle.py)
 
     def wants(self, kind: str, room: str | None) -> bool:
         if self.closed or kind not in self.kinds:
@@ -89,7 +90,7 @@ class WsSubscriber(Subscriber):
             while True:
                 item = await self.q.get()
                 if item is None:
-                    await close(1008)
+                    await close(self.close_code)
                     return
                 await send_text(json.dumps(item, ensure_ascii=False))
         except asyncio.CancelledError:
@@ -263,10 +264,12 @@ class Hub:
                 n += 1
         return n
 
-    def close_all(self) -> None:
+    def close_all(self, code: int = 1008) -> None:
+        """Close every subscriber; a WebSocket with ``code`` (a shutdown's drain passes 1012)."""
         for h in list(self._members_pending.values()) + list(self._settings_pending.values()):
             h.cancel()
         self._members_pending.clear()
         self._settings_pending.clear()
         for sub in list(self.subs):
+            sub.close_code = code
             self.remove(sub)

@@ -3,7 +3,7 @@
 On Postgres every statement is a network round trip, and the broker calls its store synchronously on its
 one event loop, so a say that sends 100 statements holds the loop for 100 round trips (the spike's numbers
 are in #1029). The round trips were cut (a lone statement in autocommit, ``store_engine.PostgresStatements``;
-the operation's cache, ``Store.operation``), and this holds them there: an agent's say, read and wait, a
+a step's cache, ``Store.step``), and this holds them there: an agent's say, read and wait, a
 hook, and a person's post, each counted alone in a quiet broker. A change that adds a statement to one of
 them fails here, and says by how many; a change that removes some lowers its budget (the numbers only go
 down).

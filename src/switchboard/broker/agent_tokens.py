@@ -11,6 +11,8 @@ locally (#380).
 - Making one grants access, so on a hosted broker it needs a password or passkey check in the
   last five minutes (§31.6). Revoking one, or removing its person, only takes access away and
   needs no check.
+- A cloud agent's token (§49.16, #1054) is made the same way with ``cloud`` ticked, only while an admin has
+  cloud agents on. It is only ever a cloud agent's: no hook route, listener key or hosted call takes it.
 - A browser sign-in (§49.9, #386) makes the same token: ``make_signin`` is ``make`` for an agent that
   proved itself with OAuth. It is one live token per device like any other, listed beside the
   typed ones with the name the agent gave itself, and revoked the same way.
@@ -22,6 +24,7 @@ import re
 import secrets
 from typing import TYPE_CHECKING, Any
 
+from switchboard.broker import cloud_agents
 from switchboard.broker.auth import sha256_hex
 from switchboard.broker.service import ServiceError
 from switchboard.models import AgentTokenRow, valid_host
@@ -53,6 +56,7 @@ def summary(row: AgentTokenRow) -> dict[str, Any]:
         "last_used_at": row.last_used_at,
         "via": row.via,
         "client": row.client_name,
+        "cloud": row.is_cloud,  # a cloud agent's (§49.16)
     }
 
 
@@ -71,10 +75,15 @@ def device_name(value: Any) -> str:
     return name
 
 
-def make(state: "BrokerState", person_id: int | None, device: Any, by: str) -> dict[str, Any]:
+def make(
+    state: "BrokerState", person_id: int | None, device: Any, by: str, *, cloud: bool = False
+) -> dict[str, Any]:
     """A new token for ``person_id``'s device: its listing, and the token itself, this once. The
-    caller checked the session (and, on a hosted broker, the fresh check)."""
-    return _create(state, person_id, device, by, "token", None)
+    caller checked the session (and, on a hosted broker, the fresh check). ``cloud``: a cloud agent's
+    (§49.16), refused while an admin has cloud agents off."""
+    if cloud and not cloud_agents.enabled(state.store):
+        raise ServiceError("forbidden", cloud_agents.OFF)
+    return _create(state, person_id, device, by, "token", None, cloud=cloud)
 
 
 def make_signin(
@@ -111,16 +120,19 @@ def _create(
     by: str,
     via: str,
     client_name: str | None,
+    *,
+    cloud: bool = False,
 ) -> dict[str, Any]:
     name = device_name(device)
     free(state, person_id, name)
     token = new_token()
-    row = state.store.agent_token_add(person_id, name, token_hash(token), via, client_name)
+    row = state.store.agent_token_add(person_id, name, token_hash(token), via, client_name, cloud=cloud)
     if row is None:  # lost a race for the name between the check and the insert
         free(state, person_id, name)
         raise ServiceError("conflict", f"{name} is taken: pick another name")
     state.store.add_event(
-        "agent_tokens", data={"what": "add", "device": name, "by": by, "via": via, "client": client_name}
+        "agent_tokens",
+        data={"what": "add", "device": name, "by": by, "via": via, "client": client_name, "cloud": cloud},
     )
     return {**summary(row), "token": token}
 

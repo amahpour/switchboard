@@ -195,7 +195,7 @@ ROOM_PAUSE = text("UPDATE rooms SET paused=1, paused_reason=:reason WHERE id=:id
 ROOM_UNPAUSE = text("UPDATE rooms SET paused=0, paused_reason=NULL, hop_count=0 WHERE id=:id")
 ROOM_SET_FLAG = {
     col: text(f"UPDATE rooms SET {col}=:on WHERE id=:id AND {col}!=:on")
-    for col in ("call_voice", "call_listen", "quiet", "review_on_link")
+    for col in ("call_voice", "call_listen", "quiet", "review_on_link", "cloud_agents")
 }
 ROOM_QUIET_MEMBERS = text(
     "UPDATE memberships SET quiet=1 WHERE room_id=:room AND left_at IS NULL AND quiet=0 RETURNING id"
@@ -938,8 +938,9 @@ MEMBERSHIP_KICKED = text(
 # NULL person_id is the owner: ``IS ?`` is two statements, since Postgres can't type a bind only compared
 # with NULL. A live device name or a hash held already is no row (``agent_tokens_device``, the unique hash)
 AGENT_TOKEN_INSERT = text(
-    "INSERT INTO agent_tokens(person_id, device, token_hash, created_at, via, client_name)"
-    " VALUES(:person, :device, :token_hash, :now, :via, :client_name) ON CONFLICT DO NOTHING RETURNING *"
+    "INSERT INTO agent_tokens(person_id, device, token_hash, created_at, via, client_name, cloud)"
+    " VALUES(:person, :device, :token_hash, :now, :via, :client_name, :cloud)"
+    " ON CONFLICT DO NOTHING RETURNING *"
 )
 AGENT_TOKEN_BY_ID = text("SELECT * FROM agent_tokens WHERE id=:id")
 AGENT_TOKENS_OF_OWNER = text(
@@ -1133,6 +1134,7 @@ STORED_FILE_NAMED = text(
 BACKUP_FILES = text("SELECT id, size, sha256 FROM files WHERE state='stored' ORDER BY id LIMIT :n")
 FILE_IDS_OF_ROOM = text("SELECT id FROM files WHERE room_id=:room")
 ROOM_STORED_BYTES = text("SELECT COALESCE(SUM(size), 0) FROM files WHERE room_id=:room AND state='stored'")
+STORED_FILE_BYTES = text("SELECT COALESCE(SUM(size), 0) FROM files WHERE state='stored'")
 GRANT_INSERT = text(
     "INSERT INTO file_grants(token_hash, file_id, kind, expires_at, membership_id)"
     " VALUES(:token_hash, :file, :kind, :expires_at, :membership)"
@@ -2214,6 +2216,10 @@ class Store:
         """Set whether an agent's new pull or merge request link asks for a review (§37.16, #816). True
         when that changed it."""
         return self._set_room_flag(room_id, "review_on_link", on)
+
+    def set_room_cloud_agents(self, room_id: int, on: bool) -> bool:
+        """Set whether a cloud agent may join the room (§49.16, #1054). True when that changed it."""
+        return self._set_room_flag(room_id, "cloud_agents", on)
 
     def set_budget(self, room_id: int, remaining: int) -> Room:
         if remaining < 0:
@@ -3423,6 +3429,14 @@ class Store:
         with self.sql.tx():
             self.sql.run(META_SET, {"key": key, "value": value})
 
+    INSTANCE_KEY = "instance_id"
+
+    def instance_id(self) -> str | None:
+        """This home's immutable instance id (§57.3), or None before ``db.ensure_instance_id`` ran (a
+        database an older release made)."""
+        v = self.meta_get(self.INSTANCE_KEY)
+        return v if v and re.fullmatch(r"[0-9a-f]{32}", v) else None
+
     def meta_delete(self, key: str) -> None:
         with self.sql.tx():
             self.sql.run(META_DELETE, {"key": key})
@@ -3714,12 +3728,16 @@ class Store:
         token_hash: str,
         via: str = "token",
         client_name: str | None = None,
+        *,
+        cloud: bool = False,
     ) -> AgentTokenRow | None:
         """A new live token for ``device``, or None when a live one has that name already. ``via`` is
         how it was made: ``token`` (typed in Settings) or ``oauth`` (a browser sign-in, §49.9, with
-        the name the agent gave itself)."""
+        the name the agent gave itself). ``cloud``: a cloud agent's token (§49.16), only ever typed."""
         if not valid_host(device) or len(token_hash) != 64 or via not in ("token", "oauth"):
             raise ValueError("an agent token needs a device name and a sha256")
+        if cloud and via != "token":
+            raise ValueError("a cloud agent's token is made in Settings, never by a sign-in")
         with self.sql.tx():
             r = self.sql.one(
                 AGENT_TOKEN_INSERT,
@@ -3730,6 +3748,7 @@ class Store:
                     "now": self.clock.now(),
                     "via": via,
                     "client_name": client_name,
+                    "cloud": 1 if cloud else 0,
                 },
             )
         return AgentTokenRow.from_row(r) if r is not None else None
@@ -5330,6 +5349,11 @@ class Store:
 
     def file_ids_of_room(self, room_id: int) -> list[str]:
         return [r[0] for r in self.sql.all(FILE_IDS_OF_ROOM, {"room": room_id})]
+
+    def stored_file_bytes(self) -> int:
+        """Every stored attachment's bytes, in every room: what a backup copies (§57.1)."""
+        # int(): SUM of a BIGINT is Postgres's NUMERIC, a Decimal here
+        return int(self.sql.all(STORED_FILE_BYTES, {})[0][0])
 
     def room_stored_bytes(self, room_id: int) -> int:
         # int(): SUM of a BIGINT is Postgres's NUMERIC, a Decimal here

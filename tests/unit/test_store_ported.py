@@ -91,6 +91,7 @@ PORTED = {
     "webhook_sent_keys", "webhook_keep_sent", "webhook_remove",
     # files and their grants
     "file_insert", "file_get", "stored_file_named", "backup_files", "file_ids_of_room", "room_stored_bytes",
+    "stored_file_bytes",
     "grant_insert", "grant_get", "grant_use", "bind_files", "bind_file_refs", "files_by_message",
     "files_for_message", "file_mark_stored", "delete_file", "files_for_sweep", "delete_expired_grants",
     # the report's Codex holds; whiteboards

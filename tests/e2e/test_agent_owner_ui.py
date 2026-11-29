@@ -145,6 +145,9 @@ def open_page(ui: UI, world: Hosted, cookie: str | None = None, **options: Any) 
     page.goto(world.origin + "/")
     expect(page.locator("#st-conn")).to_have_text("Connected")
     tab = page.locator(f'#tabs .room[data-room="{ROOM}"]')
+    tab.or_(page.locator("#rooms-toggle")).filter(
+        visible=True
+    ).first.wait_for()  # the sidebar draws late (#1042)
     if not tab.is_visible():  # a phone keeps the rooms in a drawer
         page.click("#rooms-toggle")
     tab.click()

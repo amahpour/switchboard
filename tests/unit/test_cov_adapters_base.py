@@ -399,6 +399,7 @@ def test_the_engine_builds_one_adapter_per_https_harness_and_the_test_agent() ->
         HTTPS_DEVIN,
         HTTPS_GROK,
         HTTPS_OPENCODE,
+        "cloud",  # a cloud agent, which nothing wakes (§49.16)
         "unknown",
         "test",
     }

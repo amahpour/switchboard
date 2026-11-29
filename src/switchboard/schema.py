@@ -129,6 +129,8 @@ ROOMS = sa.Table(
     sa.Column("call_listen", INT, nullable=False, server_default=sa.text("0")),
     sa.Column("review_on_link", INT, nullable=False, server_default=sa.text("0")),
     sa.Column("quiet", INT, nullable=False, server_default=sa.text("0")),
+    # cloud agents may join (§49.16, schema 67): off unless a person in the room turned it on
+    sa.Column("cloud_agents", INT, nullable=False, server_default=sa.text("0")),
     check("length(rules_text) <= 2000"),
     check("rules_version >= 1"),
     check("private IN (0, 1)"),
@@ -136,6 +138,7 @@ ROOMS = sa.Table(
     check("call_listen IN (0, 1)"),
     check("review_on_link IN (0, 1)"),
     check("quiet IN (0, 1)"),
+    check("cloud_agents IN (0, 1)"),
 )
 
 PARTICIPANTS = sa.Table(
@@ -165,7 +168,7 @@ PARTICIPANTS = sa.Table(
     sa.Column("status_line", TEXT),
     sa.Column("status_line_at", REAL),
     sa.UniqueConstraint("harness", "session_key"),
-    check("harness IN ('claude','codex','cursor','devin','opencode','grok','test','unknown')"),
+    check("harness IN ('claude','codex','cursor','devin','opencode','grok','cloud','test','unknown')"),
     check("status IN ('starting','idle','busy','waiting-approval','offline')"),
     check("approval_mode IN ('bypass','prompting','unknown')"),
 )
@@ -519,10 +522,13 @@ AGENT_TOKENS = sa.Table(
     sa.Column("revoked_at", REAL),
     sa.Column("via", TEXT, nullable=False, server_default=sa.text("'token'")),
     sa.Column("client_name", TEXT),
+    # a cloud agent's token (§49.16, schema 67): only ever that, and never a coding agent's
+    sa.Column("cloud", INT, nullable=False, server_default=sa.text("0")),
     check("length(device) BETWEEN 1 AND 24"),
     check("length(token_hash) = 64"),
     check("via IN ('token', 'oauth')"),
     check("client_name IS NULL OR length(client_name) <= 80"),
+    check("cloud IN (0, 1)"),
 )
 sa.Index("agent_tokens_device", AGENT_TOKENS.c.device, unique=True, **where("revoked_at IS NULL"))
 

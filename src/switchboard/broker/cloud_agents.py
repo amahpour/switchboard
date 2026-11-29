@@ -1,0 +1,68 @@
+"""Cloud agents (DESIGN.md §49.16, #1054): an MCP client that is none of the six coding-agent harnesses,
+such as a chat app's connector or a scheduled cloud task, in a room, pull only.
+
+Three things must all say yes before one is let in, and each is off unless it says exactly yes:
+
+- **the admin switch**, a ``broker_settings`` row (``KEY``): only the value ``"on"`` is on, so a missing or
+  unknown value is off;
+- **the token**, made in Settings as a cloud agent's (``agent_tokens.cloud``, only a stored 1): its identity.
+  One token is one agent, since a client's MCP session id changes when it reconnects. A cloud token is only
+  ever a cloud agent: on ``/mcp`` it is classified ``cloud`` whatever its client says it is, and no hook
+  route, listener key or hosted call takes it;
+- **the room**, which a person opted in (``rooms.cloud_agents``): to a cloud agent, any other room reads as
+  no such room.
+
+It is pull only: no hook, no listener, no wake. It hears through ``wait()`` (held at most ``WAIT_CAP_S``),
+``read()`` and what ``say()`` answers. Its text is an agent's (``sender_kind='agent'``), never a person's.
+Turning either switch off ends the cloud agents' memberships it covers at once (``end``), and every call
+checks both switches again, so nothing that was let in outlives a no.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:  # pragma: no cover
+    from switchboard.broker.app import BrokerState
+    from switchboard.models import AgentTokenRow, Room
+
+HARNESS = "cloud"  # a cloud agent's participants: never a harness a client can claim (``agent_http.CLIENTS``)
+KEY = "cloud_agents"  # the admin switch's ``broker_settings`` row
+ON = "on"
+# The longest a cloud agent's wait() is held: under the 30 s that common reverse proxies, load balancers and
+# hosted clients cut a quiet request at (#479's design note), so a wait ends with an answer, not a cut line.
+WAIT_CAP_S = 25
+# what a membership a switch ended says (``agents.ENDED_WHY``), and the room's leave line
+ENDED = "cloud_off"
+OFF = "cloud agents are off on this switchboard: an admin turns them on in Settings, Agents"
+NOT_CLOUD = (
+    "this token is a coding agent's, not a cloud agent's: a person makes a cloud agent's token in Settings,"
+    " Agents, with Cloud agent ticked"
+)
+
+
+def enabled(store: Any) -> bool:
+    """The admin switch: on only when its row says exactly ``"on"`` (a missing or unknown value is off)."""
+    return store.setting_get(KEY) == ON
+
+
+def room_open(store: Any, room: "Room") -> bool:
+    """Whether a cloud agent may be in ``room`` now: the admin switch and the room's own, both on."""
+    return room.cloud_agents is True and enabled(store)
+
+
+def is_cloud(token: "AgentTokenRow | None") -> bool:
+    return token is not None and token.is_cloud
+
+
+def set_enabled(state: "BrokerState", on: bool, by: str) -> int:
+    """Turn the admin switch on or off. Off ends every cloud agent's membership; how many ended."""
+    state.store.setting_set(KEY, ON if on else "off")
+    state.store.add_event("cloud_agents", data={"what": "admin", "on": on, "by": by})
+    return 0 if on else end(state, None)
+
+
+def end(state: "BrokerState", room_id: int | None) -> int:
+    """End the cloud agents' memberships of one room (``room_id``) or of every room (None), each with a leave
+    line in its room: a switch said no. How many ended."""
+    return state.service.end_cloud(room_id, ENDED)

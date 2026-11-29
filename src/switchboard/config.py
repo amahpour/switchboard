@@ -305,6 +305,16 @@ class NotifyCfg:
 
 
 @dataclass(frozen=True)
+class WebCfg:
+    """[web] (DESIGN.md §30.2, #1022): ``host_cookies`` names the session, browser-binding and ceremony
+    cookies ``__Host-<name>`` (``Secure``, ``Path=/``, no ``Domain``) when the origin is https, so a sibling
+    host under the same parent domain can't set a cookie of the same name over them. Off by default; it
+    does nothing on a desktop http origin, where the browser would refuse a ``__Host-`` cookie."""
+
+    host_cookies: bool = False
+
+
+@dataclass(frozen=True)
 class Config:
     human_name: str = field(default_factory=default_human_name)
     # SWITCHBOARD_HUMAN_NAME set it: then it wins over a rename in Settings too (#114, §41)
@@ -329,8 +339,18 @@ class Config:
     meeting: MeetingCfg = field(default_factory=MeetingCfg)
     notify: NotifyCfg = field(default_factory=NotifyCfg)
     files: FilesCfg = field(default_factory=FilesCfg)
+    web: WebCfg = field(default_factory=WebCfg)
     # the retired keys the file had (``section.key``), ignored: reported once when the broker starts
     retired: tuple[str, ...] = ()
+
+    @classmethod
+    def explicit(cls, human_name: str, **fields: Any) -> "Config":
+        """A ``Config`` from the values given, reading neither the environment nor the login name
+        (§3.3, #1038): for a host that builds settings for each home it runs. ``human_name`` is
+        required and checked as ``config.toml``'s is; ``fields`` are ``Config``'s other fields."""
+        if not isinstance(human_name, str) or not SCREEN_NAME_RE.match(human_name):
+            raise ConfigError("human_name must match ^[a-z][a-z0-9_-]{0,23}$")
+        return cls(human_name=human_name, **fields)
 
     def replace(self, **changes: Any) -> "Config":
         return dataclasses.replace(self, **changes)
@@ -352,6 +372,7 @@ _SECTIONS = {
     "meeting": MeetingCfg,
     "notify": NotifyCfg,
     "files": FilesCfg,
+    "web": WebCfg,
 }
 
 

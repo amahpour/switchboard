@@ -215,6 +215,9 @@ def open_room(page: Page, room: str) -> None:
     """Click a room in the sidebar (opening the drawer first at phone width) and wait for its
     header (and, for #build, its seeded log and members)."""
     tab = page.locator(f'#tabs .room[data-room="#{room}"]')
+    tab.or_(page.locator("#rooms-toggle")).filter(
+        visible=True
+    ).first.wait_for()  # the sidebar draws late (#1042)
     # a phone by the stylesheet alone (the toggle is narrow-only), never by whether the room's row is drawn
     # yet: a row still on its way read as a phone, and the toggle's click hid the sidebar it was coming in
     if page.locator("#rooms-toggle").is_visible() and not tab.is_visible():

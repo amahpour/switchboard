@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from switchboard.adapters.base import Adapter, Caps, PullAdapter
+from switchboard.adapters.cloud import CloudAdapter
 from switchboard.adapters.https import (
     HttpsClaudeAdapter,
     HttpsCodexAdapter,
@@ -25,8 +26,8 @@ HTTPS_OPENCODE = "opencode@https"
 
 def build_adapters(cfg: Config) -> dict[str, Adapter]:
     """A session over HTTPS is woken by its own Stop hook (Claude Code, Codex, Cursor, Grok Build: §49.4)
-    or its wait loop (Devin, §9.5). ``unknown`` serves a session of no harness, ``test`` the scripted test
-    agent of a test-mode broker."""
+    or its wait loop (Devin, §9.5). ``cloud`` serves a cloud agent, which nothing wakes (§49.16), ``unknown``
+    a session of no harness, ``test`` the scripted test agent of a test-mode broker."""
     return {
         HTTPS_CLAUDE: HttpsClaudeAdapter(cfg),
         HTTPS_CODEX: HttpsCodexAdapter(cfg),
@@ -34,6 +35,7 @@ def build_adapters(cfg: Config) -> dict[str, Adapter]:
         HTTPS_DEVIN: HttpsDevinAdapter(cfg),
         HTTPS_GROK: HttpsGrokAdapter(cfg),
         HTTPS_OPENCODE: HttpsOpenCodeAdapter(cfg),
+        "cloud": CloudAdapter(cfg),
         "unknown": PullAdapter("unknown", cfg),
         "test": TestAgentAdapter(cfg),
     }
@@ -55,6 +57,7 @@ __all__ = [
     "HTTPS_OPENCODE",
     "Adapter",
     "Caps",
+    "CloudAdapter",
     "HttpsClaudeAdapter",
     "HttpsCodexAdapter",
     "HttpsCursorAdapter",

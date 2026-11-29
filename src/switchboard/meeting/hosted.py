@@ -83,6 +83,7 @@ JOIN_WINDOW_S = 600.0
 # reports the end with that call's own key, including when its relay never reached the server.
 END_OPEN_CALL = "End it in the room (End call), or run meeting-host stop on the machine that hosts it."
 END_OWN_CALL = "End it in its room (End call), or run meeting-host stop on that machine."
+OFF = "Hosted calls are off on this server."  # a host turned them off for this app (#1051)
 # A live one that has heard nothing from its key (no push, no poll) ends after five minutes: more than
 # twice the 130 s a wait nobody answers is given (``rules.WAIT_DROP_GRACE_S``), so a poll that ran long or
 # a laptop that slept a moment does not end it, and a host that is gone does.
@@ -270,6 +271,8 @@ def turns_in(body: Any) -> bool:
 class HostedCalls:
     """The calls hosted on people's machines that are joining or live, on the broker's loop."""
 
+    OFF = OFF  # what a person is told while a host has them off (#1051)
+
     def __init__(self, state: "BrokerState") -> None:
         self.state = state
         self._calls: dict[int, _Call] = {}  # meeting id -> what it holds
@@ -277,10 +280,18 @@ class HostedCalls:
         self._requests: dict[tuple[int, int | None], _Request] = {}
         self._asked: dict[int, deque[float]] = {}  # token id -> when it last tried to register a call
 
+    @property
+    def on(self) -> bool:
+        """Whether this app takes hosted calls: a host may turn them off (``create_app(hosted_calls=False)``,
+        #1051). Only a True setting is on."""
+        return self.state.hosted_calls_on is True
+
     # ------------------------------------------------------------------ a person's room-to-host handoff
     def request(self, room: Room, person_id: int | None, link: MeetingLink) -> list[int]:
         """Hold a link for ten minutes only if this person has credential-backed agents in this room.
         Return their membership ids: normal human-message delivery wakes them, respecting every guard."""
+        if not self.on:
+            raise ServiceError("forbidden", OFF)
         self._expire_requests()
         try:
             size = len(link.url.encode("utf-8"))
@@ -302,7 +313,7 @@ class HostedCalls:
             raise ServiceError("conflict", f"This room already has a call. {END_OPEN_CALL}")
         if store.open_hosted_meeting_of(person_id) is not None:
             raise ServiceError("conflict", f"You already host a call. {END_OWN_CALL}")
-        if store.count_open_meetings() >= self.state.cfg.meeting.max_calls:
+        if self.state.open_calls() >= self.state.cfg.meeting.max_calls:
             raise ServiceError("conflict", "This broker is already following its maximum number of calls.")
         self._requests[room.id, person_id] = _Request(
             link.platform, link.url, self.state.clock.now() + REQUEST_TTL_S
@@ -333,6 +344,8 @@ class HostedCalls:
         token's allowance, find the room (it must have a member on this token's machine, in ``session`` when
         one is named), then ``open`` the call. ``session`` is the listener key's own session or what a token's
         script names, never what a key's body says. Never returns, logs or stores a key."""
+        if not self.on:
+            raise Refused(403, "hosted_calls_off", OFF)
         self._admit(token.id)
         given = params.get("room")
         if not isinstance(given, str) or not given.strip():
@@ -425,7 +438,7 @@ class HostedCalls:
         if store.open_hosted_meeting_of(token.person_id) is not None:
             raise ServiceError("conflict", f"you already host a call. {END_OWN_CALL}")
         limit = cfg.meeting.max_calls
-        if store.count_open_meetings() >= limit:
+        if self.state.open_calls() >= limit:
             raise ServiceError(
                 "conflict",
                 f"This broker follows at most {limit} {'call' if limit == 1 else 'calls'} at once,"

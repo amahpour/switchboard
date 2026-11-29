@@ -64,7 +64,7 @@ from starlette.routing import Route
 
 from switchboard import plugin_versions, store_engine
 from switchboard.adapters.https import DEVIN_TOOL_PREFIX
-from switchboard.broker import agent_tokens, listener_keys
+from switchboard.broker import agent_tokens, cloud_agents, listener_keys
 from switchboard.broker.agents import AgentConn
 from switchboard.broker.hook_replies import (
     FIELD_SCAN_MAX,
@@ -211,6 +211,8 @@ SESSIONS_MAX = 4096  # MCP sessions remembered, each with the token that opened 
 # opened or last opened again; a revoked token's go at once.
 REOPEN_KEEP = 100
 REOPEN_IDLE_S = 30 * 86400.0
+# how long a broker stop waits for the SessionEnds a DELETE left running before it cancels them (#1020)
+ENDING_WAIT_S = 5.0
 # The library's answers to a DELETE that mean its session is gone (§49.2): 200, it ended it
 # (`_handle_delete_request`); 404, it no longer has it (unknown, expired or already terminated). 202 and 204
 # are a session ended in other words. Every other status left the session alive, and the broker keeps it.
@@ -579,8 +581,21 @@ class HttpTools:
 
     def _served(self) -> Caller | None:
         c = self._caller.get()
+        if c is not None and c.harness == cloud_agents.HARNESS:
+            # a cloud agent (§49.16): served only while the admin switch is on, checked on every call
+            return c if cloud_agents.enabled(self.state.store) else None
         served = {*CLIENTS.values(), *CLIENT_PREFIXES.values(), "test"}
         return c if c is not None and c.harness in served else None
+
+    def refused(self) -> str:
+        """Why the caller isn't served (``_served`` is None): a cloud token while cloud agents are off, or a
+        client that is none of the six harnesses."""
+        c = self._caller.get()
+        if c is not None and c.harness == cloud_agents.HARNESS:
+            return cloud_agents.OFF
+        if cloud_agents.enabled(self.state.store):
+            return f"{UNSUPPORTED}. A cloud agent needs a cloud agent's token: {cloud_agents.NOT_CLOUD}"
+        return UNSUPPORTED
 
     async def prime(self, ctx: Context | None) -> None:
         try:
@@ -594,6 +609,13 @@ class HttpTools:
             return
         info = client_info(ctx)
         test: dict[str, str] | None = None
+        if token.is_cloud:
+            # A cloud agent's token is only ever a cloud agent, whatever its client says it is (§49.16): its
+            # session is the token itself, never an MCP session id or anything the call names, and no header
+            # or key it sends is read.
+            conn = self.conn_for(token, cloud_agents.HARNESS, info, plugin=None)
+            self._caller.set(Caller(token, cloud_agents.HARNESS, f"token-{token.id}", conn))
+            return
         if self.state.test_mode and info.get("name") == TEST_CLIENT:
             harness = "test"
             test = {
@@ -660,6 +682,9 @@ class HttpTools:
         session of the call it precedes; every other event goes to the session it names (§49.4),
         and the answer is the hook's reply, checked (``reply_for``)."""
         c = self._served()
+        if c is not None and c.harness == cloud_agents.HARNESS:
+            # a cloud agent has no hooks (§49.16): nothing it reports here is taken, and nothing is answered
+            raise ToolError("a cloud agent has no hooks")
         if c is None or c.harness in ("opencode", "grok"):
             # neither reports through this tool: OpenCode posts to /mcp/status, Grok Build's command hooks to
             # /mcp/event (§49.15), so a call of it from either is the model's, and does nothing
@@ -747,7 +772,7 @@ class HttpTools:
         if c is None:
             return {"ok": False, "error": "no agent token on this call", "code": "unauthorized"}
         if self._served() is None:
-            return {"ok": False, "error": UNSUPPORTED, "code": "unsupported"}
+            return {"ok": False, "error": self.refused(), "code": "unsupported"}
         name = METHODS.get(method)
         if name is None:
             return {"ok": False, "error": f"unknown method {method}", "code": "bad_request"}
@@ -836,7 +861,7 @@ class HttpTools:
             return err(str(e), "bad_request")
         c = self._served()
         if c is None:
-            return err(UNSUPPORTED if self._caller.get() is not None else "no agent token", "unsupported")
+            return err(self.refused() if self._caller.get() is not None else "no agent token", "unsupported")
         try:
             got = self.state.agents.http_room(c.conn, name, tid)
         except ServiceError as e:
@@ -920,11 +945,13 @@ class AgentAuth:
         self._reopening = asyncio.Lock()  # one session is opened again at a time: the same ID, once
         self._ending: set[asyncio.Future[None]] = set()  # SessionEnds of a DELETE that stopped unanswered
 
-    def token(self, scope: Scope) -> AgentTokenRow | None:
+    def token(self, scope: Scope, *, cloud: bool = False) -> AgentTokenRow | None:
         """The live agent token this request carries: ``Authorization: Bearer sbat_…`` (a hand-made server,
         a browser sign-in), else ``X-Switchboard-Token`` (the plugin's typed token: Claude Code starts no
         browser sign-in for a server with an Authorization header, even an empty one, §49.5). The first
-        that is live wins, and a listener key (``sbl_``) is neither."""
+        that is live wins, and a listener key (``sbl_``) is neither. A cloud agent's token (§49.16) counts
+        only where ``cloud`` says so, which is ``/mcp`` alone: every hook route, the listener and a hosted
+        call take it for no token at all."""
         scheme, _, value = (_header(scope, b"authorization") or "").partition(" ")
         for given in (
             value.strip() if scheme.lower() == "bearer" else "",
@@ -933,7 +960,7 @@ class AgentAuth:
             if agent_tokens.TOKEN_RE.fullmatch(given):
                 row = self.state.store.agent_token_by_hash(agent_tokens.token_hash(given))
                 if row is not None:
-                    return row
+                    return row if cloud or not row.is_cloud else None
         return None
 
     async def door(self, scope: Scope, send: Send, message: str) -> "Door | None":
@@ -944,8 +971,10 @@ class AgentAuth:
         value = value.strip()
         if scheme.lower() == "bearer" and value.startswith(listener_keys.PREFIX):
             got = self.state.listener_keys.check(value, None)
-            if got.token is None:
-                await _reply(send, 401, {"error": got.why, "message": "the listener key was not accepted"})
+            # a cloud agent's token never claims a key (§49.16), so a key of one is refused as unknown
+            if got.token is None or got.token.is_cloud:
+                why = got.why or "unknown_key"
+                await _reply(send, 401, {"error": why, "message": "the listener key was not accepted"})
                 return None
             self.touch(got.token)
             return Door(got.token, value)
@@ -1156,7 +1185,7 @@ class AgentAuth:
                 send, 403, {"error": "forbidden", "message": "agents only: a browser can't call /mcp"}
             )
             return
-        row = self.token(scope)
+        row = self.token(scope, cloud=True)
         if row is None:
             await _reply(
                 send,
@@ -1195,7 +1224,9 @@ class AgentAuth:
         inner = session.inner if session is not None else None
         if inner is not None:
             scope = {**scope, "headers": _with_session(list(scope.get("headers", [])), inner)}
+        # a cloud agent's token never claims a listener key (§49.16): it has no listener to hold one
         h = listener_keys.ListenerKeys.hash_in(_header(scope, listener_keys.HEADER))
+        h = None if row.is_cloud else h
         if h is not None:
             # the signed-in connection carries the sha256 of the key its machine made: the key is its token's
             self.state.listener_keys.claim(row, h, harness="unknown")
@@ -1284,6 +1315,19 @@ class AgentAuth:
                 ending.add_done_callback(self._ending.discard)
         if ending is not None:
             await asyncio.shield(ending)
+
+    async def join_ending(self, timeout: float | None = None) -> None:
+        """Broker stop: wait for the SessionEnds a DELETE left running, up to ``timeout``, then cancel the
+        rest and wait for them, before the store closes (#1020)."""
+        pending = [f for f in self._ending if not f.done()]
+        if not pending:
+            return
+        timeout = ENDING_WAIT_S if timeout is None else timeout
+        _, late = await asyncio.wait(pending, timeout=timeout)
+        for f in late:
+            f.cancel()
+        if late:
+            await asyncio.wait(late, timeout=timeout)
 
     def _library_ended(self, library_id: str) -> bool:
         """Whether the MCP library ended this session (§49.2): its manager no longer holds the ID, or holds a
@@ -1793,16 +1837,25 @@ class InputIdentity(Middleware):
     def __init__(self, tools: HttpTools) -> None:
         self.tools = tools
 
+    @staticmethod
+    def _cloud() -> bool:
+        """This request carries a cloud agent's token (§49.16): it is no Cursor or Devin, whatever it says."""
+        try:
+            token = get_http_request().scope.get("state", {}).get("agent_token")
+        except RuntimeError:
+            return False
+        return isinstance(token, AgentTokenRow) and token.is_cloud
+
     async def on_list_tools(self, context: Any, call_next: Any) -> Any:
         listed = await call_next(context)
-        if client_info(context.fastmcp_context).get("name") == "Cursor":
+        if client_info(context.fastmcp_context).get("name") == "Cursor" and not self._cloud():
             return [t for t in listed if t.name.startswith("switchboard_")]
         return [t for t in listed if not t.name.startswith("switchboard_")]
 
     async def on_call_tool(self, context: Any, call_next: Any) -> Any:
         ctx = context.fastmcp_context
         info = client_info(ctx)
-        if context.message.name == HOOK_TOOL or info.get("name") not in ("Cursor", "rmcp"):
+        if context.message.name == HOOK_TOOL or info.get("name") not in ("Cursor", "rmcp") or self._cloud():
             return await call_next(context)
         harness = "cursor" if info.get("name") == "Cursor" else "devin"
         if harness == "cursor" and not context.message.name.startswith("switchboard_"):
