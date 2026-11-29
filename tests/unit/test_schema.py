@@ -24,6 +24,9 @@ from switchboard import db, schema, schema_revisions
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "db"
 OLD_HOMES = sorted(FIXTURES.glob("v*.sql"))
+# the newest revision, which a fresh or upgraded home records; and the schema a stand-in revision makes next
+HEAD = f"schema_{db.SCHEMA_VERSION}"
+NEXT_V = db.SCHEMA_VERSION + 1
 
 
 # ----------------------------------------------------------------------------------- one shape
@@ -147,13 +150,15 @@ def _sqlite_extras(con: sqlite3.Connection, table: str) -> tuple[dict[str, str],
 
 def reflected_shape(engine: sa.Engine, con: sqlite3.Connection | None = None) -> Shape:
     """A database as the inspector (and, on SQLite, ``con``'s pragmas) report it. Alembic's table and
-    SQLite's search index are left out: neither is in the MetaData."""
+    each engine's own search index are left out: neither is in the MetaData."""
     insp = sa.inspect(engine)
     dialect = engine.dialect
     sqlite = dialect.name == "sqlite"
     out: Shape = {}
     for name in insp.get_table_names():
-        if name == schema.ALEMBIC_TABLE or (sqlite and name in schema.SQLITE_ONLY_TABLES):
+        if name == schema.ALEMBIC_TABLE or name in (
+            schema.SQLITE_ONLY_TABLES if sqlite else schema.POSTGRES_ONLY_TABLES
+        ):
             continue
         pk = tuple(insp.get_pk_constraint(name)["constrained_columns"])
         collations: dict[str, str] = {}
@@ -278,7 +283,7 @@ def test_a_fresh_sqlite_home_matches_the_metadata(tmp_path: Path) -> None:
                 assert f"{kind} {n}" in objects, n
         tables = {k.split(" ", 1)[1] for k in objects if k.startswith("table ")}
         assert tables - set(schema.METADATA.tables) == {*schema.SQLITE_ONLY_TABLES, "sqlite_sequence"}
-        assert recorded(con) == [schema_revisions.BASELINE]
+        assert recorded(con) == [HEAD]
     finally:
         engine.dispose()
         con.close()
@@ -343,7 +348,7 @@ def test_every_old_home_upgrades_to_a_fresh_homes_schema(tmp_path: Path, fixture
     try:
         assert (tmp_path / f"switchboard.db.v{v}.bak").is_file()
         assert db.schema_version(con) == db.SCHEMA_VERSION
-        assert recorded(con) == [schema_revisions.BASELINE]
+        assert recorded(con) == [HEAD]
         got, want = reflected_shape(e_old, con), reflected_shape(e_fresh, fcon)
         for shape in (got, want):
             for name, t in shape.items():
@@ -360,22 +365,28 @@ def test_every_old_home_upgrades_to_a_fresh_homes_schema(tmp_path: Path, fixture
         con.close()
 
 
-def test_a_home_at_65_is_stamped_and_nothing_else_changes(tmp_path: Path) -> None:
-    """A home a release before the baseline left at 65 is stamped, not rebuilt: its tables and rows are
-    byte for byte what they were, no backup is taken (nothing ran), and a second start finds it stamped."""
+def test_a_home_at_65_is_stamped_and_schema_66_changes_only_its_version(tmp_path: Path) -> None:
+    """A home a release before the baseline left at 65 is stamped, not rebuilt, and schema 66 (Postgres's
+    search index, #1028) changes nothing on SQLite but the version: every table and row is byte for byte
+    what it was, after a verified ``.v65.bak`` of the home as it was, and a second start does nothing.
+    Fails if the revision touched SQLite's schema or its FTS5 index, or ran without its backup."""
     path = tmp_path / "switchboard.db"
     home_at_65(path)
     before = dump(path)
     con = db.open_db(path)
     try:
-        assert recorded(con) == [schema_revisions.BASELINE]
-        assert db.schema_version(con) == 65
+        assert recorded(con) == ["schema_66"]
+        assert db.schema_version(con) == 66
     finally:
         con.close()
-    assert dump(path) == before
-    assert not list(tmp_path.glob("*.bak*"))
+    after = dump(path)
+    version = [line for line in before if "schema_version" in line]
+    assert [line for line in after if line not in before] == [version[0].replace("'65'", "'66'")]
+    assert [line for line in before if line not in after] == version
+    assert [p.name for p in tmp_path.glob("*.bak*")] == ["switchboard.db.v65.bak"]
+    assert dump(tmp_path / "switchboard.db.v65.bak") == before
     db.open_db(path).close()
-    assert dump(path) == before
+    assert dump(path) == after
 
 
 # ---------------------------------------------------------------- revisions after the baseline
@@ -402,8 +413,8 @@ import sqlalchemy as sa
 
 from switchboard.schema_revisions import set_version
 
-revision = "schema_66"
-down_revision = "schema_65"
+revision = "schema_{next}"
+down_revision = "schema_{head}"
 branch_labels = None
 depends_on = None
 
@@ -419,38 +430,41 @@ def downgrade() -> None:
 '''
 
 
-def revisions_with_66(tmp_path: Path, *, fail: bool = False, version: int = 66) -> Path:
-    """The package's revisions copied, plus a schema 66 that adds ``rooms.topic``."""
+def revisions_with_next(tmp_path: Path, *, fail: bool = False, version: int = NEXT_V) -> Path:
+    """The package's revisions copied, plus the next schema's, which adds ``rooms.topic``."""
     loc = tmp_path / "revisions"
     shutil.copytree(schema_revisions.SCRIPT_LOCATION, loc, ignore=shutil.ignore_patterns("__pycache__"))
-    body = NEXT.replace("{fail}", "raise RuntimeError('boom')" if fail else "").replace(
-        "{version}", str(version)
+    body = (
+        NEXT.replace("{fail}", "raise RuntimeError('boom')" if fail else "")
+        .replace("{version}", str(version))
+        .replace("{next}", str(NEXT_V))
+        .replace("{head}", str(db.SCHEMA_VERSION))
     )
-    (loc / "versions" / "schema_66_topic.py").write_text(body, encoding="utf-8")
+    (loc / "versions" / f"schema_{NEXT_V}_topic.py").write_text(body, encoding="utf-8")
     return loc
 
 
 def test_a_revision_runs_after_a_verified_backup_and_an_old_release_refuses_it(tmp_path: Path) -> None:
-    """A home at 65 meets revision 66: a verified 0600 ``.v65.bak`` first, then the revision and its
-    ``set_version`` in one transaction, so ``meta.schema_version`` is 66 and an older switchboard (this
-    one, whose newest is 65) refuses the database. Fails if a revision skipped the backup or left the
-    version an old binary checks behind."""
+    """A home at this release's schema meets the next revision: a verified 0600 ``.v<N>.bak`` first,
+    then the revision and its ``set_version`` in one transaction, so ``meta.schema_version`` is the next
+    one and an older switchboard (this one) refuses the database. Fails if a revision skipped the backup
+    or left the version an old binary checks behind."""
     path = tmp_path / "switchboard.db"
     db.open_db(path).close()
     before = dump(path)
-    loc = revisions_with_66(tmp_path)
+    loc = revisions_with_next(tmp_path)
     con = db.connect(path)
     try:
-        bak = tmp_path / "switchboard.db.v65.bak"
-        assert schema_revisions.upgrade_sqlite(con, backup_to=bak, location=loc) == 66
+        bak = tmp_path / f"switchboard.db.v{db.SCHEMA_VERSION}.bak"
+        assert schema_revisions.upgrade_sqlite(con, backup_to=bak, location=loc) == NEXT_V
         assert (bak.stat().st_mode & 0o777) == 0o600 and dump(bak) == before
-        assert db.schema_version(con) == 66 and recorded(con) == ["schema_66"]
+        assert db.schema_version(con) == NEXT_V and recorded(con) == [f"schema_{NEXT_V}"]
         assert "topic" in {r[1] for r in con.execute("PRAGMA table_info(rooms)")}
-        # nothing is owed: a second run at 66 neither backs up nor changes anything
-        assert schema_revisions.upgrade_sqlite(con, backup_to=None, location=loc) == 66
+        # nothing is owed: a second run at the next schema neither backs up nor changes anything
+        assert schema_revisions.upgrade_sqlite(con, backup_to=None, location=loc) == NEXT_V
     finally:
         con.close()
-    with pytest.raises(db.SchemaError, match="schema version 66 is not supported"):
+    with pytest.raises(db.SchemaError, match=f"schema version {NEXT_V} is not supported"):
         db.open_db(path)
 
 
@@ -460,8 +474,8 @@ def test_a_revision_needs_a_backup_path(tmp_path: Path) -> None:
     con = db.connect(path)
     try:
         with pytest.raises(db.SchemaError, match="need a backup path"):
-            schema_revisions.upgrade_sqlite(con, backup_to=None, location=revisions_with_66(tmp_path))
-        assert db.schema_version(con) == 65
+            schema_revisions.upgrade_sqlite(con, backup_to=None, location=revisions_with_next(tmp_path))
+        assert db.schema_version(con) == db.SCHEMA_VERSION
     finally:
         con.close()
 
@@ -469,20 +483,21 @@ def test_a_revision_needs_a_backup_path(tmp_path: Path) -> None:
 @pytest.mark.parametrize("fail", [True, False], ids=["raises", "forgets set_version"])
 def test_a_failed_revision_leaves_the_home_as_it_was(tmp_path: Path, fail: bool) -> None:
     """A revision that raises, or one that forgets ``set_version``, rolls back whole: the home is still
-    65, stamped at the baseline, with its tables as they were; the backup it took stays."""
+    at this release's schema and revision, with its tables as they were; the backup it took stays."""
     path = tmp_path / "switchboard.db"
     db.open_db(path).close()
     before = dump(path)
-    loc = revisions_with_66(tmp_path, fail=fail, version=65)
+    loc = revisions_with_next(tmp_path, fail=fail, version=db.SCHEMA_VERSION)
+    bak = tmp_path / f"switchboard.db.v{db.SCHEMA_VERSION}.bak"
     con = db.connect(path)
     try:
-        with pytest.raises(db.SchemaError, match="still schema version 65"):
-            schema_revisions.upgrade_sqlite(con, backup_to=tmp_path / "switchboard.db.v65.bak", location=loc)
+        with pytest.raises(db.SchemaError, match=f"still schema version {db.SCHEMA_VERSION}"):
+            schema_revisions.upgrade_sqlite(con, backup_to=bak, location=loc)
         assert not con.in_transaction
-        assert db.schema_version(con) == 65 and recorded(con) == [schema_revisions.BASELINE]
+        assert db.schema_version(con) == db.SCHEMA_VERSION and recorded(con) == [HEAD]
     finally:
         con.close()
-    assert dump(path) == before and dump(tmp_path / "switchboard.db.v65.bak") == before
+    assert dump(path) == before and dump(bak) == before
 
 
 def test_a_recorded_revision_that_disagrees_with_the_version_is_refused(tmp_path: Path) -> None:
@@ -491,9 +506,9 @@ def test_a_recorded_revision_that_disagrees_with_the_version_is_refused(tmp_path
     path = tmp_path / "switchboard.db"
     db.open_db(path).close()
     con = sqlite3.connect(path, isolation_level=None)
-    con.execute("UPDATE alembic_version SET version_num='schema_66'")
+    con.execute(f"UPDATE alembic_version SET version_num='schema_{NEXT_V}'")
     con.close()
-    with pytest.raises(db.SchemaError, match="recorded revision is schema_66"):
+    with pytest.raises(db.SchemaError, match=f"recorded revision is schema_{NEXT_V}"):
         db.open_db(path)
 
 
@@ -502,14 +517,32 @@ def test_a_recorded_revision_that_disagrees_with_the_version_is_refused(tmp_path
 
 @pytest.mark.postgres
 def test_the_baseline_creates_the_metadatas_schema_on_postgres(postgres_engine: sa.Engine) -> None:
-    """On an empty Postgres database the baseline creates every table of the MetaData, as declared (the
+    """On an empty Postgres database the revisions create every table of the MetaData, as declared (the
     types Postgres names: BIGINT, DOUBLE PRECISION, TEXT, BYTEA; the nocase collation; every key, index
-    and CHECK), records the revision and writes schema 65; a second upgrade does nothing."""
+    and CHECK) and, from schema 66, Postgres's own search index, by name (``POSTGRES_ONLY``), which is all
+    the MetaData leaves out; they record the newest revision and write its version; a second upgrade does
+    nothing."""
     assert schema_revisions.upgrade_postgres(postgres_engine) == db.SCHEMA_VERSION
     assert_same(reflected_shape(postgres_engine), metadata_shape(postgres_engine.dialect))
+    insp = sa.inspect(postgres_engine)
+    tables = set(insp.get_table_names())
+    assert tables - set(schema.METADATA.tables) == {*schema.POSTGRES_ONLY_TABLES, schema.ALEMBIC_TABLE}
     with postgres_engine.connect() as c:
-        assert c.execute(sa.text("SELECT version_num FROM alembic_version")).scalar() == "schema_65"
-        assert c.execute(sa.text("SELECT value FROM meta WHERE key='schema_version'")).scalar() == "65"
+        assert c.execute(sa.text("SELECT version_num FROM alembic_version")).scalar() == HEAD
+        assert c.execute(sa.text("SELECT value FROM meta WHERE key='schema_version'")).scalar() == str(
+            db.SCHEMA_VERSION
+        )
+        found = {
+            "function": {r[0] for r in c.execute(sa.text("SELECT proname FROM pg_proc"))},
+            "trigger": {r[0] for r in c.execute(sa.text("SELECT tgname FROM pg_trigger"))},
+            "table": tables,
+        }
+    for kind, names in schema.POSTGRES_ONLY.items():
+        assert set(names) <= found[kind], kind
+    assert {ix["name"] for ix in insp.get_indexes("messages_search")} == {
+        "messages_search_words",
+        "messages_search_pending",
+    }
     assert schema_revisions.upgrade_postgres(postgres_engine) == db.SCHEMA_VERSION
 
 

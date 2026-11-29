@@ -34,39 +34,39 @@ def test_what_is_typed_becomes_quoted_terms(typed: str, made: str) -> None:
     assert search.match_query(typed) == made
 
 
-@pytest.mark.parametrize(
-    "hostile",
-    [
-        "NEAR(a b)",
-        "a OR b",
-        "a AND NOT b",
-        "-b",
-        "col:x",
-        "text : x",
-        "^start",
-        "a*",
-        "*",
-        "(",
-        ")",
-        "a (b",
-        '"',
-        '""',
-        '"" ""',
-        'a"b"c"',
-        "'; DROP TABLE messages; --",
-        "\x00\x01 a \x02",
-        "\\",
-        "{ text }: a",
-        "a +b",
-        "NOT",
-        "OR OR OR",
-        "a b c d e f g h i j k l m n o p q r s t u v w x y z",
-        "x" * 5000,
-        "\U0001f600 \U0001f600a",
-        "‮ rtl ‬",
-        "é café",
-    ],
-)
+HOSTILE = [
+    "NEAR(a b)",
+    "a OR b",
+    "a AND NOT b",
+    "-b",
+    "col:x",
+    "text : x",
+    "^start",
+    "a*",
+    "*",
+    "(",
+    ")",
+    "a (b",
+    '"',
+    '""',
+    '"" ""',
+    'a"b"c"',
+    "'; DROP TABLE messages; --",
+    "\x00\x01 a \x02",
+    "\\",
+    "{ text }: a",
+    "a +b",
+    "NOT",
+    "OR OR OR",
+    "a b c d e f g h i j k l m n o p q r s t u v w x y z",
+    "x" * 5000,
+    "\U0001f600 \U0001f600a",
+    "‮ rtl ‬",
+    "é café",
+]
+
+
+@pytest.mark.parametrize("hostile", HOSTILE)
 def test_nothing_a_person_types_is_ever_index_syntax(hostile: str) -> None:
     """Whatever is typed, the index accepts the made query: run against a real FTS5 table, it never raises.
     Fails if an operator, a column filter, a quote or a control character reaches the index as syntax."""
@@ -163,3 +163,68 @@ def test_control_characters_are_dropped_from_a_snippet() -> None:
     text, marks = search.parse_snippet(f"a\x1b[31m {o}b{c}‮", "n")
     assert "\x1b" not in text and "‮" not in text
     assert [text[a:b] for a, b in marks] == ["b"]
+
+
+# ------------------------------------------------------------------ Postgres's words for it (§58.7, #1028)
+
+
+@pytest.mark.parametrize(
+    ("match", "phrases"),
+    [
+        ('"migration" "rollback"*', [("migration", False), ("rollback", True)]),
+        ('"schema 49" "migr"*', [("schema 49", False), ("migr", True)]),
+        ('"a"', [("a", False)]),
+        ("", []),
+        ("bare words are not terms", []),
+    ],
+)
+def test_the_match_reads_back_as_its_terms(match: str, phrases: list[tuple[str, bool]]) -> None:
+    """``phrases_of`` reads ``match_query``'s string back, term by term, with its prefix. Fails if a
+    phrase is split or a prefix lost (Postgres would then match other lines than FTS5)."""
+    assert search.phrases_of(match) == phrases
+
+
+@pytest.mark.parametrize("typed", [*HOSTILE, "migration rollback", '"schema 49" migr'])
+def test_what_match_query_makes_reads_back_whole(typed: str) -> None:
+    """Every query ``match_query`` makes reads back as the terms it was made of, with the prefix on the
+    last bare word only. Fails if the two drift apart."""
+    q = search.match_query(typed)
+    terms = search.terms_of(typed)
+    if q is None:
+        assert terms == []
+        return
+    got = search.phrases_of(q)
+    assert [t for t, _ in got] == [t for t, _ in terms]
+    assert [p for _, p in got[:-1]] == [False] * (len(got) - 1)
+    assert got[-1][1] == (not terms[-1][1] and len(terms[-1][0]) >= search.PREFIX_MIN)
+
+
+@pytest.mark.parametrize(
+    ("phrases", "query"),
+    [
+        ([(["migration"], False), (["rollback"], True)], "'migration' & 'rollback':*"),
+        ([(["schema", "49"], False)], "('schema' <-> '49')"),
+        ([(["deploy", "now"], True)], "('deploy' <-> 'now':*)"),
+        ([([], False), (["x"], False)], "'x'"),  # a term with no token in it is left out, as FTS5 does
+        ([([], True)], None),
+        ([], None),
+        ([(["it's"], False), (["a\\b"], False)], "'it''s' & 'a\\\\b'"),
+    ],
+)
+def test_the_terms_become_a_tsquery(phrases: list[tuple[list[str], bool]], query: str | None) -> None:
+    """Terms are ANDed, a phrase's tokens follow each other, a prefix is ``:*``, and a lexeme is quoted.
+    Fails if a phrase became an AND (it would match its words anywhere) or a quote ended a lexeme."""
+    assert search.ts_query(phrases) == query
+
+
+def test_the_tokens_become_a_tsvector_within_postgres_limits() -> None:
+    """Positions count from 1 (FTS5's from 0), a lexeme's are sorted, and Postgres's limits are kept
+    here: a position past 16383 is 16383 once, a lexeme keeps 256 positions, and a lexeme of 2048 bytes
+    or more is left out (the cast would fail on it). Fails if the cast could raise on a long message."""
+    assert search.ts_vector([("b", 1), ("a", 0), ("b", 3)]) == "'a':1 'b':2,4"
+    assert search.ts_vector([]) == ""
+    assert search.ts_vector([("x", 20000), ("x", 30000)]) == "'x':16383"
+    many = search.ts_vector([("w", i) for i in range(300)])
+    assert many == "'w':" + ",".join(str(i) for i in range(1, 257))
+    assert search.ts_vector([("é" * 1024, 0), ("ok", 1)]) == "'ok':2"
+    assert search.ts_vector([("o'k", 0)]) == "'o''k':1"

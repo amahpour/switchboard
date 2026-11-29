@@ -69,7 +69,7 @@ log = logging.getLogger("switchboard.db")
 
 # The schema this release makes: the newest Alembic revision's (``schema_revisions``; a test holds the two
 # equal). The steps below end at ``SCHEMA_BASELINE`` (65), and every later version is a revision.
-SCHEMA_VERSION = 65
+SCHEMA_VERSION = 66
 
 
 def last_step() -> int:
@@ -1092,6 +1092,11 @@ V48_TO_V49 = (
 # searched; the triggers keep it in step on insert, delete (a room's deletion) and update, which the store
 # never does to a message but a hand edit might. The index is derived: a "rebuild" makes it again from the
 # messages, and it is not in ``TABLES`` (its rows are not data, and a backup copies the file whole).
+# the index's tokenizer: words are runs of letters and digits in any script, case and accents folded. A
+# Postgres store tokenizes with this same FTS5 tokenizer, on a scratch table of its own (§58.7, #1028)
+SEARCH_TOKENIZE = "unicode61 remove_diacritics 2"
+
+
 def _searched(row: str) -> str:
     return f"{row}.kind='chat' AND {row}.sender_kind IN ('human','agent','meeting')"
 
@@ -1100,7 +1105,7 @@ SEARCH_DDL = (
     "CREATE VIEW search_source AS SELECT id, text FROM messages"
     " WHERE kind='chat' AND sender_kind IN ('human','agent','meeting')",
     "CREATE VIRTUAL TABLE messages_fts USING fts5(text, content='search_source', content_rowid='id',"
-    " tokenize='unicode61 remove_diacritics 2')",
+    f" tokenize='{SEARCH_TOKENIZE}')",
     "CREATE TRIGGER messages_fts_ai AFTER INSERT ON messages BEGIN"
     " INSERT INTO messages_fts(rowid, text) SELECT new.id, new.text"
     f" WHERE {_searched('new')}; END",

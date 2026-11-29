@@ -13,8 +13,8 @@ SQLite's schema up to 65 is still made by ``db.py``'s statements and migrations,
 this declaration is held to them table by table (``tests/unit/test_schema.py``). From 65 on, the schema
 moves by Alembic revisions for both engines (``schema_revisions``). Some pieces are SQLite's alone and are
 not declared here, by name in ``SQLITE_ONLY``: the FTS5 search index (its virtual table, the view it
-reads and the triggers that keep it current, §58; Postgres gets its own search in a later part of #1018),
-and the pragmas ``db.connect`` sets.
+reads and the triggers that keep it current, §58), and the pragmas ``db.connect`` sets. Postgres has its
+own search index, also by name, in ``POSTGRES_ONLY`` (schema 66, §58.7, #1028).
 """
 
 from __future__ import annotations
@@ -54,6 +54,14 @@ SQLITE_ONLY = {
     "table": SQLITE_ONLY_TABLES,
     "view": ("search_source",),
     "trigger": ("messages_fts_ai", "messages_fts_ad", "messages_fts_au"),
+}
+# What Postgres has that this declaration leaves out, by name: its search index (schema 66, §58.7), the
+# trigger that marks the lines it holds and that trigger's function
+POSTGRES_ONLY_TABLES = ("messages_search",)
+POSTGRES_ONLY = {
+    "table": POSTGRES_ONLY_TABLES,
+    "function": ("messages_search_mark",),
+    "trigger": ("messages_search_ai", "messages_search_au"),
 }
 # Alembic's own table, which records the revision a database is at (on both engines)
 ALEMBIC_TABLE = "alembic_version"
