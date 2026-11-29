@@ -46,6 +46,27 @@ PORTED = {
     "person_by_email", "retire_one_time", "set_email", "people", "person_add", "person_one_time_password",
     "person_set_password", "person_remove", "person_set_admin", "preferences", "set_preferences",
     # (#1027, area A)
+    # meetings (#1027)
+    "insert_meeting", "insert_hosted_meeting", "meeting_by_key", "open_hosted_meeting_of",
+    "open_hosted_meetings", "meeting_by_id", "recent_chat_senders", "open_meeting", "open_meetings",
+    "count_open_meetings", "set_meeting_live", "end_meeting",
+    # the home page and pins (#1027)
+    "home_lines", "home_seen_marks", "home_snoozes", "home_snooze", "live_agents", "agent_sessions",
+    "meetings_ended_since", "meeting_lines", "pins", "pin_add", "pin_remove", "active_names",
+    "room_agent_names_ever",
+    # memberships, claims, the coordinator, a member's detail (#1027)
+    "members", "set_call_voice", "claims_elsewhere", "move_claim", "set_held", "set_listen",
+    "count_listen_wake", "set_quiet", "coordinator", "coordinator_of", "set_coordinator",
+    "clear_coordinator", "move_coordinator", "coordinator_uses", "end_membership",
+    "membership_delivery_counts", "member_times", "pending_deliveries", "member_timeline", "offer_senders",
+    "batch_expiry_counts", "count_active_members",
+    # restart, participants, memberships (#1027)
+    "recover_on_start", "get_participant", "find_participant", "upsert_participant", "_update_participant",
+    "update_participant", "set_status", "bump_boundary", "active_participants", "joined_participants",
+    "end_participant", "create_membership", "get_membership", "mark_rules_seen", "active_membership",
+    "active_membership_by_name", "participant_memberships", "last_ended_membership", "room_memberships",
+    "all_active_memberships", "set_join_code", "last_holder_of", "name_used_by_other", "was_kicked",
+    "find_member",
     # (end of area A)
     # (#1027, area B)
     # agent tokens
@@ -120,7 +141,7 @@ def test_a_ported_method_runs_only_through_the_seam(method: str) -> None:
 
 
 def test_the_list_names_real_methods_and_an_unported_one_is_caught() -> None:
-    """Every name in the list is a ``Store`` method, and the check sees an unported one (``members``, part
-    4): fails if the AST walk stopped finding ``self.con``."""
+    """Every name in the list is a ``Store`` method, and the check sees an unported one (``search``, part
+    5): fails if the AST walk stopped finding ``self.con``."""
     assert all(callable(getattr(Store, m, None)) for m in PORTED)
-    assert _touches("members") and _touches("delete_room")
+    assert _touches("search") and _touches("delete_room")

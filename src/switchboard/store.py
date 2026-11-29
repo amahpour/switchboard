@@ -469,6 +469,363 @@ COUNT_EVENTS = {
 
 
 # ---- agents: participants, memberships, claims, coordinators, meetings, pins, the home page, ported (#1027)
+# meetings (§52), and a call hosted on a person's machine (§54)
+MEETING_INSERT = text(
+    "INSERT INTO meetings(room_id, state, started_at, started_by, platform)"
+    " VALUES(:room, 'joining', :now, :who, :platform) RETURNING id"
+)
+MEETING_INSERT_HOSTED = text(
+    "INSERT INTO meetings(room_id, state, started_at, started_by, platform, source,"
+    " key_hash, token_id, owner_person_id, host, model)"
+    " VALUES(:room, 'joining', :now, :who, :platform, 'hosted', :key_hash, :token, :owner, :host, :model)"
+    " RETURNING id"
+)
+MEETING_BY_KEY = text("SELECT * FROM meetings WHERE key_hash=:key_hash")
+MEETING_BY_ID = text("SELECT * FROM meetings WHERE id=:id")
+# SQLite's IS with a bind is Postgres's IS NOT DISTINCT FROM (the owner is a NULL person)
+_HOSTED_OF = (
+    "SELECT * FROM meetings WHERE source='hosted' AND state!='ended' AND owner_person_id {same} :owner"
+    " ORDER BY id DESC LIMIT 1"
+)
+MEETING_OPEN_HOSTED_OF = PerEngine(
+    sqlite=text(_HOSTED_OF.format(same="IS")), postgresql=text(_HOSTED_OF.format(same="IS NOT DISTINCT FROM"))
+)
+MEETINGS_OPEN_HOSTED = text("SELECT * FROM meetings WHERE source='hosted' AND state!='ended' ORDER BY id")
+RECENT_CHAT_SENDERS = text(
+    "SELECT sender_kind FROM messages WHERE room_id=:room AND kind='chat' ORDER BY id DESC LIMIT :n"
+)
+MEETING_OPEN_IN_ROOM = text(
+    "SELECT * FROM meetings WHERE room_id=:room AND state!='ended' ORDER BY id DESC LIMIT 1"
+)
+MEETINGS_OPEN = text("SELECT * FROM meetings WHERE state!='ended' ORDER BY id")
+MEETINGS_OPEN_COUNT = text("SELECT COUNT(*) FROM meetings WHERE state!='ended'")
+MEETING_SET_LIVE = text("UPDATE meetings SET state='live', live_at=:now WHERE id=:id AND state='joining'")
+MEETING_END = text(
+    "UPDATE meetings SET state='ended', ended_at=:now, error=:error WHERE id=:id AND state!='ended'"
+)
+MEETING_LISTENERS_OFF = text("UPDATE memberships SET listen=0 WHERE listen_call_id=:id")
+MEETINGS_ENDED_SINCE = text(
+    "SELECT * FROM meetings WHERE state='ended' AND ended_at>=:since ORDER BY ended_at, id"
+)
+MEETING_LINE_MENTIONS = text("SELECT mentions FROM messages WHERE meeting_id=:id AND kind='chat'")
+
+# the home page (§55): SQLite's instr is Postgres's strpos. to_me is a number on both: Postgres's EXISTS is
+# a boolean, which a UNION with the 0 of the done lines can't take
+_HOME_LINES = (
+    "WITH w AS (SELECT id, ts, sender_name, sender_kind, reply_to, lower(mentions) AS ment,"
+    " substr(text, 1, :hl) AS head FROM messages WHERE room_id=:room AND kind='chat'"
+    " ORDER BY id DESC LIMIT :n),"
+    " mine AS (SELECT COALESCE(MAX(id), 0) AS id FROM w WHERE sender_kind='human'"
+    "  AND lower(sender_name)=:me),"
+    " q AS (SELECT w.id, CASE WHEN EXISTS (SELECT 1 FROM messages p WHERE p.id=w.reply_to"
+    "  AND p.room_id=:room AND p.sender_kind='human' AND lower(p.sender_name)=:me) THEN 1 ELSE 0 END AS to_me"
+    "  FROM w, mine WHERE w.id>mine.id AND w.id>:seen AND w.ts>=:qs AND w.sender_kind!='meeting'"
+    "  AND ({find}(w.ment, :mention)>0 OR {find}(w.ment, '\"humans\"')>0"
+    "   OR (w.sender_kind!='human' AND w.reply_to IS NOT NULL))),"
+    " d AS (SELECT MAX(id) AS id FROM w WHERE sender_kind='agent' AND ts>=:ds"
+    "  AND head!=:board AND {find}(ment, :mention)=0 AND {find}(ment, '\"humans\"')=0"
+    "  GROUP BY sender_name)"
+    " SELECT 'q' AS tag, m.*, q.to_me FROM q JOIN messages m ON m.id=q.id"
+    " UNION ALL SELECT 'd', m.*, 0 FROM d JOIN messages m ON m.id=d.id"
+    " ORDER BY 2"
+)
+HOME_LINES = PerEngine(
+    sqlite=text(_HOME_LINES.format(find="instr")), postgresql=text(_HOME_LINES.format(find="strpos"))
+)
+HOME_SEEN_MARKS = text("SELECT room_id, seen_id FROM home_seen WHERE person_key=:person")
+HOME_SNOOZES = text("SELECT room_id, review_id, snoozed_at FROM home_snoozes WHERE person_key=:person")
+HOME_SNOOZE = text(
+    "INSERT INTO home_snoozes(person_key, room_id, review_id, snoozed_at)"
+    " VALUES(:person, :room, :review, :at)"
+    " ON CONFLICT(person_key, room_id, review_id) DO UPDATE SET snoozed_at=excluded.snoozed_at"
+)
+LIVE_CLAIMS = text(
+    "SELECT c.room_id, c.key, c.membership_id, c.expires_at, c.note FROM claims c"
+    " JOIN memberships m ON m.id=c.membership_id WHERE c.expires_at>:now AND m.left_at IS NULL"
+    " ORDER BY c.room_id, c.key"
+)
+LIVE_MEMBERS = text(
+    "SELECT m.id AS membership_id, m.room_id, m.screen_name, p.harness, p.status, p.host,"
+    " p.status_line FROM memberships m JOIN participants p ON p.id=m.participant_id"
+    " WHERE m.left_at IS NULL AND (p.status='busy' OR m.id IN"
+    "  (SELECT c.membership_id FROM claims c WHERE c.expires_at>:now))"
+    " ORDER BY m.room_id, m.joined_at, m.id"
+)
+ROOM_MEMBER_COUNTS = text("SELECT room_id, COUNT(*) FROM memberships WHERE left_at IS NULL GROUP BY room_id")
+AGENT_SESSIONS = text(
+    "SELECT m.id AS membership_id, m.room_id, m.participant_id, m.screen_name, p.harness, p.status,"
+    " p.status_at, p.status_line, p.status_line_at, p.host, p.last_seen, p.last_say_at,"
+    " p.hooks_seen_at FROM memberships m JOIN participants p ON p.id=m.participant_id"
+    " WHERE m.left_at IS NULL ORDER BY m.room_id, m.joined_at, m.id"
+)
+
+# pinned decisions (§48)
+PINS = text(
+    "SELECT m.*, p.pinned_by, p.pinned_at FROM pins p JOIN messages m ON m.id=p.message_id"
+    " WHERE p.room_id=:room ORDER BY m.id"
+)
+PIN_EXISTS = text("SELECT 1 FROM pins WHERE room_id=:room AND message_id=:message")
+PINS_COUNT = text("SELECT COUNT(*) FROM pins WHERE room_id=:room")
+PIN_INSERT = text(
+    "INSERT INTO pins(room_id, message_id, pinned_by, pinned_at) VALUES(:room, :message, :by, :now)"
+)
+PIN_DELETE = text("DELETE FROM pins WHERE room_id=:room AND message_id=:message")
+
+# memberships, the Members pane and claims (§50)
+ACTIVE_NAMES = text(
+    "SELECT screen_name FROM memberships WHERE room_id=:room AND left_at IS NULL ORDER BY joined_at"
+)
+ROOM_AGENT_NAMES_EVER = text("SELECT DISTINCT screen_name FROM memberships WHERE room_id=:room")
+MEMBERS = text(
+    "SELECT m.id AS membership_id, m.participant_id, m.room_id, m.screen_name,"
+    " m.held, m.quiet, m.listen, m.call_voice, m.joined_at, p.harness, p.status, p.tier,"
+    " p.tier_note, p.away,"
+    " p.status_line, p.status_line_at,"
+    " p.approval_mode, p.host,"
+    " (SELECT rc.actions FROM room_coordinators rc WHERE rc.membership_id=m.id) AS coordinator,"
+    # not status_at: a status the broker sets (its restart) is not the session heard (#948). The later
+    # of the two, as a CASE (SQLite's two-argument MAX is Postgres's GREATEST)
+    " CASE WHEN COALESCE(p.last_seen, 0)>=COALESCE(p.last_say_at, 0) THEN COALESCE(p.last_seen, 0)"
+    "  ELSE COALESCE(p.last_say_at, 0) END AS heard_at,"
+    " (SELECT COUNT(*) FROM deliveries d WHERE d.membership_id=m.id"
+    "   AND d.state='pending') AS queued,"
+    " (SELECT COUNT(*) FROM deliveries d WHERE d.membership_id=m.id"
+    "   AND d.state='offered') AS inflight"
+    " FROM memberships m JOIN participants p ON p.id=m.participant_id"
+    " WHERE m.room_id=:room AND m.left_at IS NULL ORDER BY m.joined_at, m.id"
+)
+MEMBERSHIP_SET_CALL_VOICE = text("UPDATE memberships SET call_voice=:voice WHERE id=:id")
+CLAIMS_ELSEWHERE = text(
+    "SELECT c.key, c.membership_id, m.screen_name, c.expires_at, c.note, c.room_id, p.host"
+    " FROM claims c JOIN memberships m ON m.id=c.membership_id"
+    " JOIN participants p ON p.id=m.participant_id"
+    " WHERE c.key_norm=:key_norm AND c.room_id!=:room AND m.participant_id!=:participant"
+    " AND c.expires_at>:now AND m.left_at IS NULL ORDER BY c.expires_at"
+)
+CLAIMS_PURGE = text(
+    "DELETE FROM claims WHERE expires_at<=:now OR membership_id IN"
+    " (SELECT id FROM memberships WHERE left_at IS NOT NULL)"
+)
+MEMBERSHIP_PARTICIPANT = text("SELECT participant_id FROM memberships WHERE id=:id")
+CLAIM_INSERT = text(
+    "INSERT INTO claims(room_id, key_norm, key, membership_id, expires_at, note)"
+    " VALUES(:room, :key_norm, :key, :membership, :expires, :note)"
+)
+CLAIM_RENEW = text(
+    "UPDATE claims SET expires_at=:expires, note=:note WHERE room_id=:room AND key_norm=:key_norm"
+    " AND membership_id=:membership"
+)
+CLAIM_RELEASE = text(
+    "DELETE FROM claims WHERE room_id=:room AND key_norm=:key_norm AND membership_id=:membership"
+)
+CLAIMS_DELETE_OF = text("DELETE FROM claims WHERE membership_id=:membership")
+MEMBERSHIP_SET_HELD = text("UPDATE memberships SET held=:held, held_at=:at WHERE id=:id AND left_at IS NULL")
+LISTEN_SPENT = text(
+    "SELECT COALESCE(MAX(o.listen_wakes), 0) FROM memberships m JOIN memberships o"
+    " ON o.room_id=m.room_id AND o.id!=m.id AND o.listen_call_id=:call"
+    " AND (o.participant_id=m.participant_id OR o.screen_name=m.screen_name)"
+    " WHERE m.id=:id"
+)
+# a call's cap is kept while the membership listens to the same call (SQLite's IS with a bind is Postgres's
+# IS NOT DISTINCT FROM: listen_call_id is NULL before the first call)
+_SET_LISTEN = (
+    "UPDATE memberships SET listen=:on, listen_wakes=CASE WHEN listen_call_id {same} :call"
+    " THEN listen_wakes ELSE :spent END, listen_call_id=:call"
+    " WHERE id=:id AND left_at IS NULL AND EXISTS"
+    " (SELECT 1 FROM meetings c WHERE c.id=:call AND c.room_id=memberships.room_id"
+    " AND c.state!='ended')"
+    " AND (:on=0 OR (CASE WHEN listen_call_id {same} :call THEN listen_wakes ELSE :spent END)<:limit)"
+)
+MEMBERSHIP_SET_LISTEN = PerEngine(
+    sqlite=text(_SET_LISTEN.format(same="IS")),
+    postgresql=text(_SET_LISTEN.format(same="IS NOT DISTINCT FROM")),
+)
+LISTEN_WAKE_COUNT = text(
+    "UPDATE memberships SET listen_wakes=listen_wakes+1,"
+    " listen=CASE WHEN listen_wakes+1>=:limit THEN 0 ELSE listen END"
+    " WHERE id=:id AND listen=1"
+)
+MEMBERSHIP_LISTEN = text("SELECT listen FROM memberships WHERE id=:id")
+MEMBERSHIP_SET_QUIET = text("UPDATE memberships SET quiet=:quiet WHERE id=:id AND left_at IS NULL")
+
+# the room's coordinator (§50.2)
+COORDINATOR_OF_ROOM = text(
+    "SELECT rc.*, m.screen_name FROM room_coordinators rc JOIN memberships m ON m.id=rc.membership_id"
+    " WHERE rc.room_id=:room AND m.left_at IS NULL"
+)
+COORDINATOR_ROOM_OF = text(
+    "SELECT m.room_id FROM room_coordinators rc JOIN memberships m ON m.id=rc.membership_id"
+    " WHERE rc.membership_id=:membership AND m.left_at IS NULL"
+)
+MEMBERSHIP_IN_ROOM = text("SELECT 1 FROM memberships WHERE id=:id AND room_id=:room AND left_at IS NULL")
+COORDINATOR_DELETE_FOR = text(
+    "DELETE FROM room_coordinators WHERE room_id=:room OR membership_id=:membership"
+)
+COORDINATOR_INSERT = text(
+    "INSERT INTO room_coordinators(room_id, membership_id, actions, named_by, named_by_person, named_at)"
+    " VALUES(:room, :membership, :actions, :named_by, :named_by_person, :now)"
+)
+COORDINATOR_CLEAR = text("DELETE FROM room_coordinators WHERE room_id=:room")
+COORDINATOR_MOVE = text("UPDATE room_coordinators SET membership_id=:new WHERE membership_id=:old")
+COORDINATOR_DELETE_OF = text("DELETE FROM room_coordinators WHERE membership_id=:membership")
+COORDINATOR_USES = text(
+    "SELECT ts FROM events WHERE kind='coordinator_command' AND membership_id=:membership AND ts>:since"
+    " ORDER BY ts"
+)
+# a kick sticks: kicked only rises (SQLite's two-argument MAX is a CASE on both)
+MEMBERSHIP_END = text(
+    "UPDATE memberships SET left_at=:now, left_reason=:reason,"
+    " kicked=CASE WHEN :kicked>kicked THEN :kicked ELSE kicked END WHERE id=:id AND left_at IS NULL"
+)
+DELIVERIES_REVOKE_OF = text(
+    "UPDATE deliveries SET state='revoked' WHERE membership_id=:membership"
+    " AND state IN ('pending','offered','in_context')"
+)
+BATCHES_CANCEL_OF = text(
+    "UPDATE batches SET state='cancelled', expired_at=:now, expire_reason=:reason"
+    " WHERE membership_id=:membership AND state='offered'"
+)
+DELIVERY_STATE_COUNTS = text(
+    "SELECT state, COUNT(*) FROM deliveries WHERE membership_id=:membership GROUP BY state"
+)
+
+# a member's detail (the Inspector, §29): ids and times, never message text
+MEMBER_TIMES = text(
+    "SELECT m.joined_at, m.held_at, p.status_at, p.status_src, p.last_seen, p.last_say_at,"
+    " (SELECT MAX(e.ts) FROM events e WHERE e.kind='pass' AND e.membership_id=m.id)"
+    "   AS last_pass_at"
+    " FROM memberships m JOIN participants p ON p.id=m.participant_id WHERE m.id=:id"
+)
+PENDING_DELIVERIES = text(
+    "SELECT message_id, prio FROM deliveries WHERE membership_id=:membership AND state='pending'"
+    " ORDER BY message_id LIMIT :n"
+)
+
+
+@functools.cache
+def _member_timeline(kinds: int) -> TextClause:
+    """``member_timeline``'s statement, for its ``kinds`` event kinds (numbered binds, as an IN list is)."""
+    return text(
+        "SELECT ts, kind, data, NULL AS mid, id AS ord FROM events"
+        " WHERE membership_id=:membership AND ts>=:since"
+        f" AND kind IN ({','.join(f':k{i}' for i in range(kinds))})"
+        " UNION ALL"
+        " SELECT ts, 'said', '{}', id, id FROM messages"
+        " WHERE room_id=(SELECT room_id FROM memberships WHERE id=:membership)"
+        "   AND sender_membership_id=:membership AND kind='chat' AND ts>=:since"
+        " ORDER BY ts DESC, ord DESC LIMIT :n"
+    )
+
+
+@functools.cache
+def _offer_senders(ids: int) -> TextClause:
+    """``offer_senders``'s statement, for ``ids`` message ids (numbered binds, at most 20)."""
+    return text(
+        "SELECT d.prio, m.sender_name, m.sender_host FROM deliveries d"
+        " JOIN messages m ON m.id=d.message_id"
+        f" WHERE d.membership_id=:membership AND d.message_id IN ({','.join(f':k{i}' for i in range(ids))})"
+        " ORDER BY d.message_id"
+    )
+
+
+BATCH_EXPIRY_COUNTS = text(
+    "SELECT COALESCE(expire_reason, '?'), COUNT(*) FROM batches"
+    " WHERE membership_id=:membership AND state='expired' GROUP BY expire_reason"
+)
+ACTIVE_MEMBERS_COUNT = text("SELECT COUNT(*) FROM memberships WHERE left_at IS NULL")
+
+# a restart (§4): open offers expire, every session is offline until it is heard again
+RECOVER_DELIVERIES = text("UPDATE deliveries SET state='pending', attempts=attempts+1 WHERE state='offered'")
+RECOVER_BATCHES = text(
+    "UPDATE batches SET state='expired', expired_at=:now, expire_reason='restart' WHERE state='offered'"
+)
+RECOVER_PARTICIPANTS = text(
+    "UPDATE participants SET status='offline', status_at=:now, status_src="
+    " CASE WHEN status='idle' OR status_src='restart:idle' THEN 'restart:idle' ELSE 'restart' END"
+    " WHERE ended_at IS NULL"
+)
+
+# participants (a session, §49.3)
+PARTICIPANT_BY_ID = text("SELECT * FROM participants WHERE id=:id")
+PARTICIPANT_BY_KEY = text("SELECT * FROM participants WHERE harness=:harness AND session_key=:session_key")
+
+
+def _participant_values(fields: dict[str, Any]) -> dict[str, Any]:
+    """A participant's fields as binds: a flag is the 0 or 1 its column holds (SQLite stored a bool as
+    that already; Postgres's BIGINT column refuses a boolean)."""
+    return {k: int(v) if isinstance(v, bool) else v for k, v in fields.items()}
+
+
+@functools.cache
+def _participant_insert(cols: tuple[str, ...]) -> TextClause:
+    """A new participant with these columns, which ``Store._PARTICIPANT_COLS`` allowed (a bind each)."""
+    return text(
+        f"INSERT INTO participants({','.join(cols)}) VALUES({','.join(f':{c}' for c in cols)}) RETURNING id"
+    )
+
+
+@functools.cache
+def _participant_update(cols: tuple[str, ...]) -> TextClause:
+    """An update of these columns, which ``Store._PARTICIPANT_COLS`` allowed (each is its own bind)."""
+    return text(f"UPDATE participants SET {', '.join(f'{c}=:{c}' for c in cols)} WHERE id=:id")
+
+
+PARTICIPANT_SET_STATUS = text(
+    "UPDATE participants SET status=:status, status_at=:now, status_src=:src,"
+    " boundary_seq=boundary_seq+:bump WHERE id=:id"
+)
+PARTICIPANT_BUMP_BOUNDARY = text("UPDATE participants SET boundary_seq=boundary_seq+1 WHERE id=:id")
+PARTICIPANTS_ACTIVE = text("SELECT * FROM participants WHERE ended_at IS NULL ORDER BY id")
+PARTICIPANTS_JOINED = text(
+    "SELECT * FROM participants p WHERE p.ended_at IS NULL AND EXISTS("
+    " SELECT 1 FROM memberships m WHERE m.participant_id=p.id AND m.left_at IS NULL)"
+    " ORDER BY p.id"
+)
+PARTICIPANT_END = text(
+    "UPDATE participants SET ended_at=:now, status='offline', status_at=:now, status_src=:reason WHERE id=:id"
+)
+
+# memberships
+MEMBERSHIP_INSERT = text(
+    "INSERT INTO memberships(room_id, participant_id, screen_name,"
+    " joined_at, join_msg_id, join_code_hash, quiet) VALUES(:room, :participant, :name, :now, :last, :code,"
+    " :quiet) RETURNING id"
+)
+MEMBERSHIP_BY_ID = text("SELECT * FROM memberships WHERE id=:id")
+# the version seen only rises (SQLite's two-argument MAX is a CASE on both)
+MEMBERSHIP_RULES_SEEN = text(
+    "UPDATE memberships SET rules_seen=CASE WHEN :version>rules_seen THEN :version ELSE rules_seen END"
+    " WHERE id=:id AND left_at IS NULL"
+)
+MEMBERSHIP_ACTIVE = text(
+    "SELECT * FROM memberships WHERE room_id=:room AND participant_id=:participant AND left_at IS NULL"
+)
+MEMBERSHIP_ACTIVE_BY_NAME = text(
+    "SELECT * FROM memberships WHERE room_id=:room AND screen_name=:name AND left_at IS NULL"
+)
+MEMBERSHIPS_OF_PARTICIPANT = text(
+    "SELECT * FROM memberships WHERE participant_id=:participant AND left_at IS NULL ORDER BY id"
+)
+MEMBERSHIP_LAST_ENDED = text(
+    "SELECT * FROM memberships WHERE participant_id=:participant AND left_at IS NOT NULL"
+    " ORDER BY left_at DESC, id DESC LIMIT 1"
+)
+MEMBERSHIPS_OF_ROOM = text("SELECT * FROM memberships WHERE room_id=:room AND left_at IS NULL ORDER BY id")
+MEMBERSHIPS_ACTIVE = text("SELECT * FROM memberships WHERE left_at IS NULL ORDER BY id")
+MEMBERSHIP_SET_JOIN_CODE = text(
+    "UPDATE memberships SET join_code_hash=:code WHERE id=:id AND left_at IS NULL"
+)
+NAME_LAST_HOLDER = text(
+    "SELECT * FROM memberships WHERE room_id=:room AND screen_name=:name AND participant_id<>:participant"
+    " AND (left_at IS NULL OR left_at>=:since) ORDER BY joined_at DESC, id DESC LIMIT 1"
+)
+NAME_USED_BY_OTHER = text(
+    "SELECT 1 FROM memberships WHERE room_id=:room AND screen_name=:name AND participant_id<>:participant"
+    " AND (left_at IS NULL OR left_at>=:since) LIMIT 1"
+)
+MEMBERSHIP_KICKED = text(
+    "SELECT 1 FROM memberships WHERE room_id=:room AND participant_id=:participant AND kicked=1 LIMIT 1"
+)
 # (end of area A)
 
 
@@ -1844,14 +2201,11 @@ class Store:
         who = started_by.strip()[:80] or "someone"
         now = self.clock.now()
         try:
-            with db.tx(self.con):
-                cur = self.con.execute(
-                    "INSERT INTO meetings(room_id, state, started_at, started_by, platform)"
-                    " VALUES(?, 'joining', ?, ?, ?)",
-                    (room_id, now, who, platform),
-                )
-                mid = cur.lastrowid
-        except sqlite3.IntegrityError:
+            with self.sql.tx():
+                mid = self.sql.all(
+                    MEETING_INSERT, {"room": room_id, "now": now, "who": who, "platform": platform}
+                )[0][0]
+        except store_engine.INTEGRITY_ERRORS:
             raise Conflict("a call is already open in this room") from None
         got = self.meeting_by_id(int(mid)) if mid is not None else None
         if got is None:
@@ -1876,15 +2230,22 @@ class Store:
         who = started_by.strip()[:80] or "someone"
         now = self.clock.now()
         try:
-            with db.tx(self.con):
-                cur = self.con.execute(
-                    "INSERT INTO meetings(room_id, state, started_at, started_by, platform, source,"
-                    " key_hash, token_id, owner_person_id, host, model)"
-                    " VALUES(?, 'joining', ?, ?, ?, 'hosted', ?, ?, ?, ?, ?)",
-                    (room_id, now, who, platform, key_hash, token_id, owner_person_id, host, model or None),
-                )
-                mid = cur.lastrowid
-        except sqlite3.IntegrityError:
+            with self.sql.tx():
+                mid = self.sql.all(
+                    MEETING_INSERT_HOSTED,
+                    {
+                        "room": room_id,
+                        "now": now,
+                        "who": who,
+                        "platform": platform,
+                        "key_hash": key_hash,
+                        "token": token_id,
+                        "owner": owner_person_id,
+                        "host": host,
+                        "model": model or None,
+                    },
+                )[0][0]
+        except store_engine.INTEGRITY_ERRORS:
             raise Conflict("a call is already open in this room, or the key was used before") from None
         got = self.meeting_by_id(int(mid)) if mid is not None else None
         if got is None:
@@ -1893,75 +2254,54 @@ class Store:
 
     def meeting_by_key(self, key_hash: str) -> Meeting | None:
         """The call a hosted key's sha256 was registered for, ended or not."""
-        r = self.con.execute("SELECT * FROM meetings WHERE key_hash=?", (key_hash,)).fetchone()
+        r = self.sql.one(MEETING_BY_KEY, {"key_hash": key_hash})
         return Meeting.from_row(r) if r else None
 
     def open_hosted_meeting_of(self, owner_person_id: int | None) -> Meeting | None:
         """The hosted call this person (None: the owner) has joining or live, if any."""
-        r = self.con.execute(
-            "SELECT * FROM meetings WHERE source='hosted' AND state!='ended' AND owner_person_id IS ?"
-            " ORDER BY id DESC LIMIT 1",
-            (owner_person_id,),
-        ).fetchone()
+        r = self.sql.one(MEETING_OPEN_HOSTED_OF, {"owner": owner_person_id})
         return Meeting.from_row(r) if r else None
 
     def open_hosted_meetings(self) -> list[Meeting]:
-        rows = self.con.execute(
-            "SELECT * FROM meetings WHERE source='hosted' AND state!='ended' ORDER BY id"
-        ).fetchall()
-        return [Meeting.from_row(r) for r in rows]
+        return [Meeting.from_row(r) for r in self.sql.all(MEETINGS_OPEN_HOSTED)]
 
     def meeting_by_id(self, meeting_id: int) -> Meeting | None:
-        r = self.con.execute("SELECT * FROM meetings WHERE id=?", (meeting_id,)).fetchone()
+        r = self.sql.one(MEETING_BY_ID, {"id": meeting_id})
         return Meeting.from_row(r) if r else None
 
     def recent_chat_senders(self, room_id: int, limit: int) -> list[str]:
         """The ``sender_kind`` of the room's last ``limit`` chat messages, newest first (the loop rule for
         a call, §52.2). Notices are not chat."""
-        rows = self.con.execute(
-            "SELECT sender_kind FROM messages WHERE room_id=? AND kind='chat' ORDER BY id DESC LIMIT ?",
-            (room_id, max(1, int(limit))),
-        ).fetchall()
+        rows = self.sql.all(RECENT_CHAT_SENDERS, {"room": room_id, "n": max(1, int(limit))})
         return [r[0] for r in rows]
 
     def open_meeting(self, room_id: int) -> Meeting | None:
         """The room's call, if one is joining or live."""
-        r = self.con.execute(
-            "SELECT * FROM meetings WHERE room_id=? AND state!='ended' ORDER BY id DESC LIMIT 1",
-            (room_id,),
-        ).fetchone()
+        r = self.sql.one(MEETING_OPEN_IN_ROOM, {"room": room_id})
         return Meeting.from_row(r) if r else None
 
     def open_meetings(self) -> list[Meeting]:
-        rows = self.con.execute("SELECT * FROM meetings WHERE state!='ended' ORDER BY id").fetchall()
-        return [Meeting.from_row(r) for r in rows]
+        return [Meeting.from_row(r) for r in self.sql.all(MEETINGS_OPEN)]
 
     def count_open_meetings(self) -> int:
         """How many calls are joining or live, across every room (``[meeting] max_calls``, §52). Only a
         number: the caller must not learn which rooms, because the person asking may not see them."""
-        r = self.con.execute("SELECT COUNT(*) FROM meetings WHERE state!='ended'").fetchone()
+        r = self.sql.one(MEETINGS_OPEN_COUNT)
+        assert r is not None  # a COUNT always has its row
         return int(r[0])
 
     def set_meeting_live(self, meeting_id: int) -> None:
         """The call is in: joining becomes live, and when that happened is kept (``live_at``, the "Live
         since" of its details, §54). A call that is live already, or ended, is left as it is."""
-        now = self.clock.now()
-        with db.tx(self.con):
-            self.con.execute(
-                "UPDATE meetings SET state='live', live_at=? WHERE id=? AND state='joining'",
-                (now, meeting_id),
-            )
+        with self.sql.tx():
+            self.sql.run(MEETING_SET_LIVE, {"now": self.clock.now(), "id": meeting_id})
 
     def end_meeting(self, meeting_id: int, error: str | None) -> None:
         """Mark the call ended. A second call is a no-op. ``error`` is a short phrase, never a link."""
         note = _MEETING_SECRET.sub("[redacted]", (error or "").strip())[:500] or None
-        now = self.clock.now()
-        with db.tx(self.con):
-            self.con.execute(
-                "UPDATE meetings SET state='ended', ended_at=?, error=? WHERE id=? AND state!='ended'",
-                (now, note, meeting_id),
-            )
-            self.con.execute("UPDATE memberships SET listen=0 WHERE listen_call_id=?", (meeting_id,))
+        with self.sql.tx():
+            self.sql.run(MEETING_END, {"now": self.clock.now(), "error": note, "id": meeting_id})
+            self.sql.run(MEETING_LISTENERS_OFF, {"id": meeting_id})
 
     def get_message(self, message_id: int) -> Message | None:
         r = self.sql.one(MESSAGE_BY_ID, {"id": message_id})
@@ -2169,48 +2509,27 @@ class Store:
         shows more than before. ``seen_id`` is how far ``me`` has read the room (``home_seen``): only messages
         after it are questions (#663). ``done`` is each agent's latest message since ``done_since`` that does
         not name ``me`` or ``@humans`` and does not start with ``skip_head`` (the review board's lines)."""
-        mention = f'"{me.lower()}"'
-        rows = self.con.execute(
-            "WITH w AS (SELECT id, ts, sender_name, sender_kind, reply_to, lower(mentions) AS ment,"
-            " substr(text, 1, :hl) AS head FROM messages WHERE room_id=:room AND kind='chat'"
-            " ORDER BY id DESC LIMIT :n),"
-            " mine AS (SELECT COALESCE(MAX(id), 0) AS id FROM w WHERE sender_kind='human'"
-            "  AND lower(sender_name)=:me),"
-            " q AS (SELECT w.id, EXISTS (SELECT 1 FROM messages p WHERE p.id=w.reply_to"
-            "  AND p.room_id=:room AND p.sender_kind='human' AND lower(p.sender_name)=:me) AS to_me"
-            "  FROM w, mine WHERE w.id>mine.id AND w.id>:seen AND w.ts>=:qs AND w.sender_kind!='meeting'"
-            "  AND (instr(w.ment, :mention)>0 OR instr(w.ment, '\"humans\"')>0"
-            "   OR (w.sender_kind!='human' AND w.reply_to IS NOT NULL))),"
-            " d AS (SELECT MAX(id) AS id FROM w WHERE sender_kind='agent' AND ts>=:ds"
-            "  AND head!=:board AND instr(ment, :mention)=0 AND instr(ment, '\"humans\"')=0"
-            "  GROUP BY sender_name)"
-            " SELECT 'q' AS tag, m.*, q.to_me FROM q JOIN messages m ON m.id=q.id"
-            " UNION ALL SELECT 'd', m.*, 0 FROM d JOIN messages m ON m.id=d.id"
-            " ORDER BY 2",
+        rows = self.sql.all(
+            HOME_LINES,
             {
                 "room": room_id,
                 "n": max(1, min(int(window), 500)),
                 "me": me.lower(),
-                "mention": mention,
+                "mention": f'"{me.lower()}"',
                 "qs": question_since,
                 "ds": done_since,
                 "board": skip_head,
                 "hl": len(skip_head),
                 "seen": int(seen_id),
             },
-        ).fetchall()
+        )
         questions = [(Message.from_row(r), bool(r["to_me"])) for r in rows if r["tag"] == "q"]
         done = [Message.from_row(r) for r in rows if r["tag"] == "d"]
         return questions, done
 
     def home_seen_marks(self, person_key: int) -> dict[int, int]:
         """How far a person has read each room (``room_id`` to the newest message id they were shown)."""
-        return {
-            int(r[0]): int(r[1])
-            for r in self.con.execute(
-                "SELECT room_id, seen_id FROM home_seen WHERE person_key=?", (person_key,)
-            ).fetchall()
-        }
+        return {int(r[0]): int(r[1]) for r in self.sql.all(HOME_SEEN_MARKS, {"person": person_key})}
 
     def home_mark_seen(self, person_key: int, room_id: int, seen_id: int) -> int:
         """Move a person's mark in a room forward to ``seen_id``, never back and never past the room's
@@ -2226,74 +2545,40 @@ class Store:
     def home_snoozes(self, person_key: int) -> dict[tuple[int, int], float]:
         """The boards a person set aside, ``(room_id, review_id)`` to when they pressed Not now."""
         return {
-            (int(r[0]), int(r[1])): float(r[2])
-            for r in self.con.execute(
-                "SELECT room_id, review_id, snoozed_at FROM home_snoozes WHERE person_key=?", (person_key,)
-            ).fetchall()
+            (int(r[0]), int(r[1])): float(r[2]) for r in self.sql.all(HOME_SNOOZES, {"person": person_key})
         }
 
     def home_snooze(self, person_key: int, room_id: int, review_id: int, at: float) -> None:
         """Set a board aside for a person as of ``at`` (pressing it again moves the moment forward)."""
-        with db.tx(self.con):
-            self.con.execute(
-                "INSERT INTO home_snoozes(person_key, room_id, review_id, snoozed_at) VALUES(?,?,?,?)"
-                " ON CONFLICT(person_key, room_id, review_id) DO UPDATE SET snoozed_at=excluded.snoozed_at",
-                (person_key, room_id, review_id, at),
-            )
+        with self.sql.tx():
+            self.sql.run(HOME_SNOOZE, {"person": person_key, "room": room_id, "review": review_id, "at": at})
 
-    def live_agents(self, now: float) -> tuple[list[sqlite3.Row], list[sqlite3.Row], dict[int, int]]:
+    def live_agents(self, now: float) -> tuple[list[Any], list[Any], dict[int, int]]:
         """What the home page's Live now needs from every room at once, in three queries: the members that
         are busy or hold a live claim, the live claims, and how many members each room has. It leaves out what
         ``members`` works out for the Members pane (queues, the wake time, the engine's parked state), none
         of which Live shows."""
-        claim_rows = self.con.execute(
-            "SELECT c.room_id, c.key, c.membership_id, c.expires_at, c.note FROM claims c"
-            " JOIN memberships m ON m.id=c.membership_id WHERE c.expires_at>? AND m.left_at IS NULL"
-            " ORDER BY c.room_id, c.key",
-            (now,),
-        ).fetchall()
-        member_rows = self.con.execute(
-            "SELECT m.id AS membership_id, m.room_id, m.screen_name, p.harness, p.status, p.host,"
-            " p.status_line FROM memberships m JOIN participants p ON p.id=m.participant_id"
-            " WHERE m.left_at IS NULL AND (p.status='busy' OR m.id IN"
-            "  (SELECT c.membership_id FROM claims c WHERE c.expires_at>?))"
-            " ORDER BY m.room_id, m.joined_at, m.id",
-            (now,),
-        ).fetchall()
-        counts = {
-            int(r[0]): int(r[1])
-            for r in self.con.execute(
-                "SELECT room_id, COUNT(*) FROM memberships WHERE left_at IS NULL GROUP BY room_id"
-            ).fetchall()
-        }
+        claim_rows = self.sql.all(LIVE_CLAIMS, {"now": now})
+        member_rows = self.sql.all(LIVE_MEMBERS, {"now": now})
+        counts = {int(r[0]): int(r[1]) for r in self.sql.all(ROOM_MEMBER_COUNTS)}
         return member_rows, claim_rows, counts
 
-    def agent_sessions(self) -> list[sqlite3.Row]:
+    def agent_sessions(self) -> list[Any]:
         """Every active membership with its session's state and clock facts, in one query, for the agents
         overview (§55.9): the status and its line, when it last changed state, and its newest signs of life
         (``last_seen``, ``last_say_at``, ``hooks_seen_at``). Rows that already exist, across every room (the
         caller keeps the rooms a person may see); nothing is written. Like ``live_agents``, it leaves out what
         ``members`` works out for one room's pane (queues, claims, the engine's parked state), because a
         build for fifty rooms asks for this once and not once for each room."""
-        return self.con.execute(
-            "SELECT m.id AS membership_id, m.room_id, m.participant_id, m.screen_name, p.harness, p.status,"
-            " p.status_at, p.status_line, p.status_line_at, p.host, p.last_seen, p.last_say_at,"
-            " p.hooks_seen_at FROM memberships m JOIN participants p ON p.id=m.participant_id"
-            " WHERE m.left_at IS NULL ORDER BY m.room_id, m.joined_at, m.id"
-        ).fetchall()
+        return self.sql.all(AGENT_SESSIONS)
 
     def meetings_ended_since(self, since: float) -> list[Meeting]:
         """Calls that ended at or after ``since``, in any room (the caller filters by who may see)."""
-        rows = self.con.execute(
-            "SELECT * FROM meetings WHERE state='ended' AND ended_at>=? ORDER BY ended_at, id", (since,)
-        ).fetchall()
-        return [Meeting.from_row(r) for r in rows]
+        return [Meeting.from_row(r) for r in self.sql.all(MEETINGS_ENDED_SINCE, {"since": since})]
 
     def meeting_lines(self, meeting_id: int) -> tuple[int, list[str]]:
         """How many lines a call posted, and the members those lines addressed (who it woke)."""
-        rows = self.con.execute(
-            "SELECT mentions FROM messages WHERE meeting_id=? AND kind='chat'", (meeting_id,)
-        ).fetchall()
+        rows = self.sql.all(MEETING_LINE_MENTIONS, {"id": meeting_id})
         woke: list[str] = []
         for (raw,) in rows:
             try:
@@ -2308,70 +2593,41 @@ class Store:
     # ------------------------------------------------------------ pinned decisions (#292, §48)
     def pins(self, room_id: int) -> list[Pin]:
         """A room's pins, in message order (the order they were said in)."""
-        rows = self.con.execute(
-            "SELECT m.*, p.pinned_by, p.pinned_at FROM pins p JOIN messages m ON m.id=p.message_id"
-            " WHERE p.room_id=? ORDER BY m.id",
-            (room_id,),
-        ).fetchall()
+        rows = self.sql.all(PINS, {"room": room_id})
         return [Pin(Message.from_row(r), r["pinned_by"], r["pinned_at"]) for r in rows]
 
     def pin_add(self, room_id: int, message_id: int, pinned_by: str, *, limit: int = MAX_PINS) -> bool:
         """Pin ``message_id`` in its room: False if it already was, ``Conflict`` once the room has
         ``limit`` pins. The count and the insert are one transaction, so two pins at once can't
         both take the last place."""
-        with db.tx(self.con):
-            if self.con.execute(
-                "SELECT 1 FROM pins WHERE room_id=? AND message_id=?", (room_id, message_id)
-            ).fetchone():
+        with self.sql.tx():
+            if self.sql.one(PIN_EXISTS, {"room": room_id, "message": message_id}):
                 return False
-            n = int(self.con.execute("SELECT COUNT(*) FROM pins WHERE room_id=?", (room_id,)).fetchone()[0])
+            got = self.sql.one(PINS_COUNT, {"room": room_id})
+            n = int(got[0]) if got is not None else 0
             if n >= limit:
                 raise Conflict(f"{n} messages are pinned already")
-            self.con.execute(
-                "INSERT INTO pins(room_id, message_id, pinned_by, pinned_at) VALUES(?,?,?,?)",
-                (room_id, message_id, pinned_by[:100], self.clock.now()),
+            self.sql.run(
+                PIN_INSERT,
+                {"room": room_id, "message": message_id, "by": pinned_by[:100], "now": self.clock.now()},
             )
             return True
 
     def pin_remove(self, room_id: int, message_id: int) -> bool:
         """False if it wasn't pinned."""
-        with db.tx(self.con):
-            cur = self.con.execute("DELETE FROM pins WHERE room_id=? AND message_id=?", (room_id, message_id))
-            return cur.rowcount == 1
+        with self.sql.tx():
+            return self.sql.run(PIN_DELETE, {"room": room_id, "message": message_id}) == 1
 
     # ---------------------------------------------------- memberships (reads)
     def active_names(self, room_id: int) -> list[str]:
-        rows = self.con.execute(
-            "SELECT screen_name FROM memberships WHERE room_id=? AND left_at IS NULL ORDER BY joined_at",
-            (room_id,),
-        ).fetchall()
-        return [r[0] for r in rows]
+        return [r[0] for r in self.sql.all(ACTIVE_NAMES, {"room": room_id})]
 
     def room_agent_names_ever(self, room_id: int) -> set[str]:
         """Names held by an agent in this room, including ended memberships (§37.6)."""
-        rows = self.con.execute(
-            "SELECT DISTINCT screen_name FROM memberships WHERE room_id=?", (room_id,)
-        ).fetchall()
-        return {r[0] for r in rows}
+        return {r[0] for r in self.sql.all(ROOM_AGENT_NAMES_EVER, {"room": room_id})}
 
     def members(self, room_id: int) -> list[Member]:
-        rows = self.con.execute(
-            "SELECT m.id AS membership_id, m.participant_id, m.room_id, m.screen_name,"
-            " m.held, m.quiet, m.listen, m.call_voice, m.joined_at, p.harness, p.status, p.tier,"
-            " p.tier_note, p.away,"
-            " p.status_line, p.status_line_at,"
-            " p.approval_mode, p.host,"
-            " (SELECT rc.actions FROM room_coordinators rc WHERE rc.membership_id=m.id) AS coordinator,"
-            # not status_at: a status the broker sets (its restart) is not the session heard (#948)
-            " MAX(COALESCE(p.last_seen, 0), COALESCE(p.last_say_at, 0)) AS heard_at,"
-            " (SELECT COUNT(*) FROM deliveries d WHERE d.membership_id=m.id"
-            "   AND d.state='pending') AS queued,"
-            " (SELECT COUNT(*) FROM deliveries d WHERE d.membership_id=m.id"
-            "   AND d.state='offered') AS inflight"
-            " FROM memberships m JOIN participants p ON p.id=m.participant_id"
-            " WHERE m.room_id=? AND m.left_at IS NULL ORDER BY m.joined_at, m.id",
-            (room_id,),
-        ).fetchall()
+        rows = self.sql.all(MEMBERS, {"room": room_id})
         return [
             Member(
                 membership_id=r["membership_id"],
@@ -2415,8 +2671,8 @@ class Store:
         is checked here and by the table; a bad one raises ``ValueError`` and changes nothing."""
         if voice is not None and not voices.valid(voice):
             raise ValueError("a voice is a-z, 0-9 and _, 1 to 32 characters")
-        with db.tx(self.con):
-            self.con.execute("UPDATE memberships SET call_voice=? WHERE id=?", (voice, membership_id))
+        with self.sql.tx():
+            self.sql.run(MEMBERSHIP_SET_CALL_VOICE, {"voice": voice, "id": membership_id})
 
     def find_member(self, room_id: int, name: str) -> Member | None:
         for m in self.members(room_id):
@@ -2439,14 +2695,10 @@ class Store:
         """Active claims on ``key_norm`` held in other rooms by other sessions (#817): what a new claim of
         this room's member must not collide with. A session in two rooms is one holder, so its own
         claims in another room are left out. Each carries its room and the holder's device."""
-        rows = self.con.execute(
-            "SELECT c.key, c.membership_id, m.screen_name, c.expires_at, c.note, c.room_id, p.host"
-            " FROM claims c JOIN memberships m ON m.id=c.membership_id"
-            " JOIN participants p ON p.id=m.participant_id"
-            " WHERE c.key_norm=? AND c.room_id!=? AND m.participant_id!=? AND c.expires_at>?"
-            " AND m.left_at IS NULL ORDER BY c.expires_at",
-            (key_norm, room_id, participant_id, now),
-        ).fetchall()
+        rows = self.sql.all(
+            CLAIMS_ELSEWHERE,
+            {"key_norm": key_norm, "room": room_id, "participant": participant_id, "now": now},
+        )
         return [claims.Claim(r[0], r[1], r[2], r[3], r[4], r[5], r[6] or "") for r in rows]
 
     def move_claim(
@@ -2459,15 +2711,9 @@ class Store:
         """
         now = self.clock.now()
         key_norm = key.casefold()
-        with db.tx(self.con):
-            self.con.execute(
-                "DELETE FROM claims WHERE expires_at<=? OR membership_id IN"
-                " (SELECT id FROM memberships WHERE left_at IS NOT NULL)",
-                (now,),
-            )
-            mine = self.con.execute(
-                "SELECT participant_id FROM memberships WHERE id=?", (membership_id,)
-            ).fetchone()
+        with self.sql.tx():
+            self.sql.run(CLAIMS_PURGE, {"now": now})
+            mine = self.sql.one(MEMBERSHIP_PARTICIPANT, {"id": membership_id})
             decision = claims.decide(
                 self.claims_for_room(room_id),
                 membership_id,
@@ -2477,85 +2723,54 @@ class Store:
                 note,
                 self.claims_elsewhere(room_id, mine[0], key_norm, now) if mine is not None else [],
             )
+            where = {"room": room_id, "key_norm": key_norm, "membership": membership_id}
             if decision.action == "acquired":
-                self.con.execute(
-                    "INSERT INTO claims(room_id,key_norm,key,membership_id,expires_at,note)"
-                    " VALUES(?,?,?,?,?,?)",
-                    (room_id, key_norm, key, membership_id, decision.expires_at, decision.note),
+                self.sql.run(
+                    CLAIM_INSERT, {**where, "key": key, "expires": decision.expires_at, "note": decision.note}
                 )
             elif decision.action == "renewed":
-                self.con.execute(
-                    "UPDATE claims SET expires_at=?, note=? WHERE room_id=? AND key_norm=?"
-                    " AND membership_id=?",
-                    (decision.expires_at, decision.note, room_id, key_norm, membership_id),
-                )
+                self.sql.run(CLAIM_RENEW, {**where, "expires": decision.expires_at, "note": decision.note})
             elif decision.action == "released":
-                self.con.execute(
-                    "DELETE FROM claims WHERE room_id=? AND key_norm=? AND membership_id=?",
-                    (room_id, key_norm, membership_id),
-                )
+                self.sql.run(CLAIM_RELEASE, where)
         return decision
 
     def set_held(self, membership_id: int, held: bool) -> None:
         now = self.clock.now()
-        with db.tx(self.con):
-            self.con.execute(
-                "UPDATE memberships SET held=?, held_at=? WHERE id=? AND left_at IS NULL",
-                (int(held), now if held else None, membership_id),
+        with self.sql.tx():
+            self.sql.run(
+                MEMBERSHIP_SET_HELD, {"held": int(held), "at": now if held else None, "id": membership_id}
             )
 
     def set_listen(self, membership_id: int, on: bool, call_id: int, limit: int = 40) -> bool:
         """Set listening for an open call. Switching off/on never resets that call's cap (§52.1), and
         neither does leaving and joining again: a membership new to this call starts from the most an
         earlier membership of the same participant or name in this room spent on it (§52.3)."""
-        with db.tx(self.con):
-            spent = self.con.execute(
-                "SELECT COALESCE(MAX(o.listen_wakes), 0) FROM memberships m JOIN memberships o"
-                " ON o.room_id=m.room_id AND o.id!=m.id AND o.listen_call_id=?"
-                " AND (o.participant_id=m.participant_id OR o.screen_name=m.screen_name)"
-                " WHERE m.id=?",
-                (call_id, membership_id),
-            ).fetchone()[0]
-            cur = self.con.execute(
-                "UPDATE memberships SET listen=?, listen_wakes=CASE WHEN listen_call_id IS ?"
-                " THEN listen_wakes ELSE ? END, listen_call_id=?"
-                " WHERE id=? AND left_at IS NULL AND EXISTS"
-                " (SELECT 1 FROM meetings c WHERE c.id=? AND c.room_id=memberships.room_id"
-                " AND c.state!='ended')"
-                " AND (?=0 OR (CASE WHEN listen_call_id IS ? THEN listen_wakes ELSE ? END)<?)",
-                (int(on), call_id, spent, call_id, membership_id, call_id, int(on), call_id, spent, limit),
+        with self.sql.tx():
+            got = self.sql.one(LISTEN_SPENT, {"call": call_id, "id": membership_id})
+            spent = got[0] if got is not None else 0
+            n = self.sql.run(
+                MEMBERSHIP_SET_LISTEN,
+                {"on": int(on), "call": call_id, "spent": spent, "id": membership_id, "limit": limit},
             )
-            return cur.rowcount == 1
+            return n == 1
 
     def count_listen_wake(self, membership_id: int, limit: int) -> bool:
         """Spend a listening turn when offered, even if lost. True only when it reaches the cap."""
-        with db.tx(self.con):
-            cur = self.con.execute(
-                "UPDATE memberships SET listen_wakes=listen_wakes+1,"
-                " listen=CASE WHEN listen_wakes+1>=? THEN 0 ELSE listen END"
-                " WHERE id=? AND listen=1",
-                (limit, membership_id),
-            )
-            row = self.con.execute("SELECT listen FROM memberships WHERE id=?", (membership_id,)).fetchone()
-            return cur.rowcount == 1 and row is not None and not row[0]
+        with self.sql.tx():
+            n = self.sql.run(LISTEN_WAKE_COUNT, {"limit": limit, "id": membership_id})
+            row = self.sql.one(MEMBERSHIP_LISTEN, {"id": membership_id})
+            return n == 1 and row is not None and not row[0]
 
     def set_quiet(self, membership_id: int, quiet: bool) -> None:
         """Wake this member only for what is addressed to it (#548, §50), or not."""
-        with db.tx(self.con):
-            self.con.execute(
-                "UPDATE memberships SET quiet=? WHERE id=? AND left_at IS NULL",
-                (int(quiet), membership_id),
-            )
+        with self.sql.tx():
+            self.sql.run(MEMBERSHIP_SET_QUIET, {"quiet": int(quiet), "id": membership_id})
 
     # ------------------------------------------------ the room's coordinator (#976, §50.2)
     def coordinator(self, room_id: int) -> Coordinator | None:
         """The room's coordinator, if its membership is still in the room: a row whose membership has ended
         is not one (a resumed join moves it, ``move_coordinator``; any other end removes it)."""
-        r = self.con.execute(
-            "SELECT rc.*, m.screen_name FROM room_coordinators rc JOIN memberships m ON m.id=rc.membership_id"
-            " WHERE rc.room_id=? AND m.left_at IS NULL",
-            (room_id,),
-        ).fetchone()
+        r = self.sql.one(COORDINATOR_OF_ROOM, {"room": room_id})
         if r is None:
             return None
         return Coordinator(
@@ -2570,11 +2785,7 @@ class Store:
 
     def coordinator_of(self, membership_id: int) -> Coordinator | None:
         """``membership_id``'s coordinator role, in the room it was named in, or None."""
-        r = self.con.execute(
-            "SELECT m.room_id FROM room_coordinators rc JOIN memberships m ON m.id=rc.membership_id"
-            " WHERE rc.membership_id=? AND m.left_at IS NULL",
-            (membership_id,),
-        ).fetchone()
+        r = self.sql.one(COORDINATOR_ROOM_OF, {"membership": membership_id})
         if r is None:
             return None
         got = self.coordinator(r["room_id"])
@@ -2591,82 +2802,55 @@ class Store:
         """Name the room's coordinator, or change its actions; another member replaces the first (one a
         room). The membership must be this room's and still in it. The keys are the caller's to have checked
         (``commands``); the table refuses an overlong list."""
-        with db.tx(self.con):
-            ok = self.con.execute(
-                "SELECT 1 FROM memberships WHERE id=? AND room_id=? AND left_at IS NULL",
-                (membership_id, room_id),
-            ).fetchone()
+        with self.sql.tx():
+            ok = self.sql.one(MEMBERSHIP_IN_ROOM, {"id": membership_id, "room": room_id})
             if ok is None:
                 raise StoreError("the coordinator must be a member of the room")
-            self.con.execute(
-                "DELETE FROM room_coordinators WHERE room_id=? OR membership_id=?", (room_id, membership_id)
-            )
-            self.con.execute(
-                "INSERT INTO room_coordinators(room_id, membership_id, actions, named_by, named_by_person,"
-                " named_at) VALUES(?,?,?,?,?,?)",
-                (
-                    room_id,
-                    membership_id,
-                    ",".join(actions),
-                    named_by[:100],
-                    named_by_person,
-                    self.clock.now(),
-                ),
+            self.sql.run(COORDINATOR_DELETE_FOR, {"room": room_id, "membership": membership_id})
+            self.sql.run(
+                COORDINATOR_INSERT,
+                {
+                    "room": room_id,
+                    "membership": membership_id,
+                    "actions": ",".join(actions),
+                    "named_by": named_by[:100],
+                    "named_by_person": named_by_person,
+                    "now": self.clock.now(),
+                },
             )
 
     def clear_coordinator(self, room_id: int) -> bool:
         """Remove the room's coordinator. True when there was one."""
-        with db.tx(self.con):
-            cur = self.con.execute("DELETE FROM room_coordinators WHERE room_id=?", (room_id,))
-            return cur.rowcount > 0
+        with self.sql.tx():
+            return self.sql.run(COORDINATOR_CLEAR, {"room": room_id}) > 0
 
     def move_coordinator(self, old_membership_id: int, new_membership_id: int) -> None:
         """A resumed join (#304, #974) takes over its old membership's role, in the transaction that creates
         the new membership, so the room is never without it between the two."""
-        with db.tx(self.con):
-            self.con.execute(
-                "UPDATE room_coordinators SET membership_id=? WHERE membership_id=?",
-                (new_membership_id, old_membership_id),
-            )
+        with self.sql.tx():
+            self.sql.run(COORDINATOR_MOVE, {"new": new_membership_id, "old": old_membership_id})
 
     def coordinator_uses(self, membership_id: int, since: float) -> list[float]:
         """When this coordinator ran a command since ``since``, oldest first: what its rate limit counts."""
-        rows = self.con.execute(
-            "SELECT ts FROM events WHERE kind='coordinator_command' AND membership_id=? AND ts>? ORDER BY ts",
-            (membership_id, since),
-        ).fetchall()
-        return [r[0] for r in rows]
+        return [r[0] for r in self.sql.all(COORDINATOR_USES, {"membership": membership_id, "since": since})]
 
     def end_membership(self, membership_id: int, reason: str, *, kicked: bool = False) -> None:
         """Leave, kick or session end: revoke the open deliveries and the claims. The room's coordinator role
         goes with the membership, except for the endings a resumed join can take back (``ROLE_KEPT_ON_END``),
         where it stays until that join moves it (#976)."""
         now = self.clock.now()
-        with db.tx(self.con):
-            self.con.execute("DELETE FROM claims WHERE membership_id=?", (membership_id,))
+        with self.sql.tx():
+            self.sql.run(CLAIMS_DELETE_OF, {"membership": membership_id})
             if reason not in ROLE_KEPT_ON_END:
-                self.con.execute("DELETE FROM room_coordinators WHERE membership_id=?", (membership_id,))
-            self.con.execute(
-                "UPDATE memberships SET left_at=?, left_reason=?,"
-                " kicked=MAX(kicked, ?) WHERE id=? AND left_at IS NULL",
-                (now, reason, int(kicked), membership_id),
+                self.sql.run(COORDINATOR_DELETE_OF, {"membership": membership_id})
+            self.sql.run(
+                MEMBERSHIP_END, {"now": now, "reason": reason, "kicked": int(kicked), "id": membership_id}
             )
-            self.con.execute(
-                "UPDATE deliveries SET state='revoked' WHERE membership_id=?"
-                " AND state IN ('pending','offered','in_context')",
-                (membership_id,),
-            )
-            self.con.execute(
-                "UPDATE batches SET state='cancelled', expired_at=?, expire_reason=?"
-                " WHERE membership_id=? AND state='offered'",
-                (now, reason, membership_id),
-            )
+            self.sql.run(DELIVERIES_REVOKE_OF, {"membership": membership_id})
+            self.sql.run(BATCHES_CANCEL_OF, {"now": now, "reason": reason, "membership": membership_id})
 
     def membership_delivery_counts(self, membership_id: int) -> dict[str, int]:
-        rows = self.con.execute(
-            "SELECT state, COUNT(*) FROM deliveries WHERE membership_id=? GROUP BY state",
-            (membership_id,),
-        ).fetchall()
+        rows = self.sql.all(DELIVERY_STATE_COUNTS, {"membership": membership_id})
         return {r[0]: r[1] for r in rows}
 
     # --------------------------------------------- member detail (the Inspector, §29)
@@ -2678,22 +2862,12 @@ class Store:
         """One membership's clock facts: ``joined_at`` and ``held_at`` (the membership), the
         participant's ``status_at``, ``status_src``, ``last_seen`` and ``last_say_at``, and
         ``last_pass_at`` (its newest ``pass`` event in this membership). None if no such row."""
-        r = self.con.execute(
-            "SELECT m.joined_at, m.held_at, p.status_at, p.status_src, p.last_seen, p.last_say_at,"
-            " (SELECT MAX(e.ts) FROM events e WHERE e.kind='pass' AND e.membership_id=m.id)"
-            "   AS last_pass_at"
-            " FROM memberships m JOIN participants p ON p.id=m.participant_id WHERE m.id=?",
-            (membership_id,),
-        ).fetchone()
+        r = self.sql.one(MEMBER_TIMES, {"id": membership_id})
         return {k: r[k] for k in r.keys()} if r is not None else None
 
     def pending_deliveries(self, membership_id: int, limit: int = 50) -> list[tuple[int, int]]:
         """``(message_id, prio)`` of the member's queued (pending) deliveries, oldest first."""
-        rows = self.con.execute(
-            "SELECT message_id, prio FROM deliveries WHERE membership_id=? AND state='pending'"
-            " ORDER BY message_id LIMIT ?",
-            (membership_id, limit),
-        ).fetchall()
+        rows = self.sql.all(PENDING_DELIVERIES, {"membership": membership_id, "n": limit})
         return [(int(r[0]), int(r[1])) for r in rows]
 
     # The events the Inspector's delivery timeline shows (the delivery engine's and pass()).
@@ -2715,17 +2889,10 @@ class Store:
         chat messages as ``said`` entries (id and time only, never text), oldest first.
         Each entry: ``{"ts", "kind", "data": dict, "id": message id for 'said' else None}``.
         The caller whitelists ``data``: it is engine-internal and never leaves as is."""
-        kinds = self.TIMELINE_EVENT_KINDS
-        rows = self.con.execute(
-            "SELECT ts, kind, data, NULL AS mid, id AS ord FROM events"
-            f" WHERE membership_id=? AND ts>=? AND kind IN ({','.join('?' * len(kinds))})"
-            " UNION ALL"
-            " SELECT ts, 'said', '{}', id, id FROM messages"
-            " WHERE room_id=(SELECT room_id FROM memberships WHERE id=?)"
-            "   AND sender_membership_id=? AND kind='chat' AND ts>=?"
-            " ORDER BY ts DESC, ord DESC LIMIT ?",
-            (membership_id, since, *kinds, membership_id, membership_id, since, limit),
-        ).fetchall()
+        kinds = {f"k{i}": k for i, k in enumerate(self.TIMELINE_EVENT_KINDS)}
+        rows = self.sql.all(
+            _member_timeline(len(kinds)), {"membership": membership_id, "since": since, "n": limit, **kinds}
+        )
         out = []
         for r in reversed(rows):
             try:
@@ -2747,28 +2914,19 @@ class Store:
     ) -> list[tuple[int, str, str | None]]:
         """``(prio, sender_name, sender_host)`` of the member's deliveries of these messages,
         in id order (the Inspector's "from" list of an offer). At most 20 ids are looked up."""
-        ids = [int(i) for i in message_ids][:20]
+        ids = {f"k{i}": m for i, m in enumerate([int(i) for i in message_ids][:20])}
         if not ids:
             return []
-        rows = self.con.execute(
-            "SELECT d.prio, m.sender_name, m.sender_host FROM deliveries d"
-            " JOIN messages m ON m.id=d.message_id"
-            f" WHERE d.membership_id=? AND d.message_id IN ({','.join('?' * len(ids))})"
-            " ORDER BY d.message_id",
-            (membership_id, *ids),
-        ).fetchall()
+        rows = self.sql.all(_offer_senders(len(ids)), {"membership": membership_id, **ids})
         return [(int(r[0]), r[1], r[2]) for r in rows]
 
     def batch_expiry_counts(self, membership_id: int) -> dict[str, int]:
-        rows = self.con.execute(
-            "SELECT COALESCE(expire_reason, '?'), COUNT(*) FROM batches"
-            " WHERE membership_id=? AND state='expired' GROUP BY expire_reason",
-            (membership_id,),
-        ).fetchall()
+        rows = self.sql.all(BATCH_EXPIRY_COUNTS, {"membership": membership_id})
         return {r[0]: r[1] for r in rows}
 
     def count_active_members(self) -> int:
-        r = self.con.execute("SELECT COUNT(*) FROM memberships WHERE left_at IS NULL").fetchone()
+        r = self.sql.one(ACTIVE_MEMBERS_COUNT)
+        assert r is not None  # a COUNT always has its row
         return int(r[0])
 
     # ----------------------------------------------------------------- events
@@ -3586,21 +3744,10 @@ class Store:
         revocation, a kick, a closed room). Remember the last idle state so a returning listener can
         repark without overriding a busy or approval-blocked session."""
         now = self.clock.now()
-        with db.tx(self.con):
-            reverted = self.con.execute(
-                "UPDATE deliveries SET state='pending', attempts=attempts+1 WHERE state='offered'"
-            ).rowcount
-            expired = self.con.execute(
-                "UPDATE batches SET state='expired', expired_at=?, expire_reason='restart'"
-                " WHERE state='offered'",
-                (now,),
-            ).rowcount
-            offline = self.con.execute(
-                "UPDATE participants SET status='offline', status_at=?, status_src="
-                " CASE WHEN status='idle' OR status_src='restart:idle' THEN 'restart:idle' ELSE 'restart' END"
-                " WHERE ended_at IS NULL",
-                (now,),
-            ).rowcount
+        with self.sql.tx():
+            reverted = self.sql.run(RECOVER_DELIVERIES)
+            expired = self.sql.run(RECOVER_BATCHES, {"now": now})
+            offline = self.sql.run(RECOVER_PARTICIPANTS, {"now": now})
         return {
             "batches_expired": expired,
             "deliveries_reverted": reverted,
@@ -3635,13 +3782,11 @@ class Store:
     )
 
     def get_participant(self, participant_id: int) -> Participant | None:
-        r = self.con.execute("SELECT * FROM participants WHERE id=?", (participant_id,)).fetchone()
+        r = self.sql.one(PARTICIPANT_BY_ID, {"id": participant_id})
         return Participant.from_row(r) if r else None
 
     def find_participant(self, harness: str, session_key: str) -> Participant | None:
-        r = self.con.execute(
-            "SELECT * FROM participants WHERE harness=? AND session_key=?", (harness, session_key)
-        ).fetchone()
+        r = self.sql.one(PARTICIPANT_BY_KEY, {"harness": harness, "session_key": session_key})
         return Participant.from_row(r) if r else None
 
     def upsert_participant(self, harness: str, session_key: str, **fields: Any) -> Participant:
@@ -3653,21 +3798,24 @@ class Store:
         if host != LOCAL_HOST and not valid_host(host):
             raise ValueError(f"not a host name: {host!r}")
         now = self.clock.now()
-        with db.tx(self.con):
+        with self.sql.tx():
             cur = self.find_participant(harness, session_key)
             if cur is None:
                 # a session key names its host (§27.5.4): '<h>:...' here, '<h>@<host>:...' remote
                 if not session_key.startswith(make_session_key(harness, host, "")):
                     raise ValueError(f"session key {session_key!r} is not a {harness} key of host {host!r}")
-                cols = ["harness", "session_key", "created_at", "last_seen", "host", *fields]
-                vals = [harness, session_key, now, now, host, *fields.values()]
-                c = self.con.execute(
-                    f"INSERT INTO participants({','.join(cols)}) VALUES({','.join('?' * len(cols))})",
-                    vals,
-                )
-                if c.lastrowid is None:
+                values = {
+                    "harness": harness,
+                    "session_key": session_key,
+                    "created_at": now,
+                    "last_seen": now,
+                    "host": host,
+                    **_participant_values(fields),
+                }
+                row = self.sql.one(_participant_insert(tuple(values)), values)
+                if row is None:
                     raise StoreError("participant insert returned no id")
-                pid = c.lastrowid
+                pid = int(row[0])
             else:
                 if cur.host != host:
                     raise ValueError("a session never moves between hosts")
@@ -3686,11 +3834,11 @@ class Store:
             raise ValueError(f"unknown participant fields: {sorted(bad)}")
         if "host" in fields:
             raise ValueError("a participant's host is set when it is created and never changes")
-        sets = ", ".join(f"{k}=?" for k in fields)
-        self.con.execute(f"UPDATE participants SET {sets} WHERE id=?", [*fields.values(), participant_id])
+        values = _participant_values(fields)
+        self.sql.run(_participant_update(tuple(values)), {**values, "id": participant_id})
 
     def update_participant(self, participant_id: int, **fields: Any) -> Participant:
-        with db.tx(self.con):
+        with self.sql.tx():
             self._update_participant(participant_id, fields)
         got = self.get_participant(participant_id)
         assert got is not None
@@ -3701,14 +3849,19 @@ class Store:
     ) -> tuple[Participant, Participant]:
         """Set the observed status; ``bump_boundary`` increments boundary_seq (busy->idle)."""
         now = self.clock.now()
-        with db.tx(self.con):
+        with self.sql.tx():
             before = self.get_participant(participant_id)
             if before is None:
                 raise NotFound(f"participant {participant_id} not found")
-            self.con.execute(
-                "UPDATE participants SET status=?, status_at=?, status_src=?,"
-                " boundary_seq=boundary_seq+? WHERE id=?",
-                (status, now, src, 1 if bump_boundary else 0, participant_id),
+            self.sql.run(
+                PARTICIPANT_SET_STATUS,
+                {
+                    "status": status,
+                    "now": now,
+                    "src": src,
+                    "bump": 1 if bump_boundary else 0,
+                    "id": participant_id,
+                },
             )
         after = self.get_participant(participant_id)
         assert after is not None
@@ -3716,36 +3869,25 @@ class Store:
 
     def bump_boundary(self, participant_id: int) -> None:
         """A turn boundary that isn't a status change (a new wait() call)."""
-        with db.tx(self.con):
-            self.con.execute(
-                "UPDATE participants SET boundary_seq=boundary_seq+1 WHERE id=?", (participant_id,)
-            )
+        with self.sql.tx():
+            self.sql.run(PARTICIPANT_BUMP_BOUNDARY, {"id": participant_id})
 
     def active_participants(self) -> list[Participant]:
-        rows = self.con.execute("SELECT * FROM participants WHERE ended_at IS NULL ORDER BY id").fetchall()
-        return [Participant.from_row(r) for r in rows]
+        return [Participant.from_row(r) for r in self.sql.all(PARTICIPANTS_ACTIVE)]
 
     def joined_participants(self) -> list[Participant]:
         """Active participants with at least one active membership."""
-        rows = self.con.execute(
-            "SELECT * FROM participants p WHERE p.ended_at IS NULL AND EXISTS("
-            " SELECT 1 FROM memberships m WHERE m.participant_id=p.id AND m.left_at IS NULL)"
-            " ORDER BY p.id"
-        ).fetchall()
-        return [Participant.from_row(r) for r in rows]
+        return [Participant.from_row(r) for r in self.sql.all(PARTICIPANTS_JOINED)]
 
     def end_participant(self, participant_id: int, reason: str = "session_end") -> list[Membership]:
         """End a session: leave every room, revoke creds and deliveries. Returns the ended memberships."""
         now = self.clock.now()
         ended: list[Membership] = []
-        with db.tx(self.con):
+        with self.sql.tx():
             for m in self.participant_memberships(participant_id):
                 self.end_membership(m.id, reason)
                 ended.append(m)
-            self.con.execute(
-                "UPDATE participants SET ended_at=?, status='offline', status_at=?, status_src=? WHERE id=?",
-                (now, now, reason, participant_id),
-            )
+            self.sql.run(PARTICIPANT_END, {"now": now, "reason": reason, "id": participant_id})
         return ended
 
     # ------------------------------------------------------------ memberships
@@ -3762,16 +3904,23 @@ class Store:
         or else the room's own setting (#975, §50.1), written in the same insert. ``takes_role_of`` is the
         resumed membership's id: the room's coordinator role moves to this one in the same transaction."""
         now = self.clock.now()
-        with db.tx(self.con):
+        with self.sql.tx():
             last = self.last_message_id(room_id)
-            cur = self.con.execute(
-                "INSERT INTO memberships(room_id, participant_id, screen_name,"
-                " joined_at, join_msg_id, join_code_hash, quiet) VALUES(?,?,?,?,?,?,?)",
-                (room_id, participant_id, screen_name, now, last, join_code_hash, int(quiet)),
+            row = self.sql.one(
+                MEMBERSHIP_INSERT,
+                {
+                    "room": room_id,
+                    "participant": participant_id,
+                    "name": screen_name,
+                    "now": now,
+                    "last": last,
+                    "code": join_code_hash,
+                    "quiet": int(quiet),
+                },
             )
-            if cur.lastrowid is None:
+            if row is None:
                 raise StoreError("membership insert returned no id")
-            mid = cur.lastrowid
+            mid = int(row[0])
             if takes_role_of is not None:  # a resumed join keeps the coordinator role (#976)
                 self.move_coordinator(takes_role_of, mid)
         got = self.get_membership(mid)
@@ -3779,91 +3928,60 @@ class Store:
         return got
 
     def get_membership(self, membership_id: int) -> Membership | None:
-        r = self.con.execute("SELECT * FROM memberships WHERE id=?", (membership_id,)).fetchone()
+        r = self.sql.one(MEMBERSHIP_BY_ID, {"id": membership_id})
         return Membership.from_row(r) if r else None
 
     def mark_rules_seen(self, membership_id: int, version: int) -> None:
         """Record only the version actually included in a join or delivery frame."""
-        with db.tx(self.con):
-            self.con.execute(
-                "UPDATE memberships SET rules_seen=MAX(rules_seen, ?) WHERE id=? AND left_at IS NULL",
-                (version, membership_id),
-            )
+        with self.sql.tx():
+            self.sql.run(MEMBERSHIP_RULES_SEEN, {"version": version, "id": membership_id})
 
     def active_membership(self, room_id: int, participant_id: int) -> Membership | None:
-        r = self.con.execute(
-            "SELECT * FROM memberships WHERE room_id=? AND participant_id=? AND left_at IS NULL",
-            (room_id, participant_id),
-        ).fetchone()
+        r = self.sql.one(MEMBERSHIP_ACTIVE, {"room": room_id, "participant": participant_id})
         return Membership.from_row(r) if r else None
 
     def active_membership_by_name(self, room_id: int, name: str) -> Membership | None:
-        r = self.con.execute(
-            "SELECT * FROM memberships WHERE room_id=? AND screen_name=? AND left_at IS NULL",
-            (room_id, name),
-        ).fetchone()
+        r = self.sql.one(MEMBERSHIP_ACTIVE_BY_NAME, {"room": room_id, "name": name})
         return Membership.from_row(r) if r else None
 
     def participant_memberships(self, participant_id: int) -> list[Membership]:
-        rows = self.con.execute(
-            "SELECT * FROM memberships WHERE participant_id=? AND left_at IS NULL ORDER BY id",
-            (participant_id,),
-        ).fetchall()
+        rows = self.sql.all(MEMBERSHIPS_OF_PARTICIPANT, {"participant": participant_id})
         return [Membership.from_row(r) for r in rows]
 
     def last_ended_membership(self, participant_id: int) -> Membership | None:
         """The participant's most recently ended membership, if any (§49.4)."""
-        r = self.con.execute(
-            "SELECT * FROM memberships WHERE participant_id=? AND left_at IS NOT NULL"
-            " ORDER BY left_at DESC, id DESC LIMIT 1",
-            (participant_id,),
-        ).fetchone()
+        r = self.sql.one(MEMBERSHIP_LAST_ENDED, {"participant": participant_id})
         return Membership.from_row(r) if r else None
 
     def room_memberships(self, room_id: int) -> list[Membership]:
-        rows = self.con.execute(
-            "SELECT * FROM memberships WHERE room_id=? AND left_at IS NULL ORDER BY id",
-            (room_id,),
-        ).fetchall()
-        return [Membership.from_row(r) for r in rows]
+        return [Membership.from_row(r) for r in self.sql.all(MEMBERSHIPS_OF_ROOM, {"room": room_id})]
 
     def all_active_memberships(self) -> list[Membership]:
-        rows = self.con.execute("SELECT * FROM memberships WHERE left_at IS NULL ORDER BY id").fetchall()
-        return [Membership.from_row(r) for r in rows]
+        return [Membership.from_row(r) for r in self.sql.all(MEMBERSHIPS_ACTIVE)]
 
     def set_join_code(self, membership_id: int, join_code_hash: str) -> None:
         """A new join code for a membership that's still in its room (a reminder after a
         compaction or /clear hands the session a fresh one, #304); the earlier code stops working."""
-        with db.tx(self.con):
-            self.con.execute(
-                "UPDATE memberships SET join_code_hash=? WHERE id=? AND left_at IS NULL",
-                (join_code_hash, membership_id),
-            )
+        with self.sql.tx():
+            self.sql.run(MEMBERSHIP_SET_JOIN_CODE, {"code": join_code_hash, "id": membership_id})
 
     def last_holder_of(self, room_id: int, name: str, participant_id: int, since: float) -> Membership | None:
         """The latest membership of another participant that held ``name`` in this room at any
         time since ``since`` (the one a join code can reclaim the name from, #304)."""
-        r = self.con.execute(
-            "SELECT * FROM memberships WHERE room_id=? AND screen_name=? AND participant_id<>?"
-            " AND (left_at IS NULL OR left_at>=?) ORDER BY joined_at DESC, id DESC LIMIT 1",
-            (room_id, name, participant_id, since),
-        ).fetchone()
+        r = self.sql.one(
+            NAME_LAST_HOLDER, {"room": room_id, "name": name, "participant": participant_id, "since": since}
+        )
         return Membership.from_row(r) if r else None
 
     def name_used_by_other(self, room_id: int, name: str, participant_id: int, since: float) -> bool:
         """True if another participant held ``name`` in this room at any time since ``since``."""
-        r = self.con.execute(
-            "SELECT 1 FROM memberships WHERE room_id=? AND screen_name=? AND participant_id<>?"
-            " AND (left_at IS NULL OR left_at>=?) LIMIT 1",
-            (room_id, name, participant_id, since),
-        ).fetchone()
+        r = self.sql.one(
+            NAME_USED_BY_OTHER, {"room": room_id, "name": name, "participant": participant_id, "since": since}
+        )
         return r is not None
 
     def was_kicked(self, room_id: int, participant_id: int) -> bool:
-        r = self.con.execute(
-            "SELECT 1 FROM memberships WHERE room_id=? AND participant_id=? AND kicked=1 LIMIT 1",
-            (room_id, participant_id),
-        ).fetchone()
+        r = self.sql.one(MEMBERSHIP_KICKED, {"room": room_id, "participant": participant_id})
         return r is not None
 
     # ------------------------------------------------------------- deliveries

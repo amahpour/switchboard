@@ -6,21 +6,12 @@ names that host, so one session id on two devices is two sessions.
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
-from conftest import FakeClock
 
-from switchboard import db
 from switchboard.models import HOST_RE, session_key, valid_host
 from switchboard.store import Store
 
 PI = "fpga-pi"
-
-
-@pytest.fixture
-def store(tmp_path: Path, clock: FakeClock) -> Store:
-    return Store(db.open_db(tmp_path / "y.db"), clock)
 
 
 def part(store: Store, harness: str, host: str, rest: str, **kw):
@@ -44,31 +35,33 @@ def test_session_key_helper() -> None:
     assert HOST_RE.pattern == r"^[a-z][a-z0-9-]{0,23}$"
 
 
-def test_session_keys_and_hosts_must_agree(store: Store) -> None:
+@pytest.mark.postgres
+def test_session_keys_and_hosts_must_agree(store_on: Store) -> None:
     with pytest.raises(ValueError, match="not a claude key of host"):
-        store.upsert_participant("claude", "claude:4242@1.00", host=PI)
+        store_on.upsert_participant("claude", "claude:4242@1.00", host=PI)
     with pytest.raises(ValueError, match="not a claude key of host"):
-        store.upsert_participant("claude", "claude@fpga-pi:4242@1.00")  # host '' by default
+        store_on.upsert_participant("claude", "claude@fpga-pi:4242@1.00")  # host '' by default
     with pytest.raises(ValueError, match="not a host name"):
-        store.upsert_participant("claude", "claude@Bad:1", host="Bad")
-    p = part(store, "codex", PI, "thread-1")
+        store_on.upsert_participant("claude", "claude@Bad:1", host="Bad")
+    p = part(store_on, "codex", PI, "thread-1")
     with pytest.raises(ValueError, match="never moves between hosts"):
-        store.upsert_participant("codex", p.session_key, host="")
+        store_on.upsert_participant("codex", p.session_key, host="")
     with pytest.raises(ValueError, match="never changes"):
-        store.update_participant(p.id, host="other")
+        store_on.update_participant(p.id, host="other")
     # a refresh from its own host is fine
-    again = store.upsert_participant("codex", p.session_key, host=PI, status="busy")
+    again = store_on.upsert_participant("codex", p.session_key, host=PI, status="busy")
     assert again.id == p.id and again.host == PI and again.status == "busy"
 
 
-def test_members_and_messages_carry_host(store: Store) -> None:
-    room = store.create_room("#build", "alice", 60, 6)
-    lp = part(store, "test", "", "vivado")
-    rp = part(store, "claude", PI, "s-1")
-    lm = store.create_membership(room.id, lp.id, "vivado")
-    rm = store.create_membership(room.id, rp.id, "bench")
-    assert {m.name: m.host for m in store.members(room.id)} == {"vivado": "", "bench": PI}
-    a = store.insert_message(
+@pytest.mark.postgres
+def test_members_and_messages_carry_host(store_on: Store) -> None:
+    room = store_on.create_room("#build", "alice", 60, 6)
+    lp = part(store_on, "test", "", "vivado")
+    rp = part(store_on, "claude", PI, "s-1")
+    lm = store_on.create_membership(room.id, lp.id, "vivado")
+    rm = store_on.create_membership(room.id, rp.id, "bench")
+    assert {m.name: m.host for m in store_on.members(room.id)} == {"vivado": "", "bench": PI}
+    a = store_on.insert_message(
         room.id,
         sender_name="vivado",
         sender_kind="agent",
@@ -77,7 +70,7 @@ def test_members_and_messages_carry_host(store: Store) -> None:
         sender_membership_id=lm.id,
         sender_harness="test",
     )
-    b = store.insert_message(
+    b = store_on.insert_message(
         room.id,
         sender_name="bench",
         sender_kind="agent",
@@ -88,8 +81,8 @@ def test_members_and_messages_carry_host(store: Store) -> None:
         sender_host=PI,
     )
     assert a.sender_host is None and b.sender_host == PI
-    assert [m.sender_host for m in store.history(room.id)] == [None, PI]
+    assert [m.sender_host for m in store_on.history(room.id)] == [None, PI]
     with pytest.raises(ValueError):
-        store.insert_message(
+        store_on.insert_message(
             room.id, sender_name="x", sender_kind="agent", via="mcp", text="t", sender_host="Not A Host"
         )

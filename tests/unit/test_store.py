@@ -1,23 +1,16 @@
 """store: rooms, messages + classification, membership reads, events, web sessions, restart recovery.
-The tests marked ``postgres`` run on both engines (#1026); the rest read areas not ported yet (#1018)."""
+Every test runs on both engines (marked ``postgres``: #1026, #1027)."""
 
 from __future__ import annotations
 
 import hashlib
 import json
-from pathlib import Path
 
 import pytest
 from conftest import FakeClock
 from sqlalchemy import text
 
-from switchboard import db
 from switchboard.store import SAY_KEY_TTL_S, Conflict, Store
-
-
-@pytest.fixture
-def store(tmp_path: Path, clock: FakeClock) -> Store:
-    return Store(db.open_db(tmp_path / "y.db"), clock)
 
 
 def add_agent(store: Store, room_id: int, name: str, *, harness: str = "test") -> tuple[int, int]:
@@ -169,11 +162,12 @@ def test_delivery_classification(store_on: Store) -> None:
     }
 
 
-def test_members_view_hold_and_end(store: Store) -> None:
-    r = store.create_room("#b", "alice", 60, 6)
-    _, mid = add_agent(store, r.id, "claude-1", harness="claude")
-    store.insert_message(r.id, sender_name="alice", sender_kind="human", via="web", text="x")
-    [m] = store.members(r.id)
+@pytest.mark.postgres
+def test_members_view_hold_and_end(store_on: Store) -> None:
+    r = store_on.create_room("#b", "alice", 60, 6)
+    _, mid = add_agent(store_on, r.id, "claude-1", harness="claude")
+    store_on.insert_message(r.id, sender_name="alice", sender_kind="human", via="web", text="x")
+    [m] = store_on.members(r.id)
     assert (m.name, m.harness, m.status, m.queued, m.inflight, m.held) == (
         "claude-1",
         "claude",
@@ -182,18 +176,18 @@ def test_members_view_hold_and_end(store: Store) -> None:
         0,
         False,
     )
-    assert store.find_member(r.id, "CLAUDE-1") is not None
-    store.set_held(mid, True)
-    assert store.members(r.id)[0].held
-    store.set_held(mid, False)
-    assert not store.members(r.id)[0].held
-    store.end_membership(mid, "kick", kicked=True)
-    assert store.members(r.id) == []
-    row = store.con.execute("SELECT * FROM memberships WHERE id=?", (mid,)).fetchone()
+    assert store_on.find_member(r.id, "CLAUDE-1") is not None
+    store_on.set_held(mid, True)
+    assert store_on.members(r.id)[0].held
+    store_on.set_held(mid, False)
+    assert not store_on.members(r.id)[0].held
+    store_on.end_membership(mid, "kick", kicked=True)
+    assert store_on.members(r.id) == []
+    row = store_on.sql.one(text("SELECT * FROM memberships WHERE id=:id"), {"id": mid})
     assert row["kicked"] == 1 and row["left_reason"] == "kick"
-    assert {x[0] for x in store.con.execute("SELECT state FROM deliveries")} == {"revoked"}
+    assert {x[0] for x in store_on.sql.all(text("SELECT state FROM deliveries"))} == {"revoked"}
     # the name is free again for a new active membership
-    add_agent(store, r.id, "claude-1")
+    add_agent(store_on, r.id, "claude-1")
 
 
 @pytest.mark.postgres
@@ -229,39 +223,45 @@ def test_web_sessions_slide_and_expire(store_on: Store, clock: FakeClock) -> Non
     assert store_on.web_session_purge() == 1
 
 
-def test_recover_on_start(store: Store, clock: FakeClock) -> None:
+@pytest.mark.postgres
+def test_recover_on_start(store_on: Store, clock: FakeClock) -> None:
     """§4 restart semantics: offered batches expire and revert; everyone offline, nobody ended: a session
     over HTTPS is tied to no process the broker could probe, so each comes back with its next call.
     Only the former idle session keeps the status source that lets a listener repark."""
+    store = store_on
     r = store.create_room("#b", "alice", 60, 6)
     first_part, first_m = add_agent(store, r.id, "first")
     second_part, second_m = add_agent(store, r.id, "second")
     store.set_status(second_part, "waiting-approval", "hook:approval")
     msg = store.insert_message(r.id, sender_name="alice", sender_kind="human", via="web", text="x")
     msg2 = store.insert_message(r.id, sender_name="alice", sender_kind="human", via="web", text="y")
-    con = store.con
-    with db.tx(con):
-        bid = con.execute(
-            "INSERT INTO batches(membership_id, path, kind, created_at) VALUES(?, 'wait', 'wake', 0)",
-            (first_m,),
-        ).lastrowid
-        con.execute(
-            "UPDATE deliveries SET state='offered', batch_id=? WHERE membership_id=? AND message_id=?",
-            (bid, first_m, msg.id),
+    with store.sql.tx():
+        bid = store.sql.all(
+            text(
+                "INSERT INTO batches(membership_id, path, kind, created_at) VALUES(:m, 'wait', 'wake', 0)"
+                " RETURNING id"
+            ),
+            {"m": first_m},
+        )[0][0]
+        store.sql.run(
+            text(
+                "UPDATE deliveries SET state='offered', batch_id=:b"
+                " WHERE membership_id=:m AND message_id=:msg"
+            ),
+            {"b": bid, "m": first_m, "msg": msg.id},
         )
     res = store.recover_on_start()
     assert res == {"batches_expired": 1, "deliveries_reverted": 1, "participants_offline": 2}
-    b = con.execute("SELECT * FROM batches WHERE id=?", (bid,)).fetchone()
+    b = store.sql.one(text("SELECT * FROM batches WHERE id=:id"), {"id": bid})
     assert b["state"] == "expired" and b["expire_reason"] == "restart"
-    d = con.execute(
-        "SELECT * FROM deliveries WHERE membership_id=? AND message_id=?", (first_m, msg.id)
-    ).fetchone()
+    delivery = text("SELECT * FROM deliveries WHERE membership_id=:m AND message_id=:msg")
+    d = store.sql.one(delivery, {"m": first_m, "msg": msg.id})
     assert d["state"] == "pending" and d["attempts"] == 1
-    d2 = con.execute(
-        "SELECT * FROM deliveries WHERE membership_id=? AND message_id=?", (first_m, msg2.id)
-    ).fetchone()
+    d2 = store.sql.one(delivery, {"m": first_m, "msg": msg2.id})
     assert d2["state"] == "pending" and d2["attempts"] == 0
-    rows = {x["id"]: (x["status"], x["status_src"]) for x in con.execute("SELECT * FROM participants")}
+    rows = {
+        x["id"]: (x["status"], x["status_src"]) for x in store.sql.all(text("SELECT * FROM participants"))
+    }
     assert rows == {first_part: ("offline", "restart:idle"), second_part: ("offline", "restart")}
     # nobody left a room: both memberships are still active, and the room says nothing
     assert sorted(m.name for m in store.members(r.id)) == ["first", "second"]
