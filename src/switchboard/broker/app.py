@@ -273,83 +273,86 @@ def create_app(
         con = db.open_db(paths.db)  # a version-1 database is migrated here, after a backup (§27.6)
         state.store = Store(con, clock)
         state.host.calls.register(state, state.store.count_open_meetings)
-        state.store.meta_set("passkey_rp_id", web_origin.hostname)
-        # public rooms have members since schema 54: once, each person joins the rooms they had used (§63)
-        joined = state.store.join_day_one()
-        if joined:
-            log.info("room members: %d joined from what they had opened, said or had an agent in", joined)
-        state.listener_keys = listener_keys.ListenerKeys(state.store, clock)
-        state.recovery = state.store.recover_on_start()
-        if any(state.recovery.values()):
-            log.warning("restart recovery: %s", state.recovery)
-        state.sessions = Sessions(state.store)
-        _owner_start(state, reset_owner)
-        state.hub = Hub()
-        state.service = RoomService(state.store, state.hub, cfg, state.info, clock)
-        state.service.open_calls_across_host = state.open_calls
-        state.engine = Engine(
-            state.store, clock, cfg, build_adapters(cfg), SinkRegistry(), test_mode=test_mode
-        )
-        # a rename in Settings (#114) outlives a restart, unless SWITCHBOARD_HUMAN_NAME sets the name
-        saved = state.store.owner_name()
-        if saved and not cfg.human_name_from_env and saved != cfg.human_name:
-            state.set_human_name(saved)
-        state.runner = Runner(state)
-        state.agents = AgentService(state)
-        state.boards = Boards(state)
-        state.service.boards = state.boards
-        state.room_board = RoomBoard(state)
-        from switchboard.meeting.bridge import MeetingBridge
-        from switchboard.meeting.hosted import HostedCalls
-
-        state.meetings = MeetingBridge(state)
-        state.service.meetings = state.meetings
-        state.hosted_calls = HostedCalls(state)
-        state.service.hosted_calls = state.hosted_calls
-        from switchboard.meeting.talker import Talker
-
-        state.talker = Talker(state)
-        state.service.talker = state.talker
-        state.talker.recover()  # a talker a crash left in a room is ended
-        state.engine.voice_on = lambda room_id: (
-            state.meetings.voice(room_id) or state.hosted_calls.voice(room_id)
-        )
-        state.meetings.recover()
-        state.hub.set_board_source(state.boards.boards_named)
-        from switchboard.files import Attachments, FolderStore
-
-        state.attachments = Attachments(
-            state.store, FolderStore(paths.files_dir), clock, cfg, web_origin.origin, state.hub
-        )
-        state.attachments.ensure()
-        state.backups = Backups(state)
-        state.service.attachments = state.attachments
-        state.engine.attachments = state.attachments
-        state.files_swept = clock.now()
-        state.attachments.sweep()
-        state.service.delivery = state.agents
-        state.rpc = RpcServer(paths.sock, state)
+        # whatever fails before the yield leaves nothing registered in the host's shared call cap (#1019)
         try:
+            state.store.meta_set("passkey_rp_id", web_origin.hostname)
+            # public rooms have members since schema 54: once, each person joins the rooms they had used (§63)
+            joined = state.store.join_day_one()
+            if joined:
+                log.info("room members: %d joined from what they had opened, said or had an agent in", joined)
+            state.listener_keys = listener_keys.ListenerKeys(state.store, clock)
+            state.recovery = state.store.recover_on_start()
+            if any(state.recovery.values()):
+                log.warning("restart recovery: %s", state.recovery)
+            state.sessions = Sessions(state.store)
+            _owner_start(state, reset_owner)
+            state.hub = Hub()
+            state.service = RoomService(state.store, state.hub, cfg, state.info, clock)
+            state.service.open_calls_across_host = state.open_calls
+            state.engine = Engine(
+                state.store, clock, cfg, build_adapters(cfg), SinkRegistry(), test_mode=test_mode
+            )
+            # a rename in Settings (#114) outlives a restart, unless SWITCHBOARD_HUMAN_NAME sets the name
+            saved = state.store.owner_name()
+            if saved and not cfg.human_name_from_env and saved != cfg.human_name:
+                state.set_human_name(saved)
+            state.runner = Runner(state)
+            state.agents = AgentService(state)
+            state.boards = Boards(state)
+            state.service.boards = state.boards
+            state.room_board = RoomBoard(state)
+            from switchboard.meeting.bridge import MeetingBridge
+            from switchboard.meeting.hosted import HostedCalls
+
+            state.meetings = MeetingBridge(state)
+            state.service.meetings = state.meetings
+            state.hosted_calls = HostedCalls(state)
+            state.service.hosted_calls = state.hosted_calls
+            from switchboard.meeting.talker import Talker
+
+            state.talker = Talker(state)
+            state.service.talker = state.talker
+            state.talker.recover()  # a talker a crash left in a room is ended
+            state.engine.voice_on = lambda room_id: (
+                state.meetings.voice(room_id) or state.hosted_calls.voice(room_id)
+            )
+            state.meetings.recover()
+            state.hub.set_board_source(state.boards.boards_named)
+            from switchboard.files import Attachments, FolderStore
+
+            state.attachments = Attachments(
+                state.store, FolderStore(paths.files_dir), clock, cfg, web_origin.origin, state.hub
+            )
+            state.attachments.ensure()
+            state.backups = Backups(state)
+            state.service.attachments = state.attachments
+            state.engine.attachments = state.attachments
+            state.files_swept = clock.now()
+            state.attachments.sweep()
+            state.service.delivery = state.agents
+            state.rpc = RpcServer(paths.sock, state)
             await state.rpc.start()
+            if test_mode:
+                _write_test_token(state)
+            if state.claim is not None:
+                _announce_claim(state)
+                state.tasks.append(asyncio.create_task(_claim_loop(state)))
+            state.tasks.append(asyncio.create_task(_maintenance(state)))
+            state.tasks.append(asyncio.create_task(state.runner.run()))
+            state.tasks.append(asyncio.create_task(state.hosted_calls.run()))
+            state.notifier = webhook.Notifier(state)
+            state.tasks.append(asyncio.create_task(state.notifier.run()))
+            # agents over HTTPS (§49.2): the MCP session manager, once everything it calls is up
+            mcp_http = contextlib.AsyncExitStack()
+            if state.agent_http is not None:
+                await mcp_http.enter_async_context(state.agent_http.lifespan(state.agent_http))
+            log.info("broker up: pid %d port %d test_mode %s", os.getpid(), port, test_mode)
         except BaseException:
             state.host.calls.unregister(state)
+            for t in state.tasks:
+                t.cancel()
             con.close()
             raise
-        if test_mode:
-            _write_test_token(state)
-        if state.claim is not None:
-            _announce_claim(state)
-            state.tasks.append(asyncio.create_task(_claim_loop(state)))
-        state.tasks.append(asyncio.create_task(_maintenance(state)))
-        state.tasks.append(asyncio.create_task(state.runner.run()))
-        state.tasks.append(asyncio.create_task(state.hosted_calls.run()))
-        state.notifier = webhook.Notifier(state)
-        state.tasks.append(asyncio.create_task(state.notifier.run()))
-        # agents over HTTPS (§49.2): the MCP session manager, once everything it calls is up
-        mcp_http = contextlib.AsyncExitStack()
-        if state.agent_http is not None:
-            await mcp_http.enter_async_context(state.agent_http.lifespan(state.agent_http))
-        log.info("broker up: pid %d port %d test_mode %s", os.getpid(), port, test_mode)
         try:
             yield
         finally:
