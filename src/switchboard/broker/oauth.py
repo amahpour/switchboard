@@ -15,6 +15,10 @@ This module is the rules; the routes are in ``web.py``. What it holds to:
 - **A redirect is only ever to a URI the client registered, compared as a whole string**, and only
   loopback ``http://localhost|127.0.0.1|[::1]:<port>/…`` can be registered: a link someone sends
   cannot deliver a code to another host. A bad client or redirect gets an error page, never a redirect.
+- **Or an ``https`` address an admin allows** (#1055, ``connector_redirects``): exactly one on the admin's
+  list, compared after parsing, and only while cloud agents are on (§49.16). That is read again at
+  registration, at authorization and at the token exchange, and the token such a sign-in makes is a cloud
+  agent's, which reaches only rooms that let cloud agents in.
 - **Public clients only**, with no secret, and no client ID metadata documents (the server would have
   to fetch a client's URL). Registration stores a name and the URIs and is capped and rate limited.
 - **No refresh token and no expiry**: the sign-in is an agent token, which lasts until it is revoked
@@ -34,7 +38,7 @@ from collections import OrderedDict, deque
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from switchboard.broker import agent_tokens
+from switchboard.broker import agent_tokens, connector_redirects
 from switchboard.broker.auth import sha256_hex
 from switchboard.broker.service import ServiceError
 from switchboard.clock import Clock
@@ -158,6 +162,32 @@ def redirect_problem(uri: Any) -> str | None:
     return None
 
 
+LOOPBACK = "loopback"
+HTTPS = "https"
+
+
+def redirect_kind(state: "BrokerState", uri: Any) -> str | None:
+    """What a redirect is allowed as now: ``LOOPBACK`` (always), ``HTTPS`` (exactly an address on the admin's
+    list, while cloud agents are on), or None (refused). Read again at every step, never remembered."""
+    if redirect_problem(uri) is None:
+        return LOOPBACK
+    if connector_redirects.matches(state.store, uri):
+        return HTTPS
+    return None
+
+
+def redirect_refusal(state: "BrokerState", uri: Any) -> str | None:
+    """Why ``uri`` can't be registered now, or None."""
+    if redirect_kind(state, uri) is not None:
+        return None
+    if isinstance(uri, str) and uri[:8].lower() == "https://":
+        return (
+            "an https redirect URI must be exactly one an admin allowed, and cloud agents must be on:"
+            " otherwise a redirect URI is a loopback address"
+        )
+    return redirect_problem(uri)
+
+
 def clean_name(value: Any) -> str:
     """A client's name for itself, as one printable line of at most ``NAME_MAX`` characters."""
     text = value if isinstance(value, str) else ""
@@ -170,8 +200,8 @@ def new_client_id() -> str:
 
 
 def register(state: "BrokerState", body: dict[str, Any]) -> dict[str, Any]:
-    """RFC 7591: record a public client with loopback redirect URIs. The answer is what was stored
-    (other metadata is ignored, never kept); it has no secret."""
+    """RFC 7591: record a public client with loopback redirect URIs, or https ones an admin allows. The
+    answer is what was stored (other metadata is ignored, never kept); it has no secret."""
     if not state.oauth.allow_register():
         raise OAuthError("temporarily_unavailable", "too many registrations: try again in a minute", 429)
     uris = body.get("redirect_uris")
@@ -179,7 +209,7 @@ def register(state: "BrokerState", body: dict[str, Any]) -> dict[str, Any]:
         raise OAuthError("invalid_redirect_uri", "redirect_uris is a list of 1 to %d URIs" % REDIRECTS_MAX)
     seen: list[str] = []
     for uri in uris:
-        why = redirect_problem(uri)
+        why = redirect_refusal(state, uri)
         if why is not None:
             raise OAuthError("invalid_redirect_uri", why)
         if uri not in seen:
@@ -214,12 +244,14 @@ def register(state: "BrokerState", body: dict[str, Any]) -> dict[str, Any]:
 @dataclass(frozen=True)
 class AuthRequest:
     """An authorization request that passed every check: a registered client, one of its redirect URIs,
-    a PKCE challenge, and the client's ``state`` (echoed, never read)."""
+    a PKCE challenge, and the client's ``state`` (echoed, never read). ``kind`` is what the redirect is
+    allowed as now (``redirect_kind``)."""
 
     client: OAuthClientRow
     redirect_uri: str
     state: str | None
     code_challenge: str
+    kind: str = LOOPBACK
 
 
 def parse_authorize(state: "BrokerState", items: list[tuple[str, str]]) -> AuthRequest:
@@ -244,6 +276,13 @@ def parse_authorize(state: "BrokerState", items: list[tuple[str, str]]) -> AuthR
     redirect = q.get("redirect_uri", "")
     if redirect not in row.redirect_uris:
         raise OAuthError("invalid_request", "the agent's address for the answer isn't the one it registered")
+    kind = redirect_kind(state, redirect)
+    if kind is None:  # an https one an admin took off the list, or cloud agents turned off, since it registered
+        raise OAuthError(
+            "invalid_request",
+            "the address this sign-in answers to isn't one this switchboard allows now: an admin allows"
+            " https addresses only while cloud agents are on",
+        )
     echo = q.get("state")
     echo = echo if echo is not None and STATE_RE.fullmatch(echo) else None
 
@@ -261,7 +300,7 @@ def parse_authorize(state: "BrokerState", items: list[tuple[str, str]]) -> AuthR
         raise fail("invalid_request", "code_challenge is the unpadded base64url of a SHA-256")
     if "resource" in q and q["resource"] != resource(state):
         raise fail("invalid_target", "resource is this switchboard's /mcp")
-    return AuthRequest(row, redirect, echo, challenge_)
+    return AuthRequest(row, redirect, echo, challenge_, kind)
 
 
 def redirect_with(uri: str, **params: str | None) -> str:
@@ -284,9 +323,14 @@ def consent_view(state: "BrokerState", req: AuthRequest, who: "Who") -> dict[str
     answer goes, and whether a password or passkey check is still wanted before Approve."""
     from switchboard.broker import people  # late: people imports the broker state
 
+    https = req.kind == HTTPS
     return {
         "client_name": req.client.client_name,
-        "redirect_to": urllib.parse.urlsplit(req.redirect_uri).netloc,
+        # where the token goes: a loopback address on this computer, or (https) the site's host, named plainly
+        "kind": req.kind,
+        "redirect_to": (
+            connector_redirects.host_of(req.redirect_uri) if https else urllib.parse.urlsplit(req.redirect_uri).netloc
+        ),
         "person": who.name,
         "email": people.email_of(state, who.person_id),
         "hosted": state.hosted,
@@ -310,7 +354,13 @@ def approve(state: "BrokerState", req: AuthRequest, who: "Who", device: Any) -> 
     code = state.oauth.issue(req, who.person_id, name, who.name)
     state.store.add_event(
         "agent_tokens",
-        data={"what": "approve", "device": name, "by": who.name, "client": req.client.client_name},
+        data={
+            "what": "approve",
+            "device": name,
+            "by": who.name,
+            "client": req.client.client_name,
+            "to": connector_redirects.host_of(req.redirect_uri) if req.kind == HTTPS else "loopback",
+        },
     )
     return redirect_with(req.redirect_uri, code=code, state=req.state)
 
@@ -419,12 +469,24 @@ def exchange(state: "BrokerState", form: dict[str, str]) -> dict[str, Any]:
         raise OAuthError("invalid_grant", "the code was made for another client or address")
     if not hmac.compare_digest(s256(verifier), rec.code_challenge):
         raise OAuthError("invalid_grant", "the verifier doesn't match the challenge")
+    # the redirect is checked again: an https one counts only while it is on the list and cloud agents are on
+    kind = redirect_kind(state, rec.redirect_uri)
+    if kind is None:
+        raise OAuthError("invalid_grant", "the address this sign-in answers to isn't allowed now")
     if rec.person_id is not None:
         person = state.store.person(rec.person_id)
         if person is None or not person.active:
             raise OAuthError("invalid_grant", "the person who approved this is no longer here")
     try:
-        made = agent_tokens.make_signin(state, rec.person_id, rec.device, rec.by, rec.client_name)
+        made = agent_tokens.make_signin(
+            state,
+            rec.person_id,
+            rec.device,
+            rec.by,
+            rec.client_name,
+            # through an https redirect, a cloud agent's token (§49.16), and where it was signed in from
+            signed_in_from=connector_redirects.host_of(rec.redirect_uri) if kind == HTTPS else None,
+        )
     except ServiceError as e:  # the name was taken, or the cap reached, since the approval
         raise OAuthError("invalid_grant", e.message) from None
     oauth.spend(code, made["id"])

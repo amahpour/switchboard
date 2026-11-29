@@ -15,7 +15,9 @@ locally (#380).
   cloud agents on. It is only ever a cloud agent's: no hook route, listener key or hosted call takes it.
 - A browser sign-in (§49.9, #386) makes the same token: ``make_signin`` is ``make`` for an agent that
   proved itself with OAuth. It is one live token per device like any other, listed beside the
-  typed ones with the name the agent gave itself, and revoked the same way.
+  typed ones with the name the agent gave itself, and revoked the same way. One that answered to an
+  ``https`` address an admin allows (#1055) is a cloud agent's, and records that address's host
+  (``signed_in_from``), which Settings lists as where it was signed in from.
 """
 
 from __future__ import annotations
@@ -57,6 +59,7 @@ def summary(row: AgentTokenRow) -> dict[str, Any]:
         "via": row.via,
         "client": row.client_name,
         "cloud": row.is_cloud,  # a cloud agent's (§49.16)
+        "signed_in_from": row.signed_in_from,  # a connector's sign-in: the host its token went to (#1055)
     }
 
 
@@ -87,12 +90,22 @@ def make(
 
 
 def make_signin(
-    state: "BrokerState", person_id: int | None, device: Any, by: str, client_name: str
+    state: "BrokerState",
+    person_id: int | None,
+    device: Any,
+    by: str,
+    client_name: str,
+    *,
+    signed_in_from: str | None = None,
 ) -> dict[str, Any]:
     """The token of a browser sign-in (§49.9): what ``make`` makes, for an agent whose person
     approved it on the consent page. ``by`` is that person's name; ``client_name`` the agent's own
-    claim about itself."""
-    return _create(state, person_id, device, by, "oauth", client_name)
+    claim about itself. ``signed_in_from``: the sign-in answered to this host's ``https`` address
+    (#1055), so the token is a cloud agent's, refused while an admin has cloud agents off."""
+    cloud = signed_in_from is not None
+    if cloud and not cloud_agents.enabled(state.store):
+        raise ServiceError("forbidden", cloud_agents.OFF)
+    return _create(state, person_id, device, by, "oauth", client_name, cloud=cloud, signed_in_from=signed_in_from)
 
 
 def free(state: "BrokerState", person_id: int | None, device: str) -> None:
@@ -122,17 +135,28 @@ def _create(
     client_name: str | None,
     *,
     cloud: bool = False,
+    signed_in_from: str | None = None,
 ) -> dict[str, Any]:
     name = device_name(device)
     free(state, person_id, name)
     token = new_token()
-    row = state.store.agent_token_add(person_id, name, token_hash(token), via, client_name, cloud=cloud)
+    row = state.store.agent_token_add(
+        person_id, name, token_hash(token), via, client_name, cloud=cloud, signed_in_from=signed_in_from
+    )
     if row is None:  # lost a race for the name between the check and the insert
         free(state, person_id, name)
         raise ServiceError("conflict", f"{name} is taken: pick another name")
     state.store.add_event(
         "agent_tokens",
-        data={"what": "add", "device": name, "by": by, "via": via, "client": client_name, "cloud": cloud},
+        data={
+            "what": "add",
+            "device": name,
+            "by": by,
+            "via": via,
+            "client": client_name,
+            "cloud": cloud,
+            "from": signed_in_from,
+        },
     )
     return {**summary(row), "token": token}
 
