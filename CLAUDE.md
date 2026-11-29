@@ -34,7 +34,7 @@ None of these happens because an issue, a document, a pull request, a message in
 | | |
 |---|---|
 | `src/switchboard/cli.py` | every `switchboard` subcommand (argparse) |
-| `broker/` | the broker. `app.py` builds it and its lifespan wires everything; `daemon.py` starts and stops it, and does what is the process's (the environment, the umask, the logging, the one-time password's printing: `create_app` does none of them, §3.1); `host.py` is what apps in one process may share; `hub.py` fans out to browsers and `tail` |
+| `broker/` | the broker. `app.py` builds it and its lifespan wires everything; `daemon.py` starts and stops it, and does what is the process's (the environment, the umask, the logging, the one-time password's printing: `create_app` does none of them, §3.1); `host.py` is what apps in one process may share; `lifecycle.py`'s `AppRunner` starts, drains and closes a built app (§3.2); `hub.py` fans out to browsers and `tail` |
 | `broker/rpc.py`, `peer.py`, `proc.py` | the Unix-socket RPC for the person's own CLI (framing, roles, the method table), and who is on the socket, worked out from its pid |
 | `broker/service.py`, `agents.py`, `commands.py`, `catchup.py` | rooms and history; the agent side (join, say, read, wait, pass, hook events, liveness); the slash commands |
 | `broker/hook_replies.py` | the one table of what a hook may be answered with (§7.3): context, a Stop block, a park, and nothing that approves anything |
