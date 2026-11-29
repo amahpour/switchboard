@@ -70,6 +70,7 @@ from switchboard import __version__, board, build_info, db, notify, ref_links
 from switchboard.broker import (
     agent_icons,
     agent_tokens,
+    cloud_agents,
     home,
     oauth,
     oidc,
@@ -1374,7 +1375,9 @@ def install(app: FastAPI, state: "BrokerState") -> None:
             return _err(403, "reauth", "confirm it's you first")
         try:
             body = await _json_body(request)
-            return _ok(agent_tokens.make(state, w.person_id, body.get("device"), w.name))
+            # only a JSON true makes a cloud agent's token (§49.16): anything else is a coding agent's
+            cloud = body.get("cloud") is True
+            return _ok(agent_tokens.make(state, w.person_id, body.get("device"), w.name, cloud=cloud))
         except ServiceError as e:
             return _svc_err(e)
 
@@ -1578,6 +1581,9 @@ def install(app: FastAPI, state: "BrokerState") -> None:
                 # link !42 and ABC-123 with; only an admin may change them
                 "ref_links": [r.to_dict() for r in ref_links.load(state.store)],
                 "can_set_links": w.is_admin,
+                # whether an admin has cloud agents on (§49.16): Settings offers a cloud agent's token, and a
+                # room its Cloud agents setting, only then
+                "cloud_agents": cloud_agents.enabled(state.store),
                 "version": __version__,
                 "commit": build_info.commit(),
                 "test_mode": state.test_mode,
@@ -2556,6 +2562,41 @@ def install(app: FastAPI, state: "BrokerState") -> None:
             )
         state.store.setting_set(rules.NOT_CONNECTED_END_KEY, str(days))
         return _ok({"days": days})
+
+    def _cloud_admin(request: Request) -> tuple[people.Who | None, JSONResponse | None]:
+        """Whether cloud agents may join at all is an admin's setting (the owner, on a desktop broker)."""
+        w = who(request)
+        if w is None or w.must_reset:
+            return None, unauthorized()
+        if not w.is_admin:
+            return None, _err(403, "forbidden", "only an admin turns cloud agents on or off")
+        return w, None
+
+    @app.get("/api/settings/cloud-agents")
+    async def cloud_settings_get(request: Request) -> Response:
+        """The admin switch for cloud agents (§49.16): off unless an admin turned it on."""
+        _w, no = _cloud_admin(request)
+        if no is not None:
+            return no
+        return _ok({"on": cloud_agents.enabled(state.store)})
+
+    @app.put("/api/settings/cloud-agents")
+    async def cloud_settings_put(request: Request) -> Response:
+        """Turn cloud agents on or off for the broker. Off ends every cloud agent's membership at once. Only
+        an admin's signed-in page can reach this; nothing a room or an agent says does."""
+        w, no = _cloud_admin(request)
+        if no is not None or w is None:
+            return no or unauthorized()
+        try:
+            body = await _json_body(request)
+        except ServiceError as e:
+            return _svc_err(e)
+        on = body.get("on")
+        if set(body) != {"on"} or not isinstance(on, bool):
+            return _err(400, "bad_request", "on is true or false")
+        ended = cloud_agents.set_enabled(state, on, w.name)
+        log.info("cloud agents turned %s (%d membership(s) ended)", "on" if on else "off", ended)
+        return _ok({"on": cloud_agents.enabled(state.store), "ended": ended})
 
     @app.get("/api/settings/links")
     async def link_settings_get(request: Request) -> Response:

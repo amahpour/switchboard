@@ -191,6 +191,7 @@ def test_the_backup_is_written_before_the_first_statement(tmp_path: Path) -> Non
     per_step += [1]  # 64: the review board's held fix lines (#984)
     per_step += [1]  # 65: room_coordinators (#976)
     per_step += [1]  # then the stamp at the Alembic baseline: its alembic_version table (#1025)
+    per_step += [2]  # and schema 67's two columns (#1054); its CHECK edit counts as none
     assert len(alters) == sum(per_step) and all(alters)
     assert dump(bak) == original
     c = sqlite3.connect(bak)

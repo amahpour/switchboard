@@ -16,6 +16,7 @@ once, §52.12), ``snapshot`` (a picture of its shared screen) and
 ``/room voice|listen on|off`` (§52.3) sets what every call in the room starts with, so it raises
 what agents can do and needs ``human`` too; ``/room`` alone only reads them. ``/room review on|off``
 (§37.16, #816) is the same: it lets an agent's new pull request link ask the room's other agents for a review.
+``/room cloud on|off`` (§49.16, #1054) lets a cloud agent join, only while an admin has cloud agents on.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from switchboard import reviews
-from switchboard.broker import catchup
+from switchboard.broker import catchup, cloud_agents
 from switchboard.delivery.rules import parse_mentions
 from switchboard.meeting import share, voices
 from switchboard.meeting.links import PLATFORM_LABEL, LinkError, MeetingLink, parse_link
@@ -421,19 +422,19 @@ def coordinator_refusal(cmd: Command, actor: Actor) -> str | None:
     return f"{why}. You may run: {coordinator_allowed_text(actor.allowed)}."
 
 
-ROOM_USAGE = "usage: /room [voice|listen|review|quiet on|off]"
+ROOM_USAGE = "usage: /room [voice|listen|review|quiet|cloud on|off]"
 
 
 def _parse_room(args: tuple[str, ...], raw: str) -> Command:
     """``/room`` (show), ``/room voice on|off`` and ``/room listen on|off`` (a room's hands-free call
     settings, §52.3), and ``/room review on|off`` (a review asked for when an agent posts a pull request
-    link, §37.16), and ``/room quiet on|off`` (agents here join quiet, §50.1). Anything else is refused, never
-    guessed at."""
+    link, §37.16), ``/room quiet on|off`` (agents here join quiet, §50.1), and ``/room cloud on|off``
+    (a cloud agent may join, §49.16). Anything else is refused, never guessed at."""
     if not args:
         return Command(name="room", args=(), raw=raw)
     if (
         len(args) == 2
-        and args[0].lower() in ("voice", "listen", "review", "quiet")
+        and args[0].lower() in ("voice", "listen", "review", "quiet", "cloud")
         and args[1].lower() in ("on", "off")
     ):
         return Command(name="room", args=(args[0].lower(), args[1].lower()), raw=raw)
@@ -1043,19 +1044,22 @@ def _room_calls(cmd: Command, room: Room, svc: "RoomService") -> Result:
     to a call that is open now, so a person on a phone does not have to wait for the next call; turning
     one off leaves the open call as it is (``/meeting voice off`` and the call bar change that)."""
     if not cmd.args:
-        voice, listen, review, quiet = (
-            "on" if x else "off" for x in (room.call_voice, room.call_listen, room.review_on_link, room.quiet)
+        voice, listen, review, quiet, cloud = (
+            "on" if x else "off"
+            for x in (room.call_voice, room.call_listen, room.review_on_link, room.quiet, room.cloud_agents)
         )
         return Result(
             True,
             f"{room.name}: hands-free voice is {voice}; hands-free listening is {listen} (calls here);"
             f" a review is asked for when an agent posts a new pull request link: {review};"
-            f" agents here join quiet: {quiet}",
+            f" agents here join quiet: {quiet}; cloud agents may join: {cloud}",
         )
     setting, word = cmd.args
     on = word == "on"
     if setting == "quiet":
         return _room_quiet(on, room, svc)
+    if setting == "cloud":
+        return _room_cloud(on, room, svc)
     if setting == "review":
         if not svc.store.set_room_review_on_link(room.id, on):
             return Result(True, f"{room.name}: asking for a review on a posted link is already {word}")
@@ -1116,6 +1120,32 @@ def _room_quiet(on: bool, room: Room, svc: "RoomService") -> Result:
         room_changed=True,
         event="room_quiet",
         event_data={"on": on, "quieted": len(quieted)},
+    )
+
+
+def _room_cloud(on: bool, room: Room, svc: "RoomService") -> Result:
+    """``/room cloud on|off`` (§49.16, #1054): whether a cloud agent may join the room. Only a person's own
+    web session gets here (``/room`` is ``human``, and no coordinator action allows it). It can be turned on
+    only while an admin has cloud agents on; turning it off ends the cloud agents here at once."""
+    word = "on" if on else "off"
+    if on and not cloud_agents.enabled(svc.store):
+        raise CommandError("forbidden", cloud_agents.OFF)
+    if not svc.store.set_room_cloud_agents(room.id, on):
+        return Result(True, f"{room.name}: cloud agents are already {word} here")
+    ended = 0 if on else svc.end_cloud(room.id, cloud_agents.ENDED)
+    meaning = (
+        "a cloud agent with its person's cloud agent token may join, and hears only what it asks for"
+        if on
+        else "no cloud agent may join" + (f" ({ended} here left)" if ended else "")
+    )
+    return Result(
+        True,
+        f"{room.name}: cloud agents are {word} here",
+        notice=f"turned {word} cloud agents: {meaning}",
+        room_changed=True,
+        members_changed=bool(ended),
+        event="room_cloud",
+        event_data={"on": on, "ended": ended},
     )
 
 

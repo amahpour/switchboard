@@ -359,6 +359,7 @@ class RoomService:
             "hands_free": {"voice": room.call_voice, "listen": room.call_listen},
             "quiet": room.quiet,  # agents that join here join quiet (§50.1, #975)
             "review_on_link": room.review_on_link,  # an agent's new PR link asks for a review (§37.16)
+            "cloud_agents": room.cloud_agents,  # a cloud agent may join here (§49.16)
         }
 
     def room_dict(self, room: Room) -> dict[str, Any]:
@@ -1666,6 +1667,34 @@ class RoomService:
             text=f"was kicked by {self.cfg.human_name}",
             sender_host=member.host or None,
         )
+
+    def end_cloud(self, room_id: int | None, reason: str) -> int:
+        """End the cloud agents' memberships (§49.16) of one room, or of every room for None: a switch said
+        no. Each leaves with a line in its room, as a kick does, and may join again once both switches are on.
+        How many ended."""
+        rooms = [r for r in self.store.list_rooms() if room_id is None or r.id == room_id]
+        n = 0
+        for room in rooms:
+            for member in self.store.members(room.id):
+                if member.harness != "cloud":
+                    continue
+                self.store.end_membership(member.membership_id, reason)
+                if self.delivery is not None:
+                    self.delivery.on_membership_ended(member.membership_id, reason)
+                self._post(
+                    room,
+                    sender_name=member.name,
+                    sender_kind="agent",
+                    sender_harness=member.harness,
+                    sender_membership_id=member.membership_id,
+                    via="system",
+                    kind="leave",
+                    text="left (cloud agents were turned off)",
+                    sender_host=member.host or None,
+                )
+                self.hub.members_changed(room.name)
+                n += 1
+        return n
 
     def remove_not_connected(
         self, room: Room, name: str, person_id: int | None, is_admin: bool, by: str

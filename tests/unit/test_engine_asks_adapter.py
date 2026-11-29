@@ -254,7 +254,8 @@ def test_each_harness_answers_as_the_engine_did_by_name(w: World) -> None:
     assert {h for h, a in ads.items() if a.background_wait_after_s() is not None} == {HTTPS_CLAUDE}
     assert ads[HTTPS_CLAUDE].background_wait_after_s() == 110.0
     p = w.p(w.agent("bot")[0])
-    assert {h for h, a in ads.items() if a.pull_ack(p, None) != "hooks"} == {"test"}
+    # a cloud agent (§49.16) has no hooks to confirm with: its next call does
+    assert {h for h, a in ads.items() if a.pull_ack(p, None) != "hooks"} == {"cloud", "test"}
     assert [ads["test"].pull_ack(p, m) for m in (None, "next_call", "immediate", "never", "odd")] == [
         "next_call",
         "next_call",

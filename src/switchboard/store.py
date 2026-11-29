@@ -176,7 +176,7 @@ ROOM_PAUSE = text("UPDATE rooms SET paused=1, paused_reason=:reason WHERE id=:id
 ROOM_UNPAUSE = text("UPDATE rooms SET paused=0, paused_reason=NULL, hop_count=0 WHERE id=:id")
 ROOM_SET_FLAG = {
     col: text(f"UPDATE rooms SET {col}=:on WHERE id=:id AND {col}!=:on")
-    for col in ("call_voice", "call_listen", "quiet", "review_on_link")
+    for col in ("call_voice", "call_listen", "quiet", "review_on_link", "cloud_agents")
 }
 ROOM_QUIET_MEMBERS = text(
     "UPDATE memberships SET quiet=1 WHERE room_id=:room AND left_at IS NULL AND quiet=0 RETURNING id"
@@ -919,8 +919,9 @@ MEMBERSHIP_KICKED = text(
 # NULL person_id is the owner: ``IS ?`` is two statements, since Postgres can't type a bind only compared
 # with NULL. A live device name or a hash held already is no row (``agent_tokens_device``, the unique hash)
 AGENT_TOKEN_INSERT = text(
-    "INSERT INTO agent_tokens(person_id, device, token_hash, created_at, via, client_name)"
-    " VALUES(:person, :device, :token_hash, :now, :via, :client_name) ON CONFLICT DO NOTHING RETURNING *"
+    "INSERT INTO agent_tokens(person_id, device, token_hash, created_at, via, client_name, cloud)"
+    " VALUES(:person, :device, :token_hash, :now, :via, :client_name, :cloud)"
+    " ON CONFLICT DO NOTHING RETURNING *"
 )
 AGENT_TOKEN_BY_ID = text("SELECT * FROM agent_tokens WHERE id=:id")
 AGENT_TOKENS_OF_OWNER = text(
@@ -2096,6 +2097,10 @@ class Store:
         """Set whether an agent's new pull or merge request link asks for a review (§37.16, #816). True
         when that changed it."""
         return self._set_room_flag(room_id, "review_on_link", on)
+
+    def set_room_cloud_agents(self, room_id: int, on: bool) -> bool:
+        """Set whether a cloud agent may join the room (§49.16, #1054). True when that changed it."""
+        return self._set_room_flag(room_id, "cloud_agents", on)
 
     def set_budget(self, room_id: int, remaining: int) -> Room:
         if remaining < 0:
@@ -3583,12 +3588,16 @@ class Store:
         token_hash: str,
         via: str = "token",
         client_name: str | None = None,
+        *,
+        cloud: bool = False,
     ) -> AgentTokenRow | None:
         """A new live token for ``device``, or None when a live one has that name already. ``via`` is
         how it was made: ``token`` (typed in Settings) or ``oauth`` (a browser sign-in, §49.9, with
-        the name the agent gave itself)."""
+        the name the agent gave itself). ``cloud``: a cloud agent's token (§49.16), only ever typed."""
         if not valid_host(device) or len(token_hash) != 64 or via not in ("token", "oauth"):
             raise ValueError("an agent token needs a device name and a sha256")
+        if cloud and via != "token":
+            raise ValueError("a cloud agent's token is made in Settings, never by a sign-in")
         with self.sql.tx():
             r = self.sql.one(
                 AGENT_TOKEN_INSERT,
@@ -3599,6 +3608,7 @@ class Store:
                     "now": self.clock.now(),
                     "via": via,
                     "client_name": client_name,
+                    "cloud": 1 if cloud else 0,
                 },
             )
         return AgentTokenRow.from_row(r) if r is not None else None
