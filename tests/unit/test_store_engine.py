@@ -203,7 +203,7 @@ def test_the_seam_compiles_for_sqlite_once_and_converts_typed_binds(tmp_path: Pa
 
 
 def test_the_metadata_matches_sqlites_schema(tmp_path: Path) -> None:
-    """Each table ``schema.METADATA`` has (the ones ported to Postgres so far) has SQLite's columns, in
+    """Each table ``schema.METADATA`` has (every table of schema 65) has SQLite's columns, in
     order, with the same primary key and NOT NULLs. Fails when one side changes alone."""
     con = db.open_db(tmp_path / "switchboard.db")
     try:
