@@ -1,0 +1,75 @@
+"""Which store methods are ported to Postgres (DESIGN.md §4.1, #1018), and the rule that makes a port
+whole: a ported method runs every statement through ``Store.sql`` and never touches ``Store.con`` or
+``db.tx``. On Postgres ``Store.con`` refuses every use by name, so a method that mixed the two would work
+on SQLite and fail only there; this finds it on any machine, before a Postgres run.
+
+The list grows with each part of #1018: #1024 ported ``meta``; #1026 rooms, messages (search is part 5),
+people, web sessions and sign-in, with the events, live claims and seen marks those read and write.
+Each method here is run on both engines by the tests marked ``postgres``."""
+
+from __future__ import annotations
+
+import ast
+import inspect
+import textwrap
+
+import pytest
+
+from switchboard.store import Store
+
+PORTED = {
+    # meta (#1024)
+    "meta_get", "meta_set", "meta_delete",
+    # rooms
+    "create_room", "room_people", "room_person_add", "person_rooms", "room_person_used", "room_opened",
+    "join_day_one", "room_person_remove", "rooms_of_person", "get_room", "room_by_alias", "room_aliases",
+    "rename_open_room", "set_room_rules", "room_by_id", "list_rooms", "count_closed_rooms", "closed_rooms",
+    "resolve_room", "rename_room", "reopen_room", "latest_close_event", "_room_or_raise", "set_paused",
+    "_set_room_flag", "set_room_call", "set_room_quiet", "quiet_room_members", "set_room_review_on_link",
+    "set_budget", "set_budget_rate", "set_hop_limit", "spend_budget", "refill_budget", "mark_budget_notice",
+    # messages
+    "insert_message", "say_key_message", "say_key_purge", "get_message", "history", "chat_history_before",
+    "room_addressed", "room_with_files", "count_messages", "last_message_id", "history_around", "chat_around",
+    # what those read and write: events, a room's live claims, a person's seen mark
+    "add_event", "recent_events", "count_events", "claims_for_room", "home_mark_seen",
+    # web sessions
+    "web_session_create", "web_session_person", "web_sessions_of", "web_session_delete_person",
+    "web_session_via", "web_session_active", "web_session_touch", "web_session_delete",
+    "web_session_delete_all", "web_session_purge", "web_session_valid", "web_session_count",
+    # the owner, passkeys, passwords
+    "owner_handle", "owner_claimed_at", "claim_owner", "reset_owner_applied", "reset_owner",
+    "passkey_add", "passkey", "passkeys", "passkey_count", "passkeys_of", "passkey_used",
+    "owner_password_hash", "set_owner_password",
+    # people
+    "person", "person_named", "person_by_handle", "owner_email", "owner_name", "set_owner_name",
+    "person_rename", "active_agent_names", "agent_name_reserved", "owner_names", "set_names",
+    "person_by_email", "retire_one_time", "set_email", "people", "person_add", "person_one_time_password",
+    "person_set_password", "person_remove", "person_set_admin", "preferences", "set_preferences",
+}  # fmt: skip
+
+
+def _touches(method: str) -> list[str]:
+    """What a method's body uses that only SQLite has: ``self.con`` and the ``db`` module (``db.tx``)."""
+    tree = ast.parse(textwrap.dedent(inspect.getsource(getattr(Store, method))))
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute):
+            if isinstance(node.value, ast.Name) and node.value.id == "self" and node.attr == "con":
+                found.append(f"self.con (line {node.lineno})")
+            if isinstance(node.value, ast.Name) and node.value.id == "db":
+                found.append(f"db.{node.attr} (line {node.lineno})")
+    return found
+
+
+@pytest.mark.parametrize("method", sorted(PORTED))
+def test_a_ported_method_runs_only_through_the_seam(method: str) -> None:
+    """Fails if a ported method uses ``self.con`` or ``db``: half a port, which only Postgres would
+    catch, by name, at the call."""
+    assert _touches(method) == []
+
+
+def test_the_list_names_real_methods_and_an_unported_one_is_caught() -> None:
+    """Every name in the list is a ``Store`` method, and the check sees an unported one (``members``, part
+    4): fails if the AST walk stopped finding ``self.con``."""
+    assert all(callable(getattr(Store, m, None)) for m in PORTED)
+    assert _touches("members") and _touches("delete_room")
