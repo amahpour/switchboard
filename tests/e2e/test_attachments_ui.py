@@ -72,6 +72,9 @@ def open_room(ui: UI, hosted: tuple[InProcBroker, str], cookie: str | None = Non
     page = ctx.new_page()
     page.goto(origin + "/#files")
     expect(page.locator("#st-conn")).to_have_text("Connected")
+    page.locator(
+        '#tabs .room[data-room="#files"]:visible, #rooms-toggle:visible'
+    ).first.wait_for()  # drawn late (#1042)
     if not page.locator('#tabs .room[data-room="#files"]').is_visible():
         page.click("#rooms-toggle")
     page.locator('#tabs .room[data-room="#files"]').click()

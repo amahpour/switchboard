@@ -96,7 +96,10 @@ def test_a_fresh_db_has_what_v3_added(tmp_path: Path) -> None:
     via = {c[1]: c for c in columns(con, "web_sessions")}["via"]
     assert via[2] == "TEXT" and via[3] == 0  # nullable: a session made before schema 3 has none
     tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    assert set(NEW_TABLES) <= tables and tables - SEARCH_INDEX == set(db.TABLES) | {"sqlite_sequence"}
+    assert set(NEW_TABLES) <= tables and tables - SEARCH_INDEX == set(db.TABLES) | {
+        "sqlite_sequence",
+        "alembic_version",
+    }
     assert (
         db.kept_tables(1) == db.kept(db.V1_TABLES)
         and db.kept_tables(2) == db.kept(db.V2_TABLES)
@@ -187,6 +190,7 @@ def test_the_backup_is_written_before_the_first_statement(tmp_path: Path) -> Non
     per_step += [1]  # 63: a room's quiet setting (#975)
     per_step += [1]  # 64: the review board's held fix lines (#984)
     per_step += [1]  # 65: room_coordinators (#976)
+    per_step += [1]  # then the stamp at the Alembic baseline: its alembic_version table (#1025)
     assert len(alters) == sum(per_step) and all(alters)
     assert dump(bak) == original
     c = sqlite3.connect(bak)

@@ -18,7 +18,7 @@ from typing import Any
 
 from fastapi import FastAPI
 
-from switchboard import db
+from switchboard import db, store_engine
 from switchboard.adapters import build_adapters
 from switchboard.adapters.base import waits_over_client_limit
 from switchboard.broker import agent_http, call_http, listener_keys, oauth, oidc, web, webhook
@@ -146,6 +146,15 @@ class BrokerState:
     def hosted(self) -> bool:
         """Behind a public URL (§30): people sign in with a password or a passkey (§32)."""
         return self.web_origin is not None and self.web_origin.public
+
+    @property
+    def host_cookies(self) -> bool:
+        """``[web] host_cookies`` (§30.2): ``__Host-`` cookie names, only on an https origin."""
+        return self.cfg.web.host_cookies and self.web_origin.secure
+
+    def cookie_name(self, name: str) -> str:
+        """The name a cookie is set and read under: every reader accepts only this one."""
+        return "__Host-" + name if self.host_cookies else name
 
     def unclaimed(self) -> bool:
         """No owner yet: nobody claimed this broker and it has no passkey."""
@@ -327,6 +336,7 @@ def create_app(
         # releases what it had (the database, the socket, the tasks) and one that ran tears down in the
         # reverse order: the calls and the MCP streams first, the store last.
         async with contextlib.AsyncExitStack() as stack:
+            store_engine.check_start(cfg.store_url, paths.db)  # SQLite only, until #1018 is done (§4.1)
             con = db.open_db(paths.db)  # a version-1 database is migrated here, after a backup (§27.6)
             db.ensure_instance_id(con)  # the home's immutable id, made once (§57.3)
             state.store = Store(con, clock)
