@@ -45,6 +45,14 @@ PORTED = {
     "person_rename", "active_agent_names", "agent_name_reserved", "owner_names", "set_names",
     "person_by_email", "retire_one_time", "set_email", "people", "person_add", "person_one_time_password",
     "person_set_password", "person_remove", "person_set_admin", "preferences", "set_preferences",
+    # (#1027, area A)
+    # (end of area A)
+    # (#1027, area B)
+    # (end of area B)
+    # (#1027, area C)
+    # (end of area C)
+    # (#1027, area D)
+    # (end of area D)
 }  # fmt: skip
 
 

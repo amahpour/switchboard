@@ -468,6 +468,22 @@ COUNT_EVENTS = {
 }
 
 
+# ---- agents: participants, memberships, claims, coordinators, meetings, pins, the home page, ported (#1027)
+# (end of area A)
+
+
+# ---- agent tokens, MCP sessions, listener keys, OAuth clients, icons, settings, webhooks, files, whiteboards, ported (#1027)
+# (end of area B)
+
+
+# ---- the delivery engine: deliveries, batches and offers, ported (#1027)
+# (end of area C)
+
+
+# ---- review boards, usage and the report, ported (#1027)
+# (end of area D)
+
+
 class Store:
     def __init__(
         self,
