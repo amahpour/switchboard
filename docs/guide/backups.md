@@ -60,7 +60,7 @@ flag, and the home becomes that server:
 switchboard restore ~/switchboard-backup.tar --home ~/.switchboard --from-another-server
 ```
 
-A fresh home that has never started accepts any archive. An archive made before ids existed
+A fresh home with no database yet accepts any archive. An archive made before ids existed
 restores with a warning, since it can't be checked.
 
 For a container or Kubernetes broker, put one archive in `$SWITCHBOARD_HOME/restore/` and

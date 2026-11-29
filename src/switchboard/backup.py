@@ -252,6 +252,20 @@ def current_instance_id(paths: Paths) -> str | None:
         con.close()
 
 
+def mint_instance_id(paths: Paths) -> None:
+    """A home whose database predates ids gets one before an archive is compared with it, so it is not
+    mistaken for a fresh machine (a CLI restore never goes through the broker's start)."""
+    if not paths.db.is_file() or paths.db.is_symlink():
+        return
+    con = db.connect(paths.db)
+    try:
+        db.ensure_instance_id(con)
+    except sqlite3.Error:
+        pass  # unreadable or not a switchboard database: the comparison then sees no id, as before
+    finally:
+        con.close()
+
+
 def instance_warning(have: str | None, archive: str | None, *, move: bool) -> str:
     """Refuse an archive from another server unless the operator says this is a move (§57.3)."""
     if archive is None:
@@ -273,12 +287,7 @@ def _carry_instance_id(stage_db: Path, instance: str) -> None:
     """An archive without an id keeps this home's id, so the id still never changes."""
     con = db.connect(stage_db)
     try:
-        with db.tx(con):
-            con.execute(
-                "INSERT INTO meta(key, value) VALUES('instance_id', ?)"
-                " ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                (instance,),
-            )
+        Store(con).meta_set(Store.INSTANCE_KEY, instance)
         db.checkpoint(con, "TRUNCATE")
     finally:
         con.close()
@@ -312,6 +321,7 @@ def _restore_locked(
         stage = Path(td)
         (stage / "files").mkdir(mode=0o700)
         manifest, archive_id = _unpack(archive, stage)
+        mint_instance_id(paths)
         have = current_instance_id(paths)
         notice = instance_warning(have, archive_id, move=from_another_server)
         if archive_id is None and have is not None:

@@ -4225,7 +4225,7 @@ restore compares the archive's id with the home's own, before anything is replac
 is accepted; a different one is refused, saying it is another switchboard's archive and naming
 the flag `--from-another-server` (or `SWITCHBOARD_RESTORE_FROM_ANOTHER_SERVER=1` for the restore
 applied at start). With it the archive is installed and the home takes its id, since it is that
-server now. A home with no database or no id yet (a fresh machine) accepts any archive. An
+server now. A home with no database (a fresh machine) accepts any archive; a database from before ids is given an id first, so it is checked like any other. An
 archive from before ids has none: it is accepted with a warning that it can't be checked, and
 the home keeps its own id. The web admin never stages a restore, so the CLI and the start path
 are the only two places that check. The flag adds no authority: it only lets an operator

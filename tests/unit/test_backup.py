@@ -421,6 +421,68 @@ def test_restore_at_start_refuses_another_instance_unless_the_env_says_move(
     assert instance_of(paths) == instance_of(other)
 
 
+@pytest.mark.parametrize("value,allowed", [("1", True), ("yes", False), ("", False)])
+def test_start_passes_the_move_env_only_when_it_is_exactly_one(
+    tmp_home: Path, monkeypatch: pytest.MonkeyPatch, value: str, allowed: bool
+) -> None:
+    """The daemon reads SWITCHBOARD_RESTORE_FROM_ANOTHER_SERVER and means move only for "1"; a loose
+    "yes" must not lift the refusal. Stopped at restore_pending, which records the keyword it got."""
+    from switchboard.broker import daemon
+    from switchboard.config import load
+
+    paths = Paths.from_home(tmp_home)
+    paths.ensure()
+    seen: list[bool] = []
+
+    def fake(_paths: Paths, _host: str, *, from_another_server: bool = False) -> None:
+        seen.append(from_another_server)
+        raise backup.BackupError("stop here")
+
+    monkeypatch.setattr(backup, "restore_pending", fake)
+    monkeypatch.setattr(daemon, "setup_logging", lambda *a, **k: None)
+    monkeypatch.setenv(backup.ANOTHER_SERVER_ENV, value)
+    assert daemon.run_foreground(paths, load(paths), port=0, announce=False) == 1
+    assert seen == [allowed]
+
+
+def test_a_home_from_before_ids_is_not_a_fresh_machine(tmp_home: Path, tmp_path: Path) -> None:
+    """A database with no instance_id row (made before this release, never started since) still refuses
+    another server's archive without the flag: it is given an id before the comparison, not skipped."""
+    other = seed(tmp_path / "other", "theirs")
+    archive = backup.create(other, tmp_path / "theirs.tar")
+    paths = seed(tmp_home, "mine")
+    with db.connect(paths.db) as con:
+        con.execute("DELETE FROM meta WHERE key='instance_id'")
+    assert instance_of(paths) is None
+    with pytest.raises(backup.BackupError, match="another switchboard"):
+        backup.restore(paths, archive)
+    assert archive.exists() and not paths.restore_marker.exists()
+    backup.restore(paths, archive, from_another_server=True)
+    assert instance_of(paths) == instance_of(other)
+    with db.connect(paths.db, readonly=True) as con:
+        assert Store(con).meta_get("test_value") == "theirs"
+
+
+def test_a_manifest_naming_another_id_than_its_database_is_refused(tmp_home: Path, tmp_path: Path) -> None:
+    """The manifest's instance_id must match the archived database's own: a tampered manifest (its hashes
+    still right) is a verification failure, so the flag's check can't be steered by the manifest."""
+    paths = seed(tmp_home)
+    archive = backup.create(paths, tmp_path / "saved.tar")
+    with tarfile.open(archive) as tar:
+        entries = [(m.name, tar.extractfile(m).read()) for m in tar if m.isfile()]
+    with tarfile.open(archive, "w") as tar:
+        for name, data in entries:
+            if name == "manifest.json":
+                manifest = json.loads(data)
+                manifest["instance_id"] = "0" * 32
+                data = json.dumps(manifest).encode()
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    with pytest.raises(backup.BackupError, match="verification"):
+        backup.restore(paths, archive)
+
+
 def test_cli_restore_flag(tmp_home: Path, tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
     """`switchboard restore` refuses another server's archive and `--from-another-server` allows it."""
     other = seed(tmp_path / "other")
