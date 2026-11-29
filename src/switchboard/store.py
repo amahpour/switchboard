@@ -473,6 +473,253 @@ COUNT_EVENTS = {
 
 
 # ---- agent tokens, MCP sessions, listener keys, OAuth clients, icons, settings, webhooks, files, whiteboards, ported (#1027)
+# NULL person_id is the owner: ``IS ?`` is two statements, since Postgres can't type a bind only compared
+# with NULL. A live device name or a hash held already is no row (``agent_tokens_device``, the unique hash)
+AGENT_TOKEN_INSERT = text(
+    "INSERT INTO agent_tokens(person_id, device, token_hash, created_at, via, client_name)"
+    " VALUES(:person, :device, :token_hash, :now, :via, :client_name) ON CONFLICT DO NOTHING RETURNING *"
+)
+AGENT_TOKEN_BY_ID = text("SELECT * FROM agent_tokens WHERE id=:id")
+AGENT_TOKENS_OF_OWNER = text(
+    "SELECT * FROM agent_tokens WHERE person_id IS NULL AND revoked_at IS NULL ORDER BY created_at, id"
+)
+AGENT_TOKENS_OF = text(
+    "SELECT * FROM agent_tokens WHERE person_id=:person AND revoked_at IS NULL ORDER BY created_at, id"
+)
+AGENT_TOKEN_FOR_DEVICE = text("SELECT * FROM agent_tokens WHERE device=:device AND revoked_at IS NULL")
+AGENT_TOKEN_BY_HASH = text("SELECT * FROM agent_tokens WHERE token_hash=:token_hash AND revoked_at IS NULL")
+AGENT_TOKEN_REVOKE_OWNER = text(
+    "UPDATE agent_tokens SET revoked_at=:now WHERE id=:id AND person_id IS NULL AND revoked_at IS NULL"
+)
+AGENT_TOKEN_REVOKE_OF = text(
+    "UPDATE agent_tokens SET revoked_at=:now WHERE id=:id AND person_id=:person AND revoked_at IS NULL"
+)
+AGENT_TOKEN_REVOKE_ID = text("UPDATE agent_tokens SET revoked_at=:now WHERE id=:id AND revoked_at IS NULL")
+AGENT_TOKEN_USED = text("UPDATE agent_tokens SET last_used_at=:now WHERE id=:id AND revoked_at IS NULL")
+AGENT_TOKEN_LIVE = text("SELECT 1 FROM agent_tokens WHERE id=:id AND revoked_at IS NULL")
+
+# ---- MCP sessions a restart reopens (§49.2)
+MCP_SESSIONS_DELETE_TOKEN = text("DELETE FROM mcp_sessions WHERE token_id=:token")
+MCP_SESSIONS_DELETE_IDLE = text("DELETE FROM mcp_sessions WHERE opened_at < :before")
+# all but the token's newest ``keep``: SQLite's LIMIT -1 is Postgres's LIMIT ALL
+MCP_SESSIONS_DELETE_OLDEST = PerEngine(
+    sqlite=text(
+        "DELETE FROM mcp_sessions WHERE token_id=:token AND sid_hash IN (SELECT sid_hash FROM mcp_sessions"
+        " WHERE token_id=:token ORDER BY opened_at DESC, sid_hash LIMIT -1 OFFSET :skip)"
+    ),
+    postgresql=text(
+        "DELETE FROM mcp_sessions WHERE token_id=:token AND sid_hash IN (SELECT sid_hash FROM mcp_sessions"
+        " WHERE token_id=:token ORDER BY opened_at DESC, sid_hash LIMIT ALL OFFSET :skip)"
+    ),
+)
+# what INSERT OR REPLACE did: every column of the row with that key is the new one (nothing references
+# mcp_sessions, so the replace's delete removed nothing else)
+MCP_SESSION_PUT = text(
+    "INSERT INTO mcp_sessions(token_id, sid_hash, client_name, client_version, protocol, opened_at)"
+    " VALUES(:token, :sid_hash, :name, :version, :protocol, :now)"
+    " ON CONFLICT(token_id, sid_hash) DO UPDATE SET client_name=excluded.client_name,"
+    " client_version=excluded.client_version, protocol=excluded.protocol, opened_at=excluded.opened_at"
+)
+MCP_SESSION_DELETE_STALE = text(
+    "DELETE FROM mcp_sessions WHERE token_id=:token AND sid_hash=:sid_hash AND opened_at < :before"
+)
+MCP_SESSION = text("SELECT * FROM mcp_sessions WHERE token_id=:token AND sid_hash=:sid_hash")
+MCP_SESSION_REOPENED = text(
+    "UPDATE mcp_sessions SET opened_at=:now, protocol=:protocol WHERE token_id=:token AND sid_hash=:sid_hash"
+    " AND EXISTS(SELECT 1 FROM agent_tokens WHERE id=:token AND revoked_at IS NULL)"
+)
+MCP_SESSION_FORGET = text("DELETE FROM mcp_sessions WHERE token_id=:token AND sid_hash=:sid_hash")
+
+# ---- listener keys (§49.11)
+LISTENER_KEY_HOLDER = text("SELECT token_id FROM listener_keys WHERE key_hash=:key_hash")
+LISTENER_KEY_RECLAIM = text(
+    "UPDATE listener_keys SET last_used_at=:now,"
+    " harness=CASE WHEN harness='unknown' THEN :harness ELSE harness END WHERE key_hash=:key_hash"
+)
+LISTENER_KEYS_DELETE_IDLE = text("DELETE FROM listener_keys WHERE last_used_at < :before")
+LISTENER_KEYS_DELETE_OLDEST = PerEngine(
+    sqlite=text(
+        "DELETE FROM listener_keys WHERE id IN (SELECT id FROM listener_keys WHERE token_id=:token"
+        " ORDER BY last_used_at DESC, id DESC LIMIT -1 OFFSET :skip)"
+    ),
+    postgresql=text(
+        "DELETE FROM listener_keys WHERE id IN (SELECT id FROM listener_keys WHERE token_id=:token"
+        " ORDER BY last_used_at DESC, id DESC LIMIT ALL OFFSET :skip)"
+    ),
+)
+LISTENER_KEY_INSERT = text(
+    "INSERT INTO listener_keys(token_id, key_hash, created_at, last_used_at, harness)"
+    " VALUES(:token, :key_hash, :now, :now, :harness)"
+)
+LISTENER_KEY = text("SELECT * FROM listener_keys WHERE key_hash=:key_hash")
+LISTENER_KEY_USED = text("UPDATE listener_keys SET last_used_at=:now WHERE id=:id")
+LISTENER_KEY_BIND = text("UPDATE listener_keys SET session_id=:session WHERE id=:id AND session_id IS NULL")
+LISTENER_KEY_SESSION = text("SELECT session_id FROM listener_keys WHERE id=:id")
+LISTENER_KEY_NAME_SESSION = text(
+    "UPDATE listener_keys SET session_id=:session, last_used_at=:now"
+    " WHERE token_id=:token AND key_hash=:key_hash"
+    " AND harness='claude' AND (session_id IS NULL OR session_id != :session)"
+)
+LISTENER_KEY_NAME_CODEX_SESSION = text(
+    "UPDATE listener_keys SET session_id=:session, last_used_at=:now"
+    " WHERE token_id=:token AND key_hash=:key_hash AND harness='codex' AND session_id IS NULL"
+)
+
+# ---- OAuth clients (§49.9)
+OAUTH_CLIENTS_DELETE_OLD = text("DELETE FROM oauth_clients WHERE created_at < :before")
+# all but the newest ``keep``: SQLite breaks a tie of one instant by rowid, the order they came in;
+# Postgres has no rowid, and its client_id does (clients in one instant are a test's fake clock)
+OAUTH_CLIENTS_DELETE_OLDEST = PerEngine(
+    sqlite=text(
+        "DELETE FROM oauth_clients WHERE client_id IN (SELECT client_id FROM oauth_clients"
+        " ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET :skip)"
+    ),
+    postgresql=text(
+        "DELETE FROM oauth_clients WHERE client_id IN (SELECT client_id FROM oauth_clients"
+        " ORDER BY created_at DESC, client_id DESC LIMIT ALL OFFSET :skip)"
+    ),
+)
+OAUTH_CLIENT_INSERT = text(
+    "INSERT INTO oauth_clients(client_id, client_name, redirect_uris, created_at)"
+    " VALUES(:client_id, :client_name, :redirect_uris, :now)"
+)
+OAUTH_CLIENT = text("SELECT * FROM oauth_clients WHERE client_id=:client_id")
+OAUTH_CLIENTS_COUNT = text("SELECT COUNT(*) FROM oauth_clients")
+
+# ---- agent avatars (§29.11): the bytes are a BLOB, Postgres's bytea
+AGENT_ICON_SET = text(
+    "INSERT INTO agent_icons(harness, scheme, mime, data, width, height, sha256, updated_at)"
+    " VALUES(:harness, :scheme, :mime, :data, :width, :height, :sha256, :now)"
+    " ON CONFLICT(harness, scheme) DO UPDATE SET mime=excluded.mime,"
+    " data=excluded.data, width=excluded.width, height=excluded.height,"
+    " sha256=excluded.sha256, updated_at=excluded.updated_at"
+)
+AGENT_ICON = text("SELECT *, length(data) AS size FROM agent_icons WHERE harness=:harness AND scheme=:scheme")
+AGENT_ICONS = text(
+    "SELECT harness, scheme, mime, width, height, length(data) AS size, sha256, updated_at FROM agent_icons"
+)
+AGENT_ICON_RESET = text("DELETE FROM agent_icons WHERE harness=:harness")
+
+# ---- broker settings
+SETTING_GET = text("SELECT value FROM broker_settings WHERE key=:key")
+SETTING_SET = text(
+    "INSERT INTO broker_settings(key, value) VALUES(:key, :value)"
+    " ON CONFLICT(key) DO UPDATE SET value=excluded.value"
+)
+SETTING_DELETE = text("DELETE FROM broker_settings WHERE key=:key")
+SETTINGS_WITH_PREFIX = text(
+    "SELECT key, value FROM broker_settings WHERE substr(key, 1, :n) = :prefix ORDER BY key"
+)
+SETTINGS_DELETE_PREFIX = text("DELETE FROM broker_settings WHERE substr(key, 1, :n) = :prefix")
+SETTING_INSERT = text("INSERT INTO broker_settings(key, value) VALUES(:key, :value)")
+
+# ---- a person's webhook (§62.4)
+WEBHOOK_GET = text("SELECT * FROM webhooks WHERE person=:person")
+WEBHOOK_PEOPLE = text("SELECT person FROM webhooks ORDER BY person")
+WEBHOOK_IDS = text("SELECT id FROM webhooks")
+WEBHOOK_THERE = text("SELECT 1 FROM webhooks WHERE person=:person")
+PERSON_ACTIVE = text("SELECT 1 FROM people WHERE id=:id AND removed_at IS NULL")
+# a lane's columns are named by the lane, first or second (never a caller's text: _webhook_lane)
+WEBHOOK_STATUS_SET = {
+    p: text(f"UPDATE webhooks SET {p}_at=:at, {p}_ok=:ok, {p}_error=:error WHERE id=:id AND {p}_gen=:gen")
+    for p in ("first", "second")
+}
+WEBHOOK_LANE_LIVE = {
+    p: text(f"SELECT 1 FROM webhooks WHERE id=:id AND {p}_gen=:gen") for p in ("first", "second")
+}
+WEBHOOK_SENT_KEYS = text("SELECT key FROM webhook_sent WHERE webhook=:webhook AND lane=:lane ORDER BY key")
+WEBHOOK_SENT_DELETE = text("DELETE FROM webhook_sent WHERE webhook=:webhook AND lane=:lane AND key=:key")
+WEBHOOK_SENT_ADD = {
+    p: text(
+        "INSERT INTO webhook_sent(webhook, lane, key, at) SELECT :webhook, :lane, :key, :at"
+        f" WHERE EXISTS(SELECT 1 FROM webhooks WHERE id=:webhook AND {p}_gen=:gen)"
+    )
+    for p in ("first", "second")
+}
+WEBHOOK_SENT_DELETE_OF = text(
+    "DELETE FROM webhook_sent WHERE webhook IN (SELECT id FROM webhooks WHERE person=:person)"
+)
+WEBHOOK_DELETE = text("DELETE FROM webhooks WHERE person=:person")
+
+
+@functools.cache
+def _webhook_update(sets: tuple[str, ...], where: str) -> TextClause:
+    """``webhook_set``'s UPDATE: its ``SET`` terms and ``WHERE``, this module's own literals (never a
+    caller's text), so there are a few dozen at most."""
+    return text(f"UPDATE webhooks SET {', '.join(sets)} WHERE {where}")
+
+
+@functools.cache
+def _webhook_insert(cols: tuple[str, ...]) -> TextClause:
+    """``webhook_set``'s INSERT of these columns (this module's literals), each bound by its own name."""
+    return text(f"INSERT INTO webhooks({', '.join(cols)}) VALUES({', '.join(':' + c for c in cols)})")
+
+
+# ---- files and their grants (§53)
+FILE_INSERT = text(
+    "INSERT INTO files(id, room_id, name, size, sha256, content_type, uploader_name,"
+    " uploader_kind, message_id, state, created_at, stored_at)"
+    " VALUES(:id, :room, :name, :size, :sha256, :content_type, :uploader_name,"
+    " :uploader_kind, :message, :state, :created_at, :stored_at)"
+)
+FILE_GET = text("SELECT * FROM files WHERE id=:id")
+# SQLite's DESC puts a NULL stored_at last and Postgres's first: NULLS LAST says SQLite's on both
+STORED_FILE_NAMED = text(
+    "SELECT * FROM files WHERE room_id=:room AND name=:name AND state='stored'"
+    " ORDER BY stored_at DESC NULLS LAST, created_at DESC LIMIT 1"
+)
+BACKUP_FILES = text("SELECT id, size, sha256 FROM files WHERE state='stored' ORDER BY id LIMIT :n")
+FILE_IDS_OF_ROOM = text("SELECT id FROM files WHERE room_id=:room")
+ROOM_STORED_BYTES = text("SELECT COALESCE(SUM(size), 0) FROM files WHERE room_id=:room AND state='stored'")
+GRANT_INSERT = text(
+    "INSERT INTO file_grants(token_hash, file_id, kind, expires_at, membership_id)"
+    " VALUES(:token_hash, :file, :kind, :expires_at, :membership)"
+)
+GRANT_GET = text("SELECT * FROM file_grants WHERE token_hash=:token_hash")
+GRANT_USE = text("UPDATE file_grants SET used_at=:used_at WHERE token_hash=:token_hash AND used_at IS NULL")
+FILE_BIND = text("UPDATE files SET message_id=:message WHERE id=:id AND room_id=:room AND message_id IS NULL")
+FILE_MARK_STORED = text(
+    "UPDATE files SET state='stored', size=:size, sha256=:sha256, content_type=:content_type,"
+    " stored_at=:stored_at WHERE id=:id AND state='pending'"
+)
+GRANTS_DELETE_OF_FILE = text("DELETE FROM file_grants WHERE file_id=:file")
+FILE_DELETE = text("DELETE FROM files WHERE id=:id")
+FILES_FOR_SWEEP = text(
+    "SELECT f.*, (SELECT MIN(g.expires_at) FROM file_grants g"
+    " WHERE g.file_id=f.id AND g.kind='upload') AS upload_expires_at"
+    " FROM files f WHERE f.state IN ('pending', 'stored')"
+)
+GRANTS_DELETE_EXPIRED = text("DELETE FROM file_grants WHERE expires_at<=:now AND kind='download'")
+# an IN list is numbered binds, one statement a count (§4.1); a longer list is read in parts of this
+FILES_BY_MESSAGE_CHUNK = 100
+
+
+@functools.cache
+def _files_by_message(n: int) -> TextClause:
+    """The files of ``n`` messages (at most ``FILES_BY_MESSAGE_CHUNK``)."""
+    return text(f"SELECT * FROM files WHERE message_id IN ({','.join(f':m{i}' for i in range(n))})")
+
+
+REPORT_CODEX_HOLDS = text("SELECT COUNT(*) FROM events WHERE kind='codex_hold' AND ts>=:since AND ts<=:until")
+
+# ---- a room's whiteboard (§56)
+BOARD_LOAD = text("SELECT seq, elements FROM room_boards WHERE room_id=:room")
+BOARD_CHANGES = text(
+    "SELECT seq, actor, at, ids, n FROM room_board_changes WHERE room_id=:room ORDER BY seq, id"
+)
+BOARD_PUT = text(
+    "INSERT INTO room_boards(room_id, seq, elements, updated_at) VALUES(:room, :seq, :elements, :now)"
+    " ON CONFLICT(room_id) DO UPDATE SET seq=excluded.seq, elements=excluded.elements,"
+    " updated_at=excluded.updated_at"
+)
+BOARD_CHANGE_ADD = text(
+    "INSERT INTO room_board_changes(room_id, seq, actor, at, ids, n)"
+    " VALUES(:room, :seq, :actor, :now, :ids, :n)"
+)
+BOARD_CHANGES_TRIM = text(
+    "DELETE FROM room_board_changes WHERE room_id=:room AND id NOT IN ("
+    "SELECT id FROM room_board_changes WHERE room_id=:room ORDER BY seq DESC, id DESC LIMIT :keep)"
+)
 # (end of area B)
 
 
@@ -2965,89 +3212,74 @@ class Store:
         the name the agent gave itself)."""
         if not valid_host(device) or len(token_hash) != 64 or via not in ("token", "oauth"):
             raise ValueError("an agent token needs a device name and a sha256")
-        now = self.clock.now()
-        with db.tx(self.con):
-            try:
-                cur = self.con.execute(
-                    "INSERT INTO agent_tokens(person_id, device, token_hash, created_at, via, client_name)"
-                    " VALUES(?,?,?,?,?,?)",
-                    (person_id, device, token_hash, now, via, client_name),
-                )
-            except sqlite3.IntegrityError:
-                return None
-            r = self.con.execute("SELECT * FROM agent_tokens WHERE id=?", (cur.lastrowid,)).fetchone()
-        return AgentTokenRow.from_row(r)
+        with self.sql.tx():
+            r = self.sql.one(
+                AGENT_TOKEN_INSERT,
+                {
+                    "person": person_id,
+                    "device": device,
+                    "token_hash": token_hash,
+                    "now": self.clock.now(),
+                    "via": via,
+                    "client_name": client_name,
+                },
+            )
+        return AgentTokenRow.from_row(r) if r is not None else None
 
     def agent_tokens_of(self, person_id: int | None) -> list[AgentTokenRow]:
         """One person's live tokens (None: the owner's), oldest first."""
-        rows = self.con.execute(
-            "SELECT * FROM agent_tokens WHERE person_id IS ? AND revoked_at IS NULL ORDER BY created_at, id",
-            (person_id,),
-        )
+        if person_id is None:
+            rows = self.sql.all(AGENT_TOKENS_OF_OWNER)
+        else:
+            rows = self.sql.all(AGENT_TOKENS_OF, {"person": person_id})
         return [AgentTokenRow.from_row(r) for r in rows]
 
     def agent_token_for_device(self, device: str) -> AgentTokenRow | None:
         """The live token named ``device``, whoever's it is."""
-        r = self.con.execute(
-            "SELECT * FROM agent_tokens WHERE device=? AND revoked_at IS NULL", (device,)
-        ).fetchone()
+        r = self.sql.one(AGENT_TOKEN_FOR_DEVICE, {"device": device})
         return AgentTokenRow.from_row(r) if r else None
 
     def agent_token_by_id(self, token_id: int) -> AgentTokenRow | None:
         """The token with this id, revoked or not (a hosted call names the token that opened it)."""
-        r = self.con.execute("SELECT * FROM agent_tokens WHERE id=?", (token_id,)).fetchone()
+        r = self.sql.one(AGENT_TOKEN_BY_ID, {"id": token_id})
         return AgentTokenRow.from_row(r) if r else None
 
     def agent_token_by_hash(self, token_hash: str) -> AgentTokenRow | None:
         """The live token whose sha256 this is."""
-        r = self.con.execute(
-            "SELECT * FROM agent_tokens WHERE token_hash=? AND revoked_at IS NULL", (token_hash,)
-        ).fetchone()
+        r = self.sql.one(AGENT_TOKEN_BY_HASH, {"token_hash": token_hash})
         return AgentTokenRow.from_row(r) if r else None
 
     def agent_token_revoke(self, token_id: int, person_id: int | None) -> AgentTokenRow | None:
         """Revoke one of ``person_id``'s live tokens; the row, revoked, or None when it isn't
         theirs or isn't live."""
         now = self.clock.now()
-        with db.tx(self.con):
-            if (
-                self.con.execute(
-                    "UPDATE agent_tokens SET revoked_at=?"
-                    " WHERE id=? AND person_id IS ? AND revoked_at IS NULL",
-                    (now, token_id, person_id),
-                ).rowcount
-                != 1
-            ):
+        with self.sql.tx():
+            if person_id is None:
+                n = self.sql.run(AGENT_TOKEN_REVOKE_OWNER, {"now": now, "id": token_id})
+            else:
+                n = self.sql.run(AGENT_TOKEN_REVOKE_OF, {"now": now, "id": token_id, "person": person_id})
+            if n != 1:
                 return None
             # a revoked token opens nothing again: what its MCP sessions were goes with it (#823)
-            self.con.execute("DELETE FROM mcp_sessions WHERE token_id=?", (token_id,))
-            r = self.con.execute("SELECT * FROM agent_tokens WHERE id=?", (token_id,)).fetchone()
+            self.sql.run(MCP_SESSIONS_DELETE_TOKEN, {"token": token_id})
+            r = self.sql.all(AGENT_TOKEN_BY_ID, {"id": token_id})[0]
         return AgentTokenRow.from_row(r)
 
     def agent_token_revoke_id(self, token_id: int) -> AgentTokenRow | None:
         """Revoke a live token whoever's it is: for the broker's own reasons (a sign-in's code was
         used twice, §49.9), never on a person's say-so. The row, revoked, or None when it isn't live."""
-        now = self.clock.now()
-        with db.tx(self.con):
-            if (
-                self.con.execute(
-                    "UPDATE agent_tokens SET revoked_at=? WHERE id=? AND revoked_at IS NULL", (now, token_id)
-                ).rowcount
-                != 1
-            ):
+        with self.sql.tx():
+            if self.sql.run(AGENT_TOKEN_REVOKE_ID, {"now": self.clock.now(), "id": token_id}) != 1:
                 return None
             # a revoked token opens nothing again: what its MCP sessions were goes with it (#823)
-            self.con.execute("DELETE FROM mcp_sessions WHERE token_id=?", (token_id,))
-            r = self.con.execute("SELECT * FROM agent_tokens WHERE id=?", (token_id,)).fetchone()
+            self.sql.run(MCP_SESSIONS_DELETE_TOKEN, {"token": token_id})
+            r = self.sql.all(AGENT_TOKEN_BY_ID, {"id": token_id})[0]
         return AgentTokenRow.from_row(r)
 
     def agent_token_used(self, token_id: int) -> None:
         """An agent used this token now (the list shows when it was last used)."""
-        with db.tx(self.con):
-            self.con.execute(
-                "UPDATE agent_tokens SET last_used_at=? WHERE id=? AND revoked_at IS NULL",
-                (self.clock.now(), token_id),
-            )
+        with self.sql.tx():
+            self.sql.run(AGENT_TOKEN_USED, {"now": self.clock.now(), "id": token_id})
 
     # ------------------------------------------- MCP sessions a restart reopens (#823, §49.2)
     # Only the sha256 of a session's ID is kept: the ID is the client's handle, and nothing it opens.
@@ -3060,36 +3292,31 @@ class Store:
         person's removal, while the library answered the initialize) writes nothing: the check is in the same
         transaction as the insert, so a revoked token keeps no row (#903, F11)."""
         now = self.clock.now()
-        with db.tx(self.con):
-            live = self.con.execute(
-                "SELECT 1 FROM agent_tokens WHERE id=? AND revoked_at IS NULL", (token_id,)
-            ).fetchone()
-            if live is None:
+        with self.sql.tx():
+            if self.sql.one(AGENT_TOKEN_LIVE, {"id": token_id}) is None:
                 return
-            self.con.execute("DELETE FROM mcp_sessions WHERE opened_at < ?", (now - idle_s,))
-            self.con.execute(
-                "DELETE FROM mcp_sessions WHERE token_id=? AND sid_hash IN (SELECT sid_hash FROM mcp_sessions"
-                " WHERE token_id=? ORDER BY opened_at DESC, sid_hash LIMIT -1 OFFSET ?)",
-                (token_id, token_id, max(keep - 1, 0)),
-            )
-            self.con.execute(
-                "INSERT OR REPLACE INTO mcp_sessions(token_id, sid_hash, client_name, client_version,"
-                " protocol, opened_at) VALUES(?,?,?,?,?,?)",
-                (token_id, sid_hash, name, version, protocol, now),
+            self.sql.run(MCP_SESSIONS_DELETE_IDLE, {"before": now - idle_s})
+            self.sql.run(MCP_SESSIONS_DELETE_OLDEST, {"token": token_id, "skip": max(keep - 1, 0)})
+            self.sql.run(
+                MCP_SESSION_PUT,
+                {
+                    "token": token_id,
+                    "sid_hash": sid_hash,
+                    "name": name,
+                    "version": version,
+                    "protocol": protocol,
+                    "now": now,
+                },
             )
 
     def mcp_session(self, token_id: int, sid_hash: str, idle_s: float) -> McpSessionRow | None:
         """The client that opened this token's session whose ID has this sha256, or None. One opened (or
         opened again) more than ``idle_s`` ago is past its time whether or not a sweep ran: it is deleted,
         and None."""
-        with db.tx(self.con):
-            self.con.execute(
-                "DELETE FROM mcp_sessions WHERE token_id=? AND sid_hash=? AND opened_at < ?",
-                (token_id, sid_hash, self.clock.now() - idle_s),
-            )
-            r = self.con.execute(
-                "SELECT * FROM mcp_sessions WHERE token_id=? AND sid_hash=?", (token_id, sid_hash)
-            ).fetchone()
+        key = {"token": token_id, "sid_hash": sid_hash}
+        with self.sql.tx():
+            self.sql.run(MCP_SESSION_DELETE_STALE, {**key, "before": self.clock.now() - idle_s})
+            r = self.sql.one(MCP_SESSION, key)
         return McpSessionRow.from_row(r) if r is not None else None
 
     def mcp_session_reopened(self, token_id: int, sid_hash: str, protocol: str) -> bool:
@@ -3098,20 +3325,19 @@ class Store:
         swept while its client still holds the ID. False when the record is gone (the client deleted the
         session, or its token was revoked, while it was being opened), or when the token isn't live (checked
         in the same transaction, should a row ever outlive its token): it must not be opened then."""
-        with db.tx(self.con):
+        with self.sql.tx():
             return (
-                self.con.execute(
-                    "UPDATE mcp_sessions SET opened_at=?, protocol=? WHERE token_id=? AND sid_hash=?"
-                    " AND EXISTS(SELECT 1 FROM agent_tokens WHERE id=? AND revoked_at IS NULL)",
-                    (self.clock.now(), protocol, token_id, sid_hash, token_id),
-                ).rowcount
+                self.sql.run(
+                    MCP_SESSION_REOPENED,
+                    {"now": self.clock.now(), "protocol": protocol, "token": token_id, "sid_hash": sid_hash},
+                )
                 == 1
             )
 
     def mcp_session_forget(self, token_id: int, sid_hash: str) -> None:
         """The client ended this session (an MCP DELETE): it is never opened again."""
-        with db.tx(self.con):
-            self.con.execute("DELETE FROM mcp_sessions WHERE token_id=? AND sid_hash=?", (token_id, sid_hash))
+        with self.sql.tx():
+            self.sql.run(MCP_SESSION_FORGET, {"token": token_id, "sid_hash": sid_hash})
 
     # ------------------------------------------- listener keys (#488, §49.11)
     # Only the sha256 of a key is kept: the key itself is made on the agent's machine and never sent.
@@ -3124,78 +3350,61 @@ class Store:
         and the token's oldest past ``keep``, so a connection that makes a key each time can't grow the
         table without end."""
         now = self.clock.now()
-        with db.tx(self.con):
-            held = self.con.execute(
-                "SELECT token_id FROM listener_keys WHERE key_hash=?", (key_hash,)
-            ).fetchone()
+        with self.sql.tx():
+            held = self.sql.one(LISTENER_KEY_HOLDER, {"key_hash": key_hash})
             if held is not None:
                 if held["token_id"] != token_id:
                     return False
-                self.con.execute(
-                    "UPDATE listener_keys SET last_used_at=?,"
-                    " harness=CASE WHEN harness='unknown' THEN ? ELSE harness END WHERE key_hash=?",
-                    (now, harness, key_hash),
-                )
+                self.sql.run(LISTENER_KEY_RECLAIM, {"now": now, "harness": harness, "key_hash": key_hash})
                 return True
-            self.con.execute("DELETE FROM listener_keys WHERE last_used_at < ?", (now - idle_s,))
-            self.con.execute(
-                "DELETE FROM listener_keys WHERE id IN (SELECT id FROM listener_keys WHERE token_id=?"
-                " ORDER BY last_used_at DESC, id DESC LIMIT -1 OFFSET ?)",
-                (token_id, max(keep - 1, 0)),
-            )
-            self.con.execute(
-                "INSERT INTO listener_keys(token_id, key_hash, created_at, last_used_at, harness)"
-                " VALUES(?,?,?,?,?)",
-                (token_id, key_hash, now, now, harness),
+            self.sql.run(LISTENER_KEYS_DELETE_IDLE, {"before": now - idle_s})
+            self.sql.run(LISTENER_KEYS_DELETE_OLDEST, {"token": token_id, "skip": max(keep - 1, 0)})
+            self.sql.run(
+                LISTENER_KEY_INSERT, {"token": token_id, "key_hash": key_hash, "now": now, "harness": harness}
             )
         return True
 
     def listener_key(self, key_hash: str) -> tuple[ListenerKeyRow, AgentTokenRow] | None:
         """The key whose sha256 this is and the token that claimed it, revoked or not (the caller says
         which: a revoked sign-in is told so)."""
-        r = self.con.execute("SELECT * FROM listener_keys WHERE key_hash=?", (key_hash,)).fetchone()
+        r = self.sql.one(LISTENER_KEY, {"key_hash": key_hash})
         if r is None:
             return None
-        t = self.con.execute("SELECT * FROM agent_tokens WHERE id=?", (r["token_id"],)).fetchone()
+        t = self.sql.one(AGENT_TOKEN_BY_ID, {"id": r["token_id"]})
         return (ListenerKeyRow.from_row(r), AgentTokenRow.from_row(t)) if t is not None else None
 
     def listener_key_used(self, key_id: int) -> None:
-        with db.tx(self.con):
-            self.con.execute("UPDATE listener_keys SET last_used_at=? WHERE id=?", (self.clock.now(), key_id))
+        with self.sql.tx():
+            self.sql.run(LISTENER_KEY_USED, {"now": self.clock.now(), "id": key_id})
 
     def listener_key_bind(self, key_id: int, session_id: str) -> str | None:
         """Pin a key to ``session_id`` if it has no session yet; the session it is for now. Used by the
         key's own first request, before any signed-in hook has named a session (§49.11)."""
-        with db.tx(self.con):
-            self.con.execute(
-                "UPDATE listener_keys SET session_id=? WHERE id=? AND session_id IS NULL",
-                (session_id, key_id),
-            )
-            r = self.con.execute("SELECT session_id FROM listener_keys WHERE id=?", (key_id,)).fetchone()
+        with self.sql.tx():
+            self.sql.run(LISTENER_KEY_BIND, {"session": session_id, "id": key_id})
+            r = self.sql.one(LISTENER_KEY_SESSION, {"id": key_id})
         return r["session_id"] if r is not None else None
 
     def listener_key_name_session(self, token_id: int, key_hash: str, session_id: str) -> bool:
         """A signed-in hook of ``token_id``'s connection, which carries this key's hash, named
         ``session_id``: the key is for that session now (a ``/clear`` or a resume moves it). True when
         that changed anything."""
-        with db.tx(self.con):
+        with self.sql.tx():
             return (
-                self.con.execute(
-                    "UPDATE listener_keys SET session_id=?, last_used_at=? WHERE token_id=? AND key_hash=?"
-                    " AND harness='claude' AND (session_id IS NULL OR session_id != ?)",
-                    (session_id, self.clock.now(), token_id, key_hash, session_id),
-                ).rowcount
+                self.sql.run(
+                    LISTENER_KEY_NAME_SESSION,
+                    {"session": session_id, "now": self.clock.now(), "token": token_id, "key_hash": key_hash},
+                )
                 == 1
             )
 
     def listener_key_name_codex_session(self, token_id: int, key_hash: str, session_id: str) -> None:
         """Pin a locally made key to its first authenticated Codex thread. A second thread of the
         connection, or a claimed Claude key that already has a session, cannot move it (§49.11)."""
-        with db.tx(self.con):
-            self.con.execute(
-                "UPDATE listener_keys SET session_id=?, last_used_at=?"
-                " WHERE token_id=? AND key_hash=? AND harness='codex' AND session_id IS NULL",
-                (session_id, self.clock.now(), token_id, key_hash),
+        with self.sql.tx():
+            self.sql.run(
+                LISTENER_KEY_NAME_CODEX_SESSION,
+                {"session": session_id, "now": self.clock.now(), "token": token_id, "key_hash": key_hash},
             )
 
     # ------------------------------------------------- OAuth clients (#386, §49.9)
@@ -3206,31 +3415,31 @@ class Store:
         go (a sign-in starts within minutes of registering), and so do the oldest past ``keep`` rows,
         so anyone who can reach the server can't grow the table without end."""
         now = self.clock.now()
-        with db.tx(self.con):
-            self.con.execute("DELETE FROM oauth_clients WHERE created_at < ?", (now - max_age_s,))
-            self.con.execute(
-                "DELETE FROM oauth_clients WHERE client_id IN (SELECT client_id FROM oauth_clients"
-                " ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET ?)",
-                (max(keep - 1, 0),),
+        with self.sql.tx():
+            self.sql.run(OAUTH_CLIENTS_DELETE_OLD, {"before": now - max_age_s})
+            self.sql.run(OAUTH_CLIENTS_DELETE_OLDEST, {"skip": max(keep - 1, 0)})
+            self.sql.run(
+                OAUTH_CLIENT_INSERT,
+                {
+                    "client_id": client_id,
+                    "client_name": client_name,
+                    "redirect_uris": json.dumps(redirect_uris),
+                    "now": now,
+                },
             )
-            self.con.execute(
-                "INSERT INTO oauth_clients(client_id, client_name, redirect_uris, created_at)"
-                " VALUES(?,?,?,?)",
-                (client_id, client_name, json.dumps(redirect_uris), now),
-            )
-            r = self.con.execute("SELECT * FROM oauth_clients WHERE client_id=?", (client_id,)).fetchone()
+            r = self.sql.all(OAUTH_CLIENT, {"client_id": client_id})[0]
         return OAuthClientRow.from_row(r)
 
     def oauth_client(self, client_id: str) -> OAuthClientRow | None:
-        r = self.con.execute("SELECT * FROM oauth_clients WHERE client_id=?", (client_id,)).fetchone()
+        r = self.sql.one(OAUTH_CLIENT, {"client_id": client_id})
         return OAuthClientRow.from_row(r) if r else None
 
     def oauth_client_count(self) -> int:
-        return int(self.con.execute("SELECT COUNT(*) FROM oauth_clients").fetchone()[0])
+        return int(self.sql.all(OAUTH_CLIENTS_COUNT)[0][0])
 
     # ------------------------------------------- agent avatars (#498, DESIGN.md §29.11)
     @staticmethod
-    def _icon_row(r: sqlite3.Row) -> AgentIcon:
+    def _icon_row(r: Any) -> AgentIcon:
         return AgentIcon(
             harness=r["harness"],
             scheme=r["scheme"],
@@ -3259,29 +3468,30 @@ class Store:
         ):
             raise ValueError("not an avatar the broker stores")
         now = self.clock.now()
-        with db.tx(self.con):
-            self.con.execute(
-                "INSERT INTO agent_icons(harness, scheme, mime, data, width, height, sha256, updated_at)"
-                " VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(harness, scheme) DO UPDATE SET mime=excluded.mime,"
-                " data=excluded.data, width=excluded.width, height=excluded.height,"
-                " sha256=excluded.sha256, updated_at=excluded.updated_at",
-                (harness, scheme, mime, data, width, height, sha256, now),
+        with self.sql.tx():
+            self.sql.run(
+                AGENT_ICON_SET,
+                {
+                    "harness": harness,
+                    "scheme": scheme,
+                    "mime": mime,
+                    "data": data,
+                    "width": width,
+                    "height": height,
+                    "sha256": sha256,
+                    "now": now,
+                },
             )
         return AgentIcon(harness, scheme, mime, width, height, len(data), sha256, now)
 
     def agent_icon(self, harness: str, scheme: str) -> tuple[AgentIcon, bytes] | None:
         """One avatar and its bytes, or None when the admin has not set it."""
-        r = self.con.execute(
-            "SELECT *, length(data) AS size FROM agent_icons WHERE harness=? AND scheme=?", (harness, scheme)
-        ).fetchone()
+        r = self.sql.one(AGENT_ICON, {"harness": harness, "scheme": scheme})
         return (self._icon_row(r), bytes(r["data"])) if r else None
 
     def agent_icons(self) -> list[AgentIcon]:
         """Every avatar that is set, without its bytes, harness by harness and light before dark."""
-        rows = self.con.execute(
-            "SELECT harness, scheme, mime, width, height, length(data) AS size, sha256, updated_at"
-            " FROM agent_icons"
-        ).fetchall()
+        rows = self.sql.all(AGENT_ICONS)
         order = {(h, s): i for i, (h, s) in enumerate((h, s) for h in ICON_SLOTS for s in ICON_SCHEMES)}
         return sorted((self._icon_row(r) for r in rows), key=lambda i: order[(i.harness, i.scheme)])
 
@@ -3289,8 +3499,8 @@ class Store:
         """Remove ``harness``'s avatars, light and dark: the built-in one comes back. How many went."""
         if harness not in ICON_SLOTS:
             raise ValueError("not a harness or a platform with an icon")
-        with db.tx(self.con):
-            return self.con.execute("DELETE FROM agent_icons WHERE harness=?", (harness,)).rowcount
+        with self.sql.tx():
+            return self.sql.run(AGENT_ICON_RESET, {"harness": harness})
 
     # ------------------------------------------------------------ preferences
     # 0 is the owner (desktop or hosted); positive ids belong to the people table.
@@ -4435,48 +4645,41 @@ class Store:
 
     # --------------------------------------------------------------- files (§53)
     def setting_get(self, key: str) -> str | None:
-        row = self.con.execute("SELECT value FROM broker_settings WHERE key=?", (key,)).fetchone()
+        row = self.sql.one(SETTING_GET, {"key": key})
         return None if row is None else str(row[0])
 
     def setting_set(self, key: str, value: str) -> None:
-        with db.tx(self.con):
-            self.con.execute(
-                "INSERT INTO broker_settings(key, value) VALUES(?, ?)"
-                " ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                (key, value),
-            )
+        with self.sql.tx():
+            self.sql.run(SETTING_SET, {"key": key, "value": value})
 
     def setting_delete(self, key: str) -> None:
-        with db.tx(self.con):
-            self.con.execute("DELETE FROM broker_settings WHERE key=?", (key,))
+        with self.sql.tx():
+            self.sql.run(SETTING_DELETE, {"key": key})
 
     def settings_with_prefix(self, prefix: str) -> list[tuple[str, str]]:
         """The broker settings whose key starts with ``prefix``, by key (a literal prefix, not a LIKE)."""
-        rows = self.con.execute(
-            "SELECT key, value FROM broker_settings WHERE substr(key, 1, ?) = ? ORDER BY key",
-            (len(prefix), prefix),
-        ).fetchall()
+        rows = self.sql.all(SETTINGS_WITH_PREFIX, {"n": len(prefix), "prefix": prefix})
         return [(str(r[0]), str(r[1])) for r in rows]
 
     def settings_replace_prefix(self, prefix: str, values: dict[str, str]) -> None:
         """Make the settings under ``prefix`` exactly ``values``, in one transaction: a list kept as one row
         a member (reference links, §60), replaced whole or not at all."""
-        with db.tx(self.con):
-            self.con.execute("DELETE FROM broker_settings WHERE substr(key, 1, ?) = ?", (len(prefix), prefix))
+        with self.sql.tx():
+            self.sql.run(SETTINGS_DELETE_PREFIX, {"n": len(prefix), "prefix": prefix})
             for key, value in values.items():
-                self.con.execute("INSERT INTO broker_settings(key, value) VALUES(?, ?)", (key, value))
+                self.sql.run(SETTING_INSERT, {"key": key, "value": value})
 
     # ---------------------------------------------------------------- a person's webhook (§62.4)
     def webhook_get(self, person: int) -> dict[str, Any] | None:
         """The person's ``webhooks`` row as a dict (with its ``id`` and each lane's ``*_gen``), or None."""
-        row = self.con.execute("SELECT * FROM webhooks WHERE person=?", (person,)).fetchone()
-        return None if row is None else dict(row)
+        row = self.sql.one(WEBHOOK_GET, {"person": person})
+        return None if row is None else {k: row[k] for k in row.keys()}
 
     def webhook_people(self) -> list[int]:
-        return [int(r[0]) for r in self.con.execute("SELECT person FROM webhooks ORDER BY person")]
+        return [int(r[0]) for r in self.sql.all(WEBHOOK_PEOPLE)]
 
     def webhook_ids(self) -> set[int]:
-        return {int(r[0]) for r in self.con.execute("SELECT id FROM webhooks")}
+        return {int(r[0]) for r in self.sql.all(WEBHOOK_IDS)}
 
     def webhook_set(self, person: int, changes: dict[str, Any], *, second_default_s: float) -> str:
         """Apply only the fields in ``changes`` to the person's row, in one transaction (#923, §62.4):
@@ -4490,25 +4693,34 @@ class Store:
         delay with no second address is ``"no_second"``. Checked by the caller first; the CHECKs hold
         whatever gets past it."""
         sets: list[str] = []
-        args: list[Any] = []
-        where = "person=?"
+        args: dict[str, Any] = {"person": person}
+        where = "person=:person"
         if "url" in changes:
-            sets += ["url=?", "first_at=NULL", "first_ok=NULL", "first_error=NULL", "first_gen=first_gen+1"]
-            args.append(changes["url"])
+            sets += [
+                "url=:url",
+                "first_at=NULL",
+                "first_ok=NULL",
+                "first_error=NULL",
+                "first_gen=first_gen+1",
+            ]
+            args["url"] = changes["url"]
         if "wait_s" in changes:
-            sets.append("wait_s=?")
-            args.append(changes["wait_s"])
+            sets.append("wait_s=:wait_s")
+            args["wait_s"] = changes["wait_s"]
         second_url, after = changes.get("second_url"), changes.get("second_after_s")
         if "second_url" in changes:
             sets += ["second_at=NULL", "second_ok=NULL", "second_error=NULL", "second_gen=second_gen+1"]
             if second_url is None:
                 sets += ["second_url=NULL", "second_after_s=NULL"]
             else:
-                sets += ["second_url=?", "second_after_s=COALESCE(?, second_after_s, ?)"]
-                args += [second_url, after, second_default_s]
+                sets += [
+                    "second_url=:second_url",
+                    "second_after_s=COALESCE(:after, second_after_s, :default_s)",
+                ]
+                args |= {"second_url": second_url, "after": after, "default_s": second_default_s}
         elif "second_after_s" in changes:
-            sets.append("second_after_s=?")
-            args.append(after)
+            sets.append("second_after_s=:after")
+            args["after"] = after
             where += " AND second_url IS NOT NULL"
         quiet_cols = ("quiet_from", "quiet_to", "quiet_tz", "quiet_always")
         if "quiet" in changes:
@@ -4516,23 +4728,16 @@ class Store:
             values = (
                 (None,) * 4 if q is None else (q["from"], q["to"], q["tz"], ",".join(sorted(q["always"])))
             )
-            sets += [f"{c}=?" for c in quiet_cols]
-            args += values
+            sets += [f"{c}=:{c}" for c in quiet_cols]
+            args |= dict(zip(quiet_cols, values, strict=True))
         if not sets:
             return "ok"
-        with db.tx(self.con):
-            if person != 0 and (
-                self.con.execute(
-                    "SELECT 1 FROM people WHERE id=? AND removed_at IS NULL", (person,)
-                ).fetchone()
-                is None
-            ):
+        with self.sql.tx():
+            if person != 0 and self.sql.one(PERSON_ACTIVE, {"id": person}) is None:
                 return "gone"
-            cur = self.con.execute(f"UPDATE webhooks SET {', '.join(sets)} WHERE {where}", (*args, person))
-            if cur.rowcount:
+            if self.sql.run(_webhook_update(tuple(sets), where), args):
                 return "ok"
-            there = self.con.execute("SELECT 1 FROM webhooks WHERE person=?", (person,)).fetchone()
-            if there is not None:
+            if self.sql.one(WEBHOOK_THERE, {"person": person}) is not None:
                 return "no_second"
             if "url" not in changes:
                 return "none"
@@ -4543,8 +4748,7 @@ class Store:
                 cols |= {"second_url": second_url, "second_after_s": after or second_default_s}
             if changes.get("quiet") is not None:
                 cols |= dict(zip(quiet_cols, values, strict=True))
-            marks = ", ".join("?" for _ in cols)
-            self.con.execute(f"INSERT INTO webhooks({', '.join(cols)}) VALUES({marks})", tuple(cols.values()))
+            self.sql.run(_webhook_insert(tuple(cols)), cols)
             return "ok"
 
     @staticmethod
@@ -4560,17 +4764,14 @@ class Store:
         that lane's address is still the one it was sent to (generation ``gen``): a post that was out when
         the address was replaced, or the webhook removed and made again, is not about the new one."""
         p = self._webhook_lane(lane)
-        with db.tx(self.con):
-            self.con.execute(
-                f"UPDATE webhooks SET {p}_at=?, {p}_ok=?, {p}_error=? WHERE id=? AND {p}_gen=?",
-                (at, int(ok), None if ok else error, webhook, gen),
+        with self.sql.tx():
+            self.sql.run(
+                WEBHOOK_STATUS_SET[p],
+                {"at": at, "ok": int(ok), "error": None if ok else error, "id": webhook, "gen": gen},
             )
 
     def webhook_sent_keys(self, webhook: int, lane: str) -> list[str]:
-        rows = self.con.execute(
-            "SELECT key FROM webhook_sent WHERE webhook=? AND lane=? ORDER BY key", (webhook, lane)
-        )
-        return [str(r[0]) for r in rows]
+        return [str(r[0]) for r in self.sql.all(WEBHOOK_SENT_KEYS, {"webhook": webhook, "lane": lane})]
 
     def webhook_keep_sent(self, webhook: int, lane: str, gen: int, keys: Iterable[str], at: float) -> None:
         """Make the webhook's sent keys on ``lane`` exactly ``keys`` (what still needs the person, of what was
@@ -4580,29 +4781,21 @@ class Store:
         one is added at ``at``. A key longer than the column holds is not kept."""
         p = self._webhook_lane(lane)
         want = {k for k in keys if 1 <= len(k) <= 1000}
-        with db.tx(self.con):
-            live = self.con.execute(f"SELECT 1 FROM webhooks WHERE id=? AND {p}_gen=?", (webhook, gen))
-            if live.fetchone() is None:
+        with self.sql.tx():
+            if self.sql.one(WEBHOOK_LANE_LIVE[p], {"id": webhook, "gen": gen}) is None:
                 return
             have = set(self.webhook_sent_keys(webhook, lane))
             for k in sorted(have - want):
-                self.con.execute(
-                    "DELETE FROM webhook_sent WHERE webhook=? AND lane=? AND key=?", (webhook, lane, k)
-                )
+                self.sql.run(WEBHOOK_SENT_DELETE, {"webhook": webhook, "lane": lane, "key": k})
             for k in sorted(want - have):
-                self.con.execute(
-                    "INSERT INTO webhook_sent(webhook, lane, key, at)"
-                    f" SELECT ?, ?, ?, ? WHERE EXISTS(SELECT 1 FROM webhooks WHERE id=? AND {p}_gen=?)",
-                    (webhook, lane, k, at, webhook, gen),
+                self.sql.run(
+                    WEBHOOK_SENT_ADD[p], {"webhook": webhook, "lane": lane, "key": k, "at": at, "gen": gen}
                 )
 
     def webhook_remove(self, person: int) -> None:
-        with db.tx(self.con):
-            self.con.execute(
-                "DELETE FROM webhook_sent WHERE webhook IN (SELECT id FROM webhooks WHERE person=?)",
-                (person,),
-            )
-            self.con.execute("DELETE FROM webhooks WHERE person=?", (person,))
+        with self.sql.tx():
+            self.sql.run(WEBHOOK_SENT_DELETE_OF, {"person": person})
+            self.sql.run(WEBHOOK_DELETE, {"person": person})
 
     def file_insert(
         self,
@@ -4620,60 +4813,47 @@ class Store:
         stored_at: float | None,
         message_id: int | None = None,
     ) -> StoredFile:
-        with db.tx(self.con):
-            self.con.execute(
-                "INSERT INTO files(id, room_id, name, size, sha256, content_type, uploader_name,"
-                " uploader_kind, message_id, state, created_at, stored_at)"
-                " VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    file_id,
-                    room_id,
-                    name,
-                    size,
-                    sha256,
-                    content_type,
-                    uploader_name,
-                    uploader_kind,
-                    message_id,
-                    state,
-                    created_at,
-                    stored_at,
-                ),
+        with self.sql.tx():
+            self.sql.run(
+                FILE_INSERT,
+                {
+                    "id": file_id,
+                    "room": room_id,
+                    "name": name,
+                    "size": size,
+                    "sha256": sha256,
+                    "content_type": content_type,
+                    "uploader_name": uploader_name,
+                    "uploader_kind": uploader_kind,
+                    "message": message_id,
+                    "state": state,
+                    "created_at": created_at,
+                    "stored_at": stored_at,
+                },
             )
         got = self.file_get(file_id)
         assert got is not None
         return got
 
     def file_get(self, file_id: str) -> StoredFile | None:
-        row = self.con.execute("SELECT * FROM files WHERE id=?", (file_id,)).fetchone()
+        row = self.sql.one(FILE_GET, {"id": file_id})
         return None if row is None else StoredFile.from_row(row)
 
     def stored_file_named(self, room_id: int, name: str) -> StoredFile | None:
         """The newest stored file of this room with exactly this name (``/meeting share <name>``, §52.9)."""
-        row = self.con.execute(
-            "SELECT * FROM files WHERE room_id=? AND name=? AND state='stored'"
-            " ORDER BY stored_at DESC, created_at DESC LIMIT 1",
-            (room_id, name),
-        ).fetchone()
+        row = self.sql.one(STORED_FILE_NAMED, {"room": room_id, "name": name})
         return None if row is None else StoredFile.from_row(row)
 
     def backup_files(self, *, limit: int = 100_000) -> list[tuple[str, int, str]]:
         """Stored immutable attachments in a backup's SQLite snapshot (DESIGN.md §57)."""
-        return [
-            (r[0], r[1], r[2])
-            for r in self.con.execute(
-                "SELECT id, size, sha256 FROM files WHERE state='stored' ORDER BY id LIMIT ?", (limit,)
-            )
-        ]
+        return [(r[0], r[1], r[2]) for r in self.sql.all(BACKUP_FILES, {"n": limit})]
 
     def file_ids_of_room(self, room_id: int) -> list[str]:
-        return [r[0] for r in self.con.execute("SELECT id FROM files WHERE room_id=?", (room_id,))]
+        return [r[0] for r in self.sql.all(FILE_IDS_OF_ROOM, {"room": room_id})]
 
     def room_stored_bytes(self, room_id: int) -> int:
-        row = self.con.execute(
-            "SELECT COALESCE(SUM(size), 0) FROM files WHERE room_id=? AND state='stored'", (room_id,)
-        ).fetchone()
-        return int(row[0])
+        # int(): SUM of a BIGINT is Postgres's NUMERIC, a Decimal here
+        return int(self.sql.all(ROOM_STORED_BYTES, {"room": room_id})[0][0])
 
     def grant_insert(
         self,
@@ -4684,36 +4864,35 @@ class Store:
         expires_at: float,
         membership_id: int | None = None,
     ) -> None:
-        with db.tx(self.con):
-            self.con.execute(
-                "INSERT INTO file_grants(token_hash, file_id, kind, expires_at, membership_id)"
-                " VALUES(?, ?, ?, ?, ?)",
-                (token_hash, file_id, kind, expires_at, membership_id),
+        with self.sql.tx():
+            self.sql.run(
+                GRANT_INSERT,
+                {
+                    "token_hash": token_hash,
+                    "file": file_id,
+                    "kind": kind,
+                    "expires_at": expires_at,
+                    "membership": membership_id,
+                },
             )
 
     def grant_get(self, token_hash: str) -> FileGrant | None:
-        row = self.con.execute("SELECT * FROM file_grants WHERE token_hash=?", (token_hash,)).fetchone()
+        row = self.sql.one(GRANT_GET, {"token_hash": token_hash})
         return None if row is None else FileGrant.from_row(row)
 
     def grant_use(self, token_hash: str, used_at: float) -> bool:
         """Mark an unused grant used. False when it was already used or is not there."""
-        with db.tx(self.con):
-            n = self.con.execute(
-                "UPDATE file_grants SET used_at=? WHERE token_hash=? AND used_at IS NULL",
-                (used_at, token_hash),
-            ).rowcount
+        with self.sql.tx():
+            n = self.sql.run(GRANT_USE, {"used_at": used_at, "token_hash": token_hash})
         return n == 1
 
     def bind_files(self, room_id: int, message_id: int, file_ids: Sequence[str]) -> None:
         """Point these files, already in this room, at the message that names them."""
         if not file_ids:
             return
-        with db.tx(self.con):
+        with self.sql.tx():
             for file_id in file_ids:
-                self.con.execute(
-                    "UPDATE files SET message_id=? WHERE id=? AND room_id=? AND message_id IS NULL",
-                    (message_id, file_id, room_id),
-                )
+                self.sql.run(FILE_BIND, {"message": message_id, "id": file_id, "room": room_id})
 
     def bind_file_refs(self, room_id: int, message_id: int, text: str) -> None:
         from switchboard.files import file_refs
@@ -4721,17 +4900,14 @@ class Store:
         self.bind_files(room_id, message_id, file_refs(text))
 
     def files_by_message(self, message_ids: Sequence[int]) -> dict[int, list[StoredFile]]:
-        if not message_ids:
-            return {}
-        marks = ",".join("?" * len(message_ids))
-        rows = self.con.execute(
-            f"SELECT * FROM files WHERE message_id IN ({marks})", tuple(message_ids)
-        ).fetchall()
+        ids = list(message_ids)
         out: dict[int, list[StoredFile]] = {}
-        for row in rows:
-            got = StoredFile.from_row(row)
-            if got.message_id is not None:
-                out.setdefault(got.message_id, []).append(got)
+        for at in range(0, len(ids), FILES_BY_MESSAGE_CHUNK):
+            part = ids[at : at + FILES_BY_MESSAGE_CHUNK]
+            for row in self.sql.all(_files_by_message(len(part)), {f"m{i}": m for i, m in enumerate(part)}):
+                got = StoredFile.from_row(row)
+                if got.message_id is not None:
+                    out.setdefault(got.message_id, []).append(got)
         return out
 
     def files_for_message(self, message_id: int) -> list[StoredFile]:
@@ -4740,39 +4916,36 @@ class Store:
     def file_mark_stored(
         self, file_id: str, *, size: int, sha256: str, content_type: str, stored_at: float
     ) -> StoredFile | None:
-        with db.tx(self.con):
-            self.con.execute(
-                "UPDATE files SET state='stored', size=?, sha256=?, content_type=?,"
-                " stored_at=? WHERE id=? AND state='pending'",
-                (size, sha256, content_type, stored_at, file_id),
+        with self.sql.tx():
+            self.sql.run(
+                FILE_MARK_STORED,
+                {
+                    "size": size,
+                    "sha256": sha256,
+                    "content_type": content_type,
+                    "stored_at": stored_at,
+                    "id": file_id,
+                },
             )
         return self.file_get(file_id)
 
     def delete_file(self, file_id: str) -> None:
-        with db.tx(self.con):
-            self.con.execute("DELETE FROM file_grants WHERE file_id=?", (file_id,))
-            self.con.execute("DELETE FROM files WHERE id=?", (file_id,))
+        with self.sql.tx():
+            self.sql.run(GRANTS_DELETE_OF_FILE, {"file": file_id})
+            self.sql.run(FILE_DELETE, {"id": file_id})
 
     def files_for_sweep(self) -> list[StoredFile]:
         """Pending files with their upload token's expiry, and every stored file."""
-        rows = self.con.execute(
-            "SELECT f.*, (SELECT MIN(g.expires_at) FROM file_grants g"
-            " WHERE g.file_id=f.id AND g.kind='upload') AS upload_expires_at"
-            " FROM files f WHERE f.state IN ('pending', 'stored')"
-        ).fetchall()
-        return [StoredFile.from_row(r) for r in rows]
+        return [StoredFile.from_row(r) for r in self.sql.all(FILES_FOR_SWEEP)]
 
     def delete_expired_grants(self, now: float) -> None:
-        with db.tx(self.con):
-            self.con.execute("DELETE FROM file_grants WHERE expires_at<=? AND kind='download'", (now,))
+        with self.sql.tx():
+            self.sql.run(GRANTS_DELETE_EXPIRED, {"now": now})
 
     def report_codex_hold_count(self, since: float, until: float) -> int:
         """Codex TUIs that left the daemon (a hold) in the window: these name no room or
         participant, so the caller counts them only when a Codex agent was in the room."""
-        n = self.con.execute(
-            "SELECT COUNT(*) FROM events WHERE kind='codex_hold' AND ts>=? AND ts<=?", (since, until)
-        ).fetchone()[0]
-        return int(n)
+        return int(self.sql.all(REPORT_CODEX_HOLDS, {"since": since, "until": until})[0][0])
 
     # --------------------------------------------------------------- a room's whiteboard (#656, §56)
     def board_load(self, room_id: int) -> tuple[int, list[dict[str, Any]]]:
@@ -4780,7 +4953,7 @@ class Store:
 
         A row that is not a list of objects is treated as empty. The document is one row, so a
         reader never sees a half-written board."""
-        row = self.con.execute("SELECT seq, elements FROM room_boards WHERE room_id=?", (room_id,)).fetchone()
+        row = self.sql.one(BOARD_LOAD, {"room": room_id})
         if row is None:
             return 0, []
         try:
@@ -4794,10 +4967,7 @@ class Store:
     def board_changes(self, room_id: int) -> list[dict[str, Any]]:
         """Accepted changes, oldest first: who, when, and which element ids. The last
         ``board.MAX_CHANGES`` only; older ones are dropped when a new one is written."""
-        rows = self.con.execute(
-            "SELECT seq, actor, at, ids, n FROM room_board_changes WHERE room_id=? ORDER BY seq, id",
-            (room_id,),
-        ).fetchall()
+        rows = self.sql.all(BOARD_CHANGES, {"room": room_id})
         out = []
         for r in rows:
             try:
@@ -4829,22 +4999,20 @@ class Store:
         ids_json = json.dumps(kept, ensure_ascii=False, separators=(",", ":"))
         who = actor[:100]
         now = self.clock.now()
-        with db.tx(self.con):
-            self.con.execute(
-                "INSERT INTO room_boards(room_id, seq, elements, updated_at) VALUES(?,?,?,?)"
-                " ON CONFLICT(room_id) DO UPDATE SET seq=excluded.seq, elements=excluded.elements,"
-                " updated_at=excluded.updated_at",
-                (room_id, seq, raw, now),
+        with self.sql.tx():
+            self.sql.run(BOARD_PUT, {"room": room_id, "seq": seq, "elements": raw, "now": now})
+            self.sql.run(
+                BOARD_CHANGE_ADD,
+                {
+                    "room": room_id,
+                    "seq": seq,
+                    "actor": who,
+                    "now": now,
+                    "ids": ids_json,
+                    "n": max(1, len(ids)),
+                },
             )
-            self.con.execute(
-                "INSERT INTO room_board_changes(room_id, seq, actor, at, ids, n) VALUES(?,?,?,?,?,?)",
-                (room_id, seq, who, now, ids_json, max(1, len(ids))),
-            )
-            self.con.execute(
-                "DELETE FROM room_board_changes WHERE room_id=? AND id NOT IN ("
-                "SELECT id FROM room_board_changes WHERE room_id=? ORDER BY seq DESC, id DESC LIMIT ?)",
-                (room_id, room_id, MAX_CHANGES),
-            )
+            self.sql.run(BOARD_CHANGES_TRIM, {"room": room_id, "keep": MAX_CHANGES})
 
 
 def _review_item(
