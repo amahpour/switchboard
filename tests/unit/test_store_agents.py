@@ -23,27 +23,29 @@ def setup(store: Store):
     return room, p, m
 
 
-def test_participant_upsert_and_reactivate(store: Store) -> None:
-    room, p, m = setup(store)
-    assert store.find_participant("test", "test:a").id == p.id
-    ended = store.end_participant(p.id)
+@pytest.mark.postgres
+def test_participant_upsert_and_reactivate(store_on: Store) -> None:
+    room, p, m = setup(store_on)
+    assert store_on.find_participant("test", "test:a").id == p.id
+    ended = store_on.end_participant(p.id)
     assert [x.id for x in ended] == [m.id]
-    assert store.get_participant(p.id).ended_at is not None
-    assert store.participant_memberships(p.id) == []
-    p2 = store.upsert_participant("test", "test:a", status="busy")
+    assert store_on.get_participant(p.id).ended_at is not None
+    assert store_on.participant_memberships(p.id) == []
+    p2 = store_on.upsert_participant("test", "test:a", status="busy")
     assert p2.id == p.id and p2.active
     with pytest.raises(ValueError):
-        store.upsert_participant("test", "test:b", bogus=1)
+        store_on.upsert_participant("test", "test:b", bogus=1)
 
 
-def test_name_reuse_and_kick_memory(store: Store, clock: FakeClock) -> None:
-    room, p, m = setup(store)
-    q = store.upsert_participant("test", "test:b", status="busy")
-    assert store.name_used_by_other(room.id, "ALPHA", q.id, clock.now() - 86400)
-    store.end_membership(m.id, "kick", kicked=True)
-    assert store.was_kicked(room.id, p.id)
+@pytest.mark.postgres
+def test_name_reuse_and_kick_memory(store_on: Store, clock: FakeClock) -> None:
+    room, p, m = setup(store_on)
+    q = store_on.upsert_participant("test", "test:b", status="busy")
+    assert store_on.name_used_by_other(room.id, "ALPHA", q.id, clock.now() - 86400)
+    store_on.end_membership(m.id, "kick", kicked=True)
+    assert store_on.was_kicked(room.id, p.id)
     clock.advance(86401)
-    assert not store.name_used_by_other(room.id, "alpha", q.id, clock.now() - 86400)
+    assert not store_on.name_used_by_other(room.id, "alpha", q.id, clock.now() - 86400)
 
 
 def test_batch_confirm_and_cursor(store: Store) -> None:
@@ -118,8 +120,9 @@ def test_mark_handled_and_unhandled_priority(store: Store) -> None:
     assert store.unhandled_priority(m.id) == 0
 
 
-def test_budget_notice_once_per_window(store: Store) -> None:
-    room, _p, _m = setup(store)
-    assert store.mark_budget_notice(room.id, room.budget_window_start)
-    assert not store.mark_budget_notice(room.id, room.budget_window_start)
-    assert store.mark_budget_notice(room.id, room.budget_window_start + 3600)
+@pytest.mark.postgres
+def test_budget_notice_once_per_window(store_on: Store) -> None:
+    room, _p, _m = setup(store_on)
+    assert store_on.mark_budget_notice(room.id, room.budget_window_start)
+    assert not store_on.mark_budget_notice(room.id, room.budget_window_start)
+    assert store_on.mark_budget_notice(room.id, room.budget_window_start + 3600)
