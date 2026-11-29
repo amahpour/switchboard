@@ -58,10 +58,23 @@ log = logging.getLogger("switchboard.meeting")
 MIN_WAIT_S = 0.05  # the least the listen loop sleeps for an open line that is due: no spinning
 JOIN_TIMEOUT_S = 45.0
 LEAVE_WAIT_S = 20.0  # how long a broker stop waits for each call to leave before it cancels the call (#1020)
+# A call the stop cancels (joinly stalled in a join or a read) still stops a share, leaves and closes its
+# client in its ``finally``, then ends its row. Each of those waits is cut to CANCELLED_WAIT_S, and the stop
+# waits CANCEL_JOIN_S for the call, longer than the three together, so the store closes after the call has
+# ended (#1036). Their usual bounds (LEAVE_TIMEOUT_S each, and the client's own) would hold a stop a minute.
+CANCELLED_WAIT_S = 2.0
+CANCEL_JOIN_S = 8.0
 SHARE_TIMEOUT_S = 40.0  # joinly waits about eight seconds for Zoom to answer, after it has drawn the picture
 MUTE_TIMEOUT_S = 5.0  # reading the mute button is one page evaluation; it must not hold the line
 UNMUTE_TIMEOUT_S = 8.0  # joinly clicks the button, twice at most, after showing the toolbar
 MUTE_NOTICE = "The bot is muted in the call, so @call lines are not heard."
+
+
+def _cancelled() -> bool:
+    """Whether this call's task is unwinding from the stop's cancel (``shutdown``): what its ``finally`` still
+    waits for then gets CANCELLED_WAIT_S, so the call ends inside the stop's CANCEL_JOIN_S (#1036)."""
+    task = asyncio.current_task()
+    return task is not None and task.cancelling() > 0
 
 
 @dataclass
@@ -134,11 +147,14 @@ class MeetingBridge:
         if tasks:
             _, late = await asyncio.wait(tasks, timeout=LEAVE_WAIT_S)
             # a call that did not leave in time is cancelled, and its ``finally`` (which ends the row in the
-            # store) is waited for: the store closes after this returns (#1020)
+            # store) is waited for: the store closes after this returns (#1020). Its own waits are cut
+            # (_cancelled), so it ends inside CANCEL_JOIN_S.
             for task in late:
                 task.cancel()
             if late:
-                await asyncio.wait(late, timeout=5)
+                _, stuck = await asyncio.wait(late, timeout=CANCEL_JOIN_S)
+                if stuck:
+                    log.warning("meeting: %d call(s) still ending at the stop", len(stuck))
         side = list(self._side)  # a snapshot still on its way is not worth waiting for
         for task in side:
             task.cancel()
@@ -213,12 +229,14 @@ class MeetingBridge:
                 await self._leave(client, room_id)
         finally:
             with contextlib.suppress(Exception):
-                await client.__aexit__(None, None, None)
+                closing = client.__aexit__(None, None, None)
+                await asyncio.wait_for(closing, CANCELLED_WAIT_S if _cancelled() else None)
 
     async def _leave(self, client: Any, room_id: int) -> None:
+        limit = CANCELLED_WAIT_S if _cancelled() else LEAVE_TIMEOUT_S + 3
         try:
             await asyncio.wait_for(
-                client.call_tool("leave_meeting", {}, timeout=LEAVE_TIMEOUT_S), timeout=LEAVE_TIMEOUT_S + 3
+                client.call_tool("leave_meeting", {}, timeout=min(LEAVE_TIMEOUT_S, limit)), timeout=limit
             )
         except Exception:
             log.warning("meeting room %s: leave_meeting failed", room_id)
@@ -672,9 +690,10 @@ class MeetingBridge:
         if live.sharing is None:
             return
         live.sharing = None
+        limit = CANCELLED_WAIT_S if _cancelled() else LEAVE_TIMEOUT_S + 3
         try:
             await asyncio.wait_for(
-                live.client.call_tool("stop_share_image", {}, timeout=LEAVE_TIMEOUT_S), LEAVE_TIMEOUT_S + 3
+                live.client.call_tool("stop_share_image", {}, timeout=min(LEAVE_TIMEOUT_S, limit)), limit
             )
         except Exception:
             log.debug("meeting: stop_share_image on leaving failed")

@@ -3,7 +3,8 @@
 A host runs a broker with its own HTTP server and an ``AppRunner``: start, begin shutdown, drain, close.
 These tests hold work open across a stop (a WebSocket, an agent's ``wait()``, an HTTP request, an RPC
 handler, an MCP SessionEnd and a call's task) and check that each one is waited for or ended cleanly,
-and that nothing reaches the store after the lifespan closes it.
+and that nothing reaches the store after the lifespan closes it. The last ones stop the standalone server
+(``BrokerServer``) with a download open, and a call whose joinly holds its join and its leave.
 """
 
 from __future__ import annotations
@@ -11,8 +12,10 @@ from __future__ import annotations
 import asyncio
 import fcntl
 import os
+import socket
 import sqlite3
 import threading
+import time
 from collections.abc import Callable, Coroutine
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,21 +24,25 @@ from typing import Any
 import httpx
 import pytest
 import uvicorn
-from conftest import cookie_of, ws_connect
+from conftest import InProcBroker, cookie_of, ws_connect
 from fakes.fake_agent import FakeAgent
+from fakes.fake_joinly import FakeJoinly
+from starlette.responses import FileResponse
 from websockets.exceptions import ConnectionClosed, WebSocketException
 
+from switchboard.broker import restarts
 from switchboard.broker import rpc as rpc_mod
 from switchboard.broker.app import create_app
 from switchboard.broker.daemon import loopback_listener
 from switchboard.broker.lifecycle import AppRunner
 from switchboard.broker.peer import AllowAllHumans
 from switchboard.broker.rpc import MethodSpec
-from switchboard.config import Config
+from switchboard.config import Config, MeetingCfg
 from switchboard.mcp.client import call_sync, ping
 from switchboard.paths import Paths
 
 DRAIN_S = 1.0  # what the tests give a drain: a request still held then is cancelled
+CEILING_S = 30.0  # how long a test waits for what takes a second or two, so a loaded machine still passes
 
 
 class GuardedCon:
@@ -68,7 +75,9 @@ class Host:
     """A program that embeds one broker: its own uvicorn (lifespan off) and an ``AppRunner``, on an event
     loop in a thread of its own, so the test's clients (sync and async) run beside it."""
 
-    def __init__(self, home: Path, *, on_stop: Callable[[], None] | None = None) -> None:
+    def __init__(
+        self, home: Path, *, on_stop: Callable[[], None] | None = None, cfg: Config | None = None
+    ) -> None:
         self.paths = Paths.from_home(home)
         self.late: list[str] = []
         self.loop = asyncio.new_event_loop()
@@ -77,7 +86,12 @@ class Host:
         self.tcp = loopback_listener(0)
         self.port = self.tcp.getsockname()[1]
         self.app = create_app(
-            self.paths, Config(human_name="alice"), AllowAllHumans(), True, port=self.port, on_stop=on_stop
+            self.paths,
+            cfg or Config(human_name="alice"),
+            AllowAllHumans(),
+            True,
+            port=self.port,
+            on_stop=on_stop,
         )
         self.runner = AppRunner(self.app)
         self.server: uvicorn.Server | None = None
@@ -366,3 +380,164 @@ def test_sys_stop_in_an_embedded_app_asks_the_host(tmp_home: Path) -> None:
     finally:
         host.end()
     assert host.late == []
+
+
+def until(cond: Callable[[], bool], what: str) -> None:
+    """Wait for ``cond`` (an event in another thread), up to CEILING_S."""
+    deadline = time.monotonic() + CEILING_S
+    while not cond():
+        assert time.monotonic() < deadline, what
+        time.sleep(0.01)
+
+
+# ---------------------------------------------------- the standalone server's stop, with a download open
+DOWNLOAD = 64 << 30  # more than a test reads before the drain is up; sparse, so the file takes no room
+
+
+def download_server(home: Path, monkeypatch: pytest.MonkeyPatch) -> InProcBroker:
+    """The standalone server (``BrokerServer``, as `switchboard start` runs it) with a short drain and a
+    large download at ``/test-download``, sent as attachments and backups are (``FileResponse``)."""
+    monkeypatch.setattr(restarts, "DRAIN_S", 0.3)
+    big = home / "big.bin"
+    with open(big, "wb") as f:
+        f.truncate(DOWNLOAD)
+    b = InProcBroker(home).start()
+
+    async def download() -> FileResponse:
+        return FileResponse(big, media_type="application/octet-stream")
+
+    b.app.add_api_route("/test-download", download)
+    return b
+
+
+def start_download(b: InProcBroker, rcvbuf: int | None = None) -> socket.socket:
+    """A raw client that asks for the download. A small ``rcvbuf`` fills after a few kilobytes."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    if rcvbuf is not None:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, rcvbuf)
+    s.connect(("127.0.0.1", b.port))
+    s.sendall(f"GET /test-download HTTP/1.1\r\nHost: switchboard.localhost:{b.port}\r\n\r\n".encode())
+    return s
+
+
+def writes_paused(b: InProcBroker) -> bool:
+    """Whether uvicorn paused its writes to a client because the client stopped reading: the transport's
+    buffer is past its high-water mark (uvicorn's ``FlowControl``), so the response's next ``send`` waits."""
+
+    async def check() -> bool:
+        conns = b.server.server_state.connections
+        return any(getattr(getattr(c, "flow", None), "write_paused", False) for c in conns)
+
+    assert b.loop is not None
+    return asyncio.run_coroutine_threadsafe(check(), b.loop).result(10)
+
+
+def stop_server(b: InProcBroker) -> None:
+    """Stop the standalone server as ``sys.stop`` and SIGTERM do, and see the stop end, cleanly."""
+    b.server.should_exit = True
+    b.thread.join(CEILING_S)
+    assert not b.thread.is_alive(), "the stop never ended"
+    assert b.error is None, repr(b.error)
+
+
+def test_a_stop_ends_when_a_client_stopped_reading_a_download(
+    tmp_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A client starts a large download, stops reading once its socket fills and keeps the connection open;
+    the standalone server's stop still ends (#1036). Before, the drain cancelled the download, then uvicorn
+    waited for that connection with no limit (asyncio holds a transport's close until its buffer is sent),
+    so `switchboard stop` gave up at 10 s and the old broker kept running, and kept its home's lock."""
+    b = download_server(tmp_home, monkeypatch)
+    client = start_download(b, rcvbuf=4096)
+    try:
+        until(lambda: writes_paused(b), "the download never filled the client's socket")
+        stop_server(b)
+    finally:
+        client.close()
+        b.stop()
+
+
+def test_a_download_the_stop_cuts_ends_its_connection_and_the_stop_ends_cleanly(
+    tmp_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A download still being read when the drain's time is up is cut: the client gets the end of the
+    connection before the Content-Length it was promised, and the server stops cleanly (#1036). Before, the
+    gate sent an empty last body. h11 refused it (too little data for the Content-Length) and left the
+    connection open, so either uvicorn's own shutdown failed on it (``LocalProtocolError``) or the client
+    waited for the rest for good."""
+    b = download_server(tmp_home, monkeypatch)
+    client = start_download(b)
+    try:
+        head = b""
+        while b"\r\n\r\n" not in head:
+            chunk = client.recv(65536)
+            assert chunk, "the download never started"
+            head += chunk
+        header, _, rest = head.partition(b"\r\n\r\n")
+        assert f"content-length: {DOWNLOAD}".encode() in header.lower()
+        body = [len(rest)]
+        ended = threading.Event()
+
+        def read() -> None:
+            try:
+                while chunk := client.recv(1 << 20):
+                    body[0] += len(chunk)
+            except OSError:
+                return  # this test closed the socket: not an end the server sent
+            ended.set()
+
+        reader = threading.Thread(target=read, name="download-reader", daemon=True)
+        reader.start()
+        until(lambda: body[0] > 1 << 20, "the download never got going")
+        stop_server(b)
+        assert ended.wait(CEILING_S), "the client never saw the cut download's connection end"
+        assert body[0] < DOWNLOAD
+    finally:
+        client.close()
+        b.stop()
+
+
+# ------------------------------------------------------ a call cancelled at a stop, with its leave held
+def test_a_call_the_stop_cancels_ends_its_row_before_the_store_closes(
+    tmp_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A call stalled in its join (joinly does not answer it) is cancelled LEAVE_WAIT_S into a stop, and its
+    ``finally`` still tries to leave, against a joinly that holds the leave too, and closes its client. The
+    stop waits for that: the call's row ends and the room is told before the store closes, and nothing uses
+    the store after it closes (#1036). Before, the stop waited 5 s after the cancel and closed the store
+    while the leave (up to 18 s) was still running, so the end and its notice were lost to a closed
+    connection. The call ``hold_work`` plants ends in a synchronous ``finally``, so it can't see this."""
+    from switchboard.meeting import bridge
+
+    monkeypatch.setattr(bridge, "LEAVE_WAIT_S", 0.5)
+    joinly = FakeJoinly().start()
+    joinly.hold_join = True
+    joinly.hold_leave = True
+    meeting = MeetingCfg(joinly_url=joinly.url, transcriber="whisper")
+    host = Host(tmp_home, cfg=Config(human_name="alice").replace(meeting=meeting)).start()
+    try:
+        web = host.web_client()
+        headers = {"Origin": host.origin, "X-Switchboard": "1", "Content-Type": "application/json"}
+        assert web.post("/api/rooms", json={"name": "#build"}, headers=headers).status_code == 200
+        said = web.post(
+            "/api/rooms/build/command", json={"text": "/meeting https://zoom.us/j/555"}, headers=headers
+        )
+        assert said.status_code == 200, said.text
+        web.close()
+        until(lambda: joinly.join_attempts == 1, "the call never asked joinly to join")
+        assert host.stop() is True
+    finally:
+        host.end()
+        joinly.release_join()
+        joinly.release_leave()
+        joinly.stop()
+    assert host.late == [], f"the store was used after it closed: {host.late}"
+    assert joinly.leave_attempts == 1  # the cancelled call still tried to leave
+    con = sqlite3.connect(host.paths.db)
+    try:
+        states = con.execute("SELECT state FROM meetings").fetchall()
+        notices = [text for (text,) in con.execute("SELECT text FROM messages WHERE kind = 'notice'")]
+    finally:
+        con.close()
+    assert states == [("ended",)], states
+    assert "The call ended because the broker stopped." in notices, notices

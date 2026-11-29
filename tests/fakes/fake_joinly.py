@@ -15,7 +15,8 @@ image, claiming ``frame_type``. ``share_image`` (the patch of deploy/joinly, §5
 decoded bytes in ``shared`` and ``stop_share_image`` counts in ``share_stops``; ``share_error`` is the
 sentence the tool fails with, and ``share_tools = False`` is a joinly without the patch.
 ``hold_join`` keeps ``join_meeting`` waiting until ``release_join``,
-so a test can look at a call that is still joining.
+so a test can look at a call that is still joining. ``hold_leave`` does the same to ``leave_meeting``
+(counted in ``leave_attempts``) until ``release_leave``: a joinly that does not answer a leave.
 """
 
 from __future__ import annotations
@@ -89,6 +90,9 @@ class FakeJoinly:
         self.hold_join = False
         self.join_attempts = 0
         self._join_gate = asyncio.Event()
+        self.hold_leave = False  # leave_meeting waits (counted in leave_attempts) until release_leave
+        self.leave_attempts = 0
+        self._leave_gate = asyncio.Event()
         self.drop = False
         # the patched joinly's `transcription_status` (#764): the answer when captions are asked for;
         # None is a joinly without the tool (stock 0.5.4 never starts the session: see refuse_captions)
@@ -165,6 +169,9 @@ class FakeJoinly:
         @mcp.tool
         async def leave_meeting() -> str:
             fake._note_loop()
+            fake.leave_attempts += 1
+            if fake.hold_leave:
+                await fake._leave_gate.wait()
             fake.leaves += 1
             return "left"
 
@@ -325,6 +332,12 @@ class FakeJoinly:
         self.hold_join = False
         if self.loop is not None:
             self.loop.call_soon_threadsafe(self._join_gate.set)
+
+    def release_leave(self) -> None:
+        """Let every leave that is waiting in ``leave_meeting``, and every later one, go on."""
+        self.hold_leave = False
+        if self.loop is not None:
+            self.loop.call_soon_threadsafe(self._leave_gate.set)
 
     def release_share(self) -> None:
         """Let every share_image that is waiting, and every later one, go on."""

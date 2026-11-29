@@ -1,4 +1,4 @@
-"""Signal ownership during graceful restart (DESIGN.md §15, §49)."""
+"""Signal ownership during graceful restart (DESIGN.md §15, §49), and the bounds of a stop (§3.2)."""
 
 from __future__ import annotations
 
@@ -8,9 +8,11 @@ from pathlib import Path
 import uvicorn
 from sse_starlette.sse import AppStatus
 
+from switchboard.broker import daemon, restarts
 from switchboard.broker.app import create_app
 from switchboard.broker.restarts import BrokerServer
 from switchboard.config import Config
+from switchboard.meeting import bridge
 from switchboard.paths import Paths
 
 
@@ -35,3 +37,21 @@ def test_sigterm_leaves_sse_open_until_the_broker_can_answer(tmp_home: Path) -> 
     finally:
         AppStatus.should_exit = original_exit
         AppStatus.enable_automatic_graceful_drain = automatic
+
+
+def test_a_stop_gives_uvicorn_a_limit_that_fits_under_switchboard_stop(tmp_home: Path) -> None:
+    """After the drain, uvicorn waits for its connections to close, and one whose client stopped reading
+    never does, so BrokerServer gives that wait a limit (#1036). The drain and the limit together stay under
+    the 10 s `switchboard stop` waits for the broker to go. Fails if the limit is dropped, or the two grow
+    past that wait."""
+    app = create_app(Paths.from_home(tmp_home), Config())
+    server = BrokerServer(uvicorn.Config(app), app.state.broker)
+    assert server.config.timeout_graceful_shutdown == restarts.GRACE_S
+    assert restarts.DRAIN_S + restarts.GRACE_S < daemon.STOP_WAIT_S
+
+
+def test_a_call_the_stop_cancels_has_less_to_wait_for_than_the_stop_waits() -> None:
+    """A call the stop cancels still stops a share, leaves and closes its client, each wait cut to
+    CANCELLED_WAIT_S, and the stop waits CANCEL_JOIN_S for it: longer than the three together, so the store
+    closes after the call has ended its row (#1036). Fails if the cut grows past the stop's wait."""
+    assert 3 * bridge.CANCELLED_WAIT_S < bridge.CANCEL_JOIN_S
