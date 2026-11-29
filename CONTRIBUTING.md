@@ -28,7 +28,7 @@ uv sync --extra postgres
 SWITCHBOARD_TEST_POSTGRES_URL=postgresql+psycopg://... uv run --extra postgres pytest -q -m postgres tests/unit tests/integration
 ```
 
-CI's `postgres` job runs exactly that against a Postgres service container, with `SWITCHBOARD_REQUIRE_POSTGRES=1`, so a missing URL fails there instead of skipping. Without the variable the Postgres cases skip. A store method ported to Postgres runs its statements through `Store.sql` (DESIGN.md §4.1).
+CI's `postgres` job runs exactly that against a Postgres service container, with `SWITCHBOARD_REQUIRE_POSTGRES=1`, so a missing URL fails there instead of skipping. Without the variable the Postgres cases skip. A store method ported to Postgres runs every statement through `Store.sql` and every transaction through `Store.sql.tx()`, never `Store.con` or `db.tx`: add it to `PORTED` in `tests/unit/test_store_ported.py`, which checks that, and give its tests the marker. Its statements are module-level `text()` constants with named binds in the subset both engines run, and a `store_engine.PerEngine` (one text for each engine) where they can't share one; DESIGN.md §4.1 lists the subset and the differences found so far.
 
 **A schema change** (66 onward) is one Alembic revision for both engines, never a new step in `db.py`, whose steps are SQLite's history up to 65 (DESIGN.md §4.2). Change the declaration in `src/switchboard/schema.py`, then make the revision, named for the version it makes:
 

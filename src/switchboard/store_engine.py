@@ -25,6 +25,14 @@ binds (or a Core construct where the engines differ) and runs through ``Store.sq
   and never runs SQLite's SQL on Postgres.
 
 Both return rows that read by name and by position, as ``sqlite3.Row`` does.
+
+**What a ported statement may use** (#1026): named binds; ``RETURNING`` in place of ``lastrowid``;
+``ON CONFLICT ... DO UPDATE`` or ``DO NOTHING`` (both engines, in place of ``INSERT OR IGNORE``); the
+time from the store's ``Clock`` as a bind; JSON as text. Where the engines' SQL must differ (SQLite's
+``instr`` is Postgres's ``strpos``, its JSON functions are Postgres's ``jsonb`` operators, a ``CROSS
+JOIN`` that orders SQLite's plan), the statement is a ``PerEngine``: one text for each, run by whichever
+engine the store is on, so SQLite's statement stays exactly what it was. A unique key's violation is
+one of ``INTEGRITY_ERRORS`` on either engine.
 """
 
 from __future__ import annotations
@@ -169,6 +177,20 @@ def postgres_engine(store: StoreURL, **kwargs: Any) -> sa.Engine:
 # --------------------------------------------------------------------------- the seam
 
 
+@dataclass(frozen=True, slots=True)
+class PerEngine:
+    """One statement written for each engine, where their SQL must differ: ``Statements`` runs the one
+    of the engine the store is on."""
+
+    sqlite: sa.Executable
+    postgresql: sa.Executable
+
+
+# A unique key's or a foreign key's violation, as each engine raises it: SQLite's driver on its seam, and
+# SQLAlchemy's wrapper of psycopg's on Postgres
+INTEGRITY_ERRORS: tuple[type[Exception], ...] = (sqlite3.IntegrityError, sa.exc.IntegrityError)
+
+
 class Row(Sequence[Any]):
     """A Postgres row that reads by position and by column name, as ``sqlite3.Row`` does."""
 
@@ -203,6 +225,7 @@ class Row(Sequence[Any]):
 
 
 Params = Mapping[str, Any] | None
+Stmt = sa.Executable | PerEngine
 
 
 class Statements(Protocol):
@@ -212,11 +235,11 @@ class Statements(Protocol):
 
     backend: str
 
-    def all(self, stmt: sa.Executable, params: Params = None) -> list[Any]: ...
+    def all(self, stmt: Stmt, params: Params = None) -> list[Any]: ...
 
-    def one(self, stmt: sa.Executable, params: Params = None) -> Any | None: ...
+    def one(self, stmt: Stmt, params: Params = None) -> Any | None: ...
 
-    def run(self, stmt: sa.Executable, params: Params = None) -> int: ...
+    def run(self, stmt: Stmt, params: Params = None) -> int: ...
 
     def tx(self) -> AbstractContextManager[None]: ...
 
@@ -251,7 +274,17 @@ def _cache_key(stmt: TextClause) -> tuple[str, tuple[tuple[str, str], ...]] | No
     return stmt.text, tuple(binds)
 
 
+# the same plans by the statement object itself, which holds it so its id can't be reused: a ported
+# statement is a module constant, so this finds it without rebuilding its key from its binds each time
+# (most of the seam's cost on a statement of many binds). Cleared when full, for a text() made per call.
+_plans_by_stmt: dict[int, tuple[sa.Executable, _Plan]] = {}
+_PLANS_BY_STMT_MAX = 4096
+
+
 def _compile_sqlite(stmt: sa.Executable) -> _Plan:
+    hit = _plans_by_stmt.get(id(stmt))
+    if hit is not None and hit[0] is stmt:
+        return hit[1]
     key = _cache_key(stmt) if isinstance(stmt, TextClause) else None
     plan = _plans.get(key) if key is not None else None
     if plan is None:
@@ -266,6 +299,10 @@ def _compile_sqlite(stmt: sa.Executable) -> _Plan:
         plan = _Plan(str(compiled), tuple(compiled.positiontup), procs, None if key else compiled)
         if key is not None:
             _plans[key] = plan
+    if key is not None:
+        if len(_plans_by_stmt) >= _PLANS_BY_STMT_MAX:
+            _plans_by_stmt.clear()
+        _plans_by_stmt[id(stmt)] = (stmt, plan)
     return plan
 
 
@@ -278,8 +315,8 @@ class SQLiteStatements:
     def __init__(self, con: sqlite3.Connection):
         self.con = con
 
-    def _execute(self, stmt: sa.Executable, params: Params) -> sqlite3.Cursor:
-        plan = _compile_sqlite(stmt)
+    def _execute(self, stmt: Stmt, params: Params) -> sqlite3.Cursor:
+        plan = _compile_sqlite(stmt.sqlite if isinstance(stmt, PerEngine) else stmt)
         given = params or {}
         # a cached text() has no values of its own, so the caller's are all there is; any other
         # statement may carry some (a Core insert's .values()), which construct_params merges in
@@ -294,24 +331,20 @@ class SQLiteStatements:
             args.append(p(v) if p is not None and v is not None else v)
         return self.con.execute(plan.sql, args)
 
-    def all(self, stmt: sa.Executable, params: Params = None) -> list[Any]:
+    def all(self, stmt: Stmt, params: Params = None) -> list[Any]:
         return self._execute(stmt, params).fetchall()
 
-    def one(self, stmt: sa.Executable, params: Params = None) -> Any | None:
+    def one(self, stmt: Stmt, params: Params = None) -> Any | None:
         return self._execute(stmt, params).fetchone()
 
-    def run(self, stmt: sa.Executable, params: Params = None) -> int:
+    def run(self, stmt: Stmt, params: Params = None) -> int:
         return self._execute(stmt, params).rowcount
 
     def tx(self) -> AbstractContextManager[None]:
         from switchboard import db  # db imports this module
 
-        @contextmanager
-        def joined() -> Iterator[None]:
-            with db.tx(self.con):
-                yield
-
-        return joined()
+        # db.tx itself, not a wrapper of it: one generator a transaction, as the unported statements have
+        return cast(AbstractContextManager[None], db.tx(self.con))
 
 
 class PostgresStatements:
@@ -324,8 +357,10 @@ class PostgresStatements:
         self.engine = engine
         self.conn = engine.connect()
 
-    def _execute(self, stmt: sa.Executable, params: Params) -> tuple[list[Row], int]:
+    def _execute(self, stmt: Stmt, params: Params) -> tuple[list[Row], int]:
         """The rows (read before a statement of its own commits) and the rowcount."""
+        if isinstance(stmt, PerEngine):
+            stmt = stmt.postgresql
         with self._tx():
             result = self.conn.execute(stmt, dict(params or {}))
             if not result.returns_rows:
@@ -333,14 +368,14 @@ class PostgresStatements:
             keys = list(result.keys())
             return [Row(tuple(r), keys) for r in result.fetchall()], int(result.rowcount)
 
-    def all(self, stmt: sa.Executable, params: Params = None) -> list[Any]:
+    def all(self, stmt: Stmt, params: Params = None) -> list[Any]:
         return self._execute(stmt, params)[0]
 
-    def one(self, stmt: sa.Executable, params: Params = None) -> Any | None:
+    def one(self, stmt: Stmt, params: Params = None) -> Any | None:
         rows = self.all(stmt, params)
         return rows[0] if rows else None
 
-    def run(self, stmt: sa.Executable, params: Params = None) -> int:
+    def run(self, stmt: Stmt, params: Params = None) -> int:
         return self._execute(stmt, params)[1]
 
     @contextmanager

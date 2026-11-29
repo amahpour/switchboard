@@ -202,6 +202,24 @@ def test_the_seam_compiles_for_sqlite_once_and_converts_typed_binds(tmp_path: Pa
         con.close()
 
 
+def test_the_seam_finds_a_statements_plan_by_the_statement_itself(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A ported statement's plan is found again by the object (#1026), which the memo holds so its id
+    is never another's; one with a value of its own is never kept there, and a full memo starts over.
+    Fails if a statement could be handed another's plan, or the memo grows without end."""
+    monkeypatch.setattr(store_engine, "_plans_by_stmt", {})
+    monkeypatch.setattr(store_engine, "_PLANS_BY_STMT_MAX", 3)
+    a, b = sa.text("SELECT :x"), sa.text("SELECT :x, 1")
+    plan_a = store_engine._compile_sqlite(a)
+    assert store_engine._plans_by_stmt[id(a)] == (a, plan_a)
+    assert store_engine._compile_sqlite(a) is plan_a and store_engine._compile_sqlite(b).sql == "SELECT ?, 1"
+    store_engine._compile_sqlite(sa.text("SELECT :v").bindparams(v=1))
+    assert len(store_engine._plans_by_stmt) == 2  # a value of its own: not kept
+    store_engine._compile_sqlite(sa.text("SELECT :y"))
+    store_engine._compile_sqlite(sa.text("SELECT :z"))
+    assert len(store_engine._plans_by_stmt) == 1  # full: started over
+    assert store_engine._compile_sqlite(a) is plan_a  # still found by its text
+
+
 def test_the_metadata_matches_sqlites_schema(tmp_path: Path) -> None:
     """Each table ``schema.METADATA`` has (every table of schema 65) has SQLite's columns, in
     order, with the same primary key and NOT NULLs. Fails when one side changes alone."""
@@ -255,3 +273,15 @@ def test_a_postgres_url_makes_a_psycopg_engine(tmp_path: Path) -> None:
         assert engine.dialect.name == "postgresql" and engine.dialect.driver == "psycopg"
     finally:
         engine.dispose()
+
+
+@pytest.mark.postgres
+def test_a_per_engine_statement_runs_its_own_engines_text(store_on: Store) -> None:
+    """A ``PerEngine`` statement runs the text written for the engine the store is on, and never the
+    other's (#1026): SQLite's ``instr`` is not Postgres's, so running the wrong one fails. Fails if the
+    seam picks one text for both."""
+    both = store_engine.PerEngine(
+        sqlite=sa.text("SELECT instr(:s, '~'), 'sqlite'"),
+        postgresql=sa.text("SELECT strpos(CAST(:s AS TEXT), '~'), 'postgresql'"),
+    )
+    assert tuple(store_on.sql.one(both, {"s": "#a~b"})) == (3, store_on.sql.backend)
