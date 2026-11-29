@@ -1406,7 +1406,8 @@ def apply(cmd: Command, room: Room, actor: Actor, svc: "RoomService") -> Result:
         renamed = svc.rename_room(room, cmd.args[0], actor.who(svc.cfg.human_name))
         return Result(True, f"{room.name} renamed to {renamed.name}", done=True)
     if name == "help":
-        hosted = svc.hosted_calls is not None and svc.hosted_calls.on
+        # only an app that says they are off leaves the line out; one with none (no lifespan) is unchanged
+        hosted = svc.hosted_calls is None or svc.hosted_calls.on
         return Result(True, help_text(svc.talker is not None and svc.talker.available(), hosted))
     if name == "who":
         return Result(True, svc.who_text(room))
