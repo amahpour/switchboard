@@ -14,12 +14,13 @@ wrapped in a transaction: ``Store.sql.tx()``, which on SQLite is ``db.tx``'s ``B
 
 from __future__ import annotations
 
+import asyncio
 import functools
 import json
 import re
 import sqlite3
 import threading
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from typing import Any, cast
 
@@ -70,6 +71,9 @@ from switchboard.models import session_key as make_session_key
 from switchboard.search import SNIPPET_TOKENS, markers
 from switchboard.store_engine import PerEngine
 
+# the tables whose rows a step keeps once read (``Store._cached``, #1029): a room, a membership and a
+# participant by id, and a room's open call
+CACHED_TABLES = ("rooms", "memberships", "participants", "meetings")
 OPEN_DELIVERY_STATES = ("pending", "offered", "in_context")
 # What deleting a room removes (DESIGN.md §28.6): the keys of ``room_delete_counts`` and
 # of ``delete_room``'s result, which its plan, its output and its ``room_delete`` record show; the
@@ -1718,6 +1722,83 @@ class Store:
         self.con = con
         self.clock = clock or SystemClock()
         self.sql: store_engine.Statements = sql or store_engine.SQLiteStatements(con)
+        # the cache of the step running now (``_cached``): its entries, and the task whose step it is
+        self._step: dict[tuple[str, Any], Any] = {}
+        self._step_task: object | None = None  # a task, or ``step()``'s own marker
+        self._scope: object | None = None  # ``step()``'s marker while one is open
+        self.sql.on_write = self._written
+
+    # ------------------------------------------------------------------ one step's cache (#1029)
+    def _cached(self, table: str, key: Any, load: Callable[[], Any]) -> Any:
+        """A row the hot paths read over and over (``CACHED_TABLES``: a room, a membership, a participant,
+        a room's open call), read from the database once in a step and then kept for the rest of it.
+
+        A step is what the event loop runs of one task between two of its awaits: a tool call's
+        synchronous part, a hook's, a person's post, the engine's tick. The step's first read queues a
+        clear (``call_soon``), which the loop runs once this step has yielded and before anything that
+        step's own awaits wake; a read from any other task finds none of the entries. So nothing is kept
+        from one operation to the next: a second broker process writing the same database (the scale-out
+        direction, #1018) is seen by the next step, as without the cache. Within a step, the cache serves:
+
+        - only reads on the event loop, inside a task (a store used outside one, as the store's tests and
+          the CLI use it, reads the database every time);
+        - only reads outside a transaction (``Statements.in_tx``): a transaction always reads the database,
+          so its read-then-write keeps its guarantee, and nothing read inside one that rolls back is kept;
+        - and never past a write: a statement that writes a cached table drops that table's entries before
+          it runs (``store_engine.writes_of``), and one whose tables the pattern can't name drops them all.
+        """
+        owner = self._scope
+        if owner is None:
+            try:
+                owner = asyncio.current_task()
+            except RuntimeError:  # no event loop on this thread
+                owner = None
+        if owner is None or self.sql.in_tx():
+            return load()
+        step = self._step
+        if self._step_task is not owner:
+            # a step of its own: whatever another step left is not for this one, and a task's is dropped
+            # when the loop next runs anything (a clear between two steps is always safe)
+            if owner is not self._scope:
+                asyncio.get_running_loop().call_soon(self._step_ended)
+            step.clear()
+            self._step_task = owner
+        k = (table, key)
+        try:
+            return step[k]
+        except KeyError:
+            pass
+        value = step[k] = load()
+        return value
+
+    @contextmanager
+    def step(self) -> Iterator[None]:
+        """One step of the cache (``_cached``) for code the loop runs outside a task, a timer's callback
+        (the members and settings frames a room's change sends, ``broker/hub.py``): its reads are kept
+        until it returns, and dropped then. Inside an open one, a nested one joins it."""
+        if self._scope is not None:
+            yield
+            return
+        self._scope = object()
+        try:
+            yield
+        finally:
+            self._scope = None
+            self._step_ended()
+
+    def _step_ended(self) -> None:
+        self._step.clear()
+        self._step_task = None
+
+    def _written(self, tables: frozenset[str]) -> None:
+        step = self._step
+        if not step:
+            return
+        if store_engine.ALL in tables:
+            step.clear()
+            return
+        for k in [k for k in step if k[0] in tables]:
+            del step[k]
 
     @classmethod
     def on_postgres(cls, sql: store_engine.PostgresStatements, clock: Clock | None = None) -> Store:
@@ -1902,6 +1983,9 @@ class Store:
         return room
 
     def room_by_id(self, room_id: int) -> Room | None:
+        return cast("Room | None", self._cached("rooms", room_id, lambda: self._room_by_id(room_id)))
+
+    def _room_by_id(self, room_id: int) -> Room | None:
         r = self.sql.one(ROOM_BY_ID, {"id": room_id})
         return Room.from_row(r) if r else None
 
@@ -2034,6 +2118,7 @@ class Store:
         (``expect_counts``, every table). Then the foreign keys and every table's count
         are checked again; any failure rolls it all back. Records ``room_delete`` with
         ``room_id`` NULL (ids may be reused). Returns the rows removed per table."""
+        self._written(frozenset({store_engine.ALL}))  # its statements are SQLite's own, past the seam
         with db.tx(self.con):
             room = self.room_by_id(room_id)
             if room is None or room.name != name or room.created_at != created_at:
@@ -2366,6 +2451,9 @@ class Store:
 
     def open_meeting(self, room_id: int) -> Meeting | None:
         """The room's call, if one is joining or live."""
+        return cast("Meeting | None", self._cached("meetings", room_id, lambda: self._open_meeting(room_id)))
+
+    def _open_meeting(self, room_id: int) -> Meeting | None:
         r = self.sql.one(MEETING_OPEN_IN_ROOM, {"room": room_id})
         return Meeting.from_row(r) if r else None
 
@@ -4002,6 +4090,12 @@ class Store:
     )
 
     def get_participant(self, participant_id: int) -> Participant | None:
+        return cast(
+            "Participant | None",
+            self._cached("participants", participant_id, lambda: self._get_participant(participant_id)),
+        )
+
+    def _get_participant(self, participant_id: int) -> Participant | None:
         r = self.sql.one(PARTICIPANT_BY_ID, {"id": participant_id})
         return Participant.from_row(r) if r else None
 
@@ -4148,6 +4242,12 @@ class Store:
         return got
 
     def get_membership(self, membership_id: int) -> Membership | None:
+        return cast(
+            "Membership | None",
+            self._cached("memberships", membership_id, lambda: self._get_membership(membership_id)),
+        )
+
+    def _get_membership(self, membership_id: int) -> Membership | None:
         r = self.sql.one(MEMBERSHIP_BY_ID, {"id": membership_id})
         return Membership.from_row(r) if r else None
 
