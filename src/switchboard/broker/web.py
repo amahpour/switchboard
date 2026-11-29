@@ -254,18 +254,19 @@ def install(app: FastAPI, state: "BrokerState") -> None:
     # scrypt work (#182). Strangers share two workers and a bounded queue: a flood past it is
     # refused before any scrypt runs, so it can't grow without end. A browser the broker already
     # trusts (its device cookie, or a session's own check) has a worker of its own, so a flood
-    # under made-up names doesn't hold it up. The semaphores are the host's, shared by every app in
-    # the process (broker/host.py). One check at a time per guessing budget: every
-    # failure is counted before that budget's next try, so parallel guesses can't outrun it.
-    open_work, trusted_work = state.host.password_work.open_work, state.host.password_work.trusted_work
-    open_checks = [0]
+    # under made-up names doesn't hold it up. The semaphores and the queue's count are the host's,
+    # shared by every app in the process (broker/host.py). One check at a time per
+    # guessing budget: every failure is counted before that budget's next try, so parallel guesses
+    # can't outrun it.
+    work = state.host.password_work
+    open_work, trusted_work = work.open_work, work.trusted_work
     checking: set[str] = set()
 
     def refuse_check(budget: str, trusted: bool) -> Response | None:
         """A 429 when this budget has a check in flight, or strangers' checks are full."""
         if budget in checking:
             return _err(429, "slow_down", "this sign-in is being checked: try again in a moment")
-        if not trusted and open_checks[0] >= OPEN_CHECKS_MAX:
+        if not trusted and work.open_queued >= OPEN_CHECKS_MAX:
             return _err(429, "busy", "too many sign-ins right now: try again in a few seconds")
         return None
 
@@ -273,13 +274,13 @@ def install(app: FastAPI, state: "BrokerState") -> None:
         """One scrypt check, the dummy hash when there's no real one (#179). The caller has
         ``refuse_check``ed and records the outcome before its next ``await``."""
         checking.add(budget)
-        open_checks[0] += 0 if trusted else 1
+        work.open_queued += 0 if trusted else 1
         try:
             async with trusted_work if trusted else open_work:
                 matched = await asyncio.to_thread(verify_password, typed, stored or DUMMY_HASH)
         finally:
             checking.discard(budget)
-            open_checks[0] -= 0 if trusted else 1
+            work.open_queued -= 0 if trusted else 1
         return stored is not None and matched
 
     def device_id(request: Request, account: str) -> str | None:

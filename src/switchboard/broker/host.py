@@ -5,7 +5,8 @@ own, with these defaults. A program that embeds several brokers (each with its o
 one ``HostPolicy`` to all of them, so the limits that protect the machine are held once for the
 machine and not once per app:
 
-- ``password_work``: the two semaphores that bound scrypt checks running at once (#182, §32.4);
+- ``password_work``: the two semaphores that bound scrypt checks running at once, and the count of
+  strangers' checks queued for them (#182, §32.4);
 - ``calls``: how many calls are open, counted across every app that registered with it
   (``[meeting] max_calls`` is a limit on the memory of the machine, §52).
 
@@ -25,6 +26,9 @@ class PasswordWork:
 
     open_work: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(2))
     trusted_work: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(1))
+    # strangers' checks running or queued, across every app sharing these workers (#1038): the queue's
+    # bound is the workers', so N apps don't queue N bounds. Touched only on the loop, never awaited.
+    open_queued: int = 0
 
 
 class CallCap:
