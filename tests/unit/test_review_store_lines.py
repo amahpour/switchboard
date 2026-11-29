@@ -7,10 +7,10 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+import store_rows
 from conftest import FakeClock
 
 from switchboard import db
-from switchboard.models import session_key
 from switchboard.store import Store
 
 PR = "https://github.com/example/shop/pull/7"
@@ -22,11 +22,8 @@ def store(tmp_path: Path, clock: FakeClock) -> Store:
 
 
 def members(store: Store, room_id: int, *names: str) -> dict[str, int]:
-    out = {}
-    for name in names:
-        p = store.upsert_participant("test", session_key("test", "", name))
-        out[name] = store.create_membership(room_id, p.id, name).id
-    return out
+    """Agents in the room, written through ``Store.sql`` so a test runs on both engines (#1027)."""
+    return {name: store_rows.member(store, room_id, name, "test") for name in names}
 
 
 def line(store: Store, room_id: int, sender: int, to: list[str], board: int, cards: dict[str, str]) -> int:
@@ -49,12 +46,14 @@ def line(store: Store, room_id: int, sender: int, to: list[str], board: int, car
 
 
 def states(store: Store, membership_id: int) -> dict[int, str]:
-    return {d["message_id"]: d["state"] for d in store.deliveries(membership_id)}
+    return store_rows.deliveries(store, membership_id)
 
 
-def test_a_line_reaches_only_the_members_it_addresses(store: Store) -> None:
+@pytest.mark.postgres
+def test_a_line_reaches_only_the_members_it_addresses(store_on: Store) -> None:
     """A board's line for whoever acts next has a delivery row for them alone. Fails if a bystander gets
     it as chatter, which wakes an idle agent once the unaddressed hold ends (#884)."""
+    store = store_on
     room = store.create_room("#build", "alice", 60, 0)
     m = members(store, room.id, "codex-1", "claude-1", "grok-1")
     board = store.open_review(room.id, PR, "", "claude-1")["id"]

@@ -683,6 +683,339 @@ MEMBERSHIP_CURSOR = text(
 
 
 # ---- review boards, usage and the report, ported (#1027)
+# a board's events name it in their JSON (``data.board``, §37.14): SQLite's JSON functions are Postgres's
+# jsonb operators, inside a CASE so a row that isn't JSON is never cast (IS JSON, Postgres 16)
+_BOARD_IS = {
+    "sqlite": "json_valid(data) AND json_extract(data, '$.board')=:board",
+    "postgresql": "CASE WHEN data IS JSON OBJECT THEN data::jsonb->'board'=to_jsonb(CAST(:board AS BIGINT))"
+    " ELSE false END",
+}
+# the board an event names, or NULL. Postgres reads a whole number only (what SQLite reads as an integer),
+# and casts nothing else
+_BOARD_OF = {
+    "sqlite": "CASE WHEN json_valid(e.data) THEN json_extract(e.data, '$.board') END",
+    "postgresql": "CASE WHEN e.data IS JSON OBJECT THEN"
+    " CASE WHEN jsonb_typeof(e.data::jsonb->'board')='number'"
+    " AND (e.data::jsonb->>'board') ~ '^-?[0-9]{1,18}$' THEN CAST(e.data::jsonb->>'board' AS BIGINT) END END",
+}
+REVIEW_FOR_URL = text("SELECT * FROM reviews WHERE room_id=:room AND url=:url ORDER BY id DESC LIMIT 1")
+REVIEWS_OPEN = text(
+    "SELECT * FROM reviews r WHERE r.room_id=:room AND r.closed_at IS NULL"
+    " AND r.id=(SELECT MAX(id) FROM reviews WHERE room_id=r.room_id AND url=r.url)"
+    " ORDER BY r.opened_at, r.id"
+)
+REVIEWS_OF_ROOM = text(
+    "SELECT * FROM reviews r WHERE r.room_id=:room"
+    " AND r.id=(SELECT MAX(id) FROM reviews WHERE room_id=r.room_id AND url=r.url)"
+    " ORDER BY r.closed_at IS NOT NULL, r.id DESC"
+)
+REVIEW_INSERT = text(
+    "INSERT INTO reviews(room_id, url, head, opened_by, opened_at) VALUES(:room, :url, :head, :by, :now)"
+    " RETURNING id"
+)
+REVIEW_BY_ID = text("SELECT * FROM reviews WHERE id=:id")
+REVIEW_REOPEN = text(
+    "UPDATE reviews SET closed_at=NULL, closed_by='', reopened_by=:by, reopened_at=:now WHERE id=:id"
+)
+REVIEW_FIELDS = frozenset(
+    {
+        "head",
+        "closed_at",
+        "closed_by",
+        "posted_at",
+        "posted_by",
+        "pr_state",
+        "pr_threads",
+        "pr_ci",
+        "reported_by",
+        "reported_at",
+    }
+)
+REVIEW_HELD_FIXES = text("SELECT held_fixes FROM reviews WHERE id=:id")
+REVIEW_SET_HELD_FIXES = text("UPDATE reviews SET held_fixes=:text WHERE id=:id")
+REVIEWS_HOLDING = text("SELECT * FROM reviews WHERE held_fixes!='' ORDER BY id")
+REVIEW_SET_HEAD = text("UPDATE reviews SET head=:head WHERE id=:id")
+REVIEW_ITEM_OUTDATED = text("UPDATE review_items SET outdated_head=:head WHERE id=:id AND review_id=:review")
+REVIEW_EVENTS = PerEngine(
+    **{
+        engine: text(
+            "SELECT * FROM events WHERE kind='review' AND ts>=:since AND room_id=:room"
+            f" AND {board} ORDER BY id"
+        )
+        for engine, board in _BOARD_IS.items()
+    }
+)
+REVIEW_LINE_EVENTS = PerEngine(
+    **{
+        engine: text(
+            "SELECT data FROM events WHERE kind='review_line' AND ts>=:since AND room_id=:room"
+            f" AND {board} ORDER BY id"
+        )
+        for engine, board in _BOARD_IS.items()
+    }
+)
+DELIVERY_ANSWER = text(
+    "UPDATE deliveries SET state='handled', handled_at=:now WHERE membership_id=:membership"
+    " AND message_id=:message AND state IN ('pending','offered','in_context')"
+)
+REVIEW_ITEMS = text("SELECT * FROM review_items WHERE review_id=:review ORDER BY kind, n")
+REVIEW_ITEM = text("SELECT * FROM review_items WHERE review_id=:review AND kind=:kind AND n=:n")
+REVIEW_PICKS = text(
+    "SELECT p.item_id, p.agent, p.choice FROM review_picks p"
+    " JOIN review_items i ON i.id=p.item_id WHERE i.review_id=:review"
+    " ORDER BY p.picked_at, p.agent"
+)
+REVIEW_ROOM_OPENED = text("SELECT room_id, opened_at FROM reviews WHERE id=:id")
+REVIEW_ITEM_LABELS = text("SELECT id, kind, n FROM review_items WHERE review_id=:review")
+REVIEW_PICK_CLEAR = text("DELETE FROM review_picks WHERE item_id=:item AND agent=:agent")
+REVIEW_PICK_SET = text(
+    "INSERT INTO review_picks(item_id, agent, choice, picked_at) VALUES(:item, :agent, :choice, :now)"
+    " ON CONFLICT(item_id, agent) DO UPDATE SET choice=excluded.choice, picked_at=excluded.picked_at"
+)
+REVIEW_ITEMS_COUNT = text("SELECT COUNT(*) FROM review_items WHERE review_id=:review")
+REVIEW_ITEM_NEXT = text(
+    "SELECT COALESCE(MAX(n), 0) + 1 FROM review_items WHERE review_id=:review AND kind=:kind"
+)
+REVIEW_ITEM_TAKE_PICK = text(
+    "INSERT INTO review_picks(item_id, agent, choice, picked_at)"
+    " SELECT id, raised_by, recommend, created_at FROM review_items"
+    " WHERE id=:item AND kind='finding' AND recommend IS NOT NULL"
+    " ON CONFLICT(item_id, agent) DO NOTHING"
+)
+REVIEW_ITEM_TAKE = text(
+    "UPDATE review_items SET raised_by=:raised_by, recommend=NULL WHERE id=:item AND kind='finding'"
+)
+
+
+def _marks(prefix: str, n: int) -> str:
+    """An ``IN`` list of ``n`` numbered binds, ``:prefix0, :prefix1, ...`` (the seam takes no expanding
+    bind, §4.1): each count is a statement of its own."""
+    return ",".join(f":{prefix}{i}" for i in range(n))
+
+
+def _binds(prefix: str, values: Sequence[Any]) -> dict[str, Any]:
+    return {f"{prefix}{i}": v for i, v in enumerate(values)}
+
+
+# a write of the board's or a card's columns that a call names, from the methods' allowlists: one
+# statement for each set of them
+@functools.cache
+def _review_set(cols: tuple[str, ...]) -> TextClause:
+    return text(f"UPDATE reviews SET {', '.join(f'{c}=:{c}' for c in cols)} WHERE id=:id")
+
+
+@functools.cache
+def _review_item_insert(cols: tuple[str, ...]) -> TextClause:
+    names = ("review_id", "kind", "n", "state", "created_at", "updated_at", *cols)
+    return text(f"INSERT INTO review_items({', '.join(names)}) VALUES({', '.join(f':{c}' for c in names)})")
+
+
+@functools.cache
+def _review_item_update(cols: tuple[str, ...], clear_outdated: bool) -> TextClause:
+    sets = ", ".join(f"{c}=:{c}" for c in cols) + (", outdated_head=''" if clear_outdated else "")
+    return text(f"UPDATE review_items SET {sets} WHERE id=:id")
+
+
+@functools.cache
+def _review_line_deliveries(n: int) -> TextClause:
+    """The room's current members' open deliveries of ``n`` lines (``review_lines_open``)."""
+    return text(
+        "SELECT d.membership_id AS membership_id, d.message_id AS message_id, mb.screen_name AS name"
+        " FROM memberships mb JOIN deliveries d ON d.membership_id=mb.id"
+        f" WHERE mb.room_id=:room AND mb.left_at IS NULL AND d.message_id IN ({_marks('m', n)})"
+        " AND d.state IN ('pending','offered','in_context') ORDER BY d.message_id, mb.screen_name"
+    )
+
+
+# ---- usage (§61): each read is a statement for each number of rooms it is given (an IN list)
+@functools.cache
+def _usage_wakes(n: int) -> TextClause:
+    return text(
+        "SELECT m.room_id AS room_id, m.screen_name AS name, p.harness AS harness,"
+        " p.host AS host,"
+        " SUM(CASE WHEN b.created_at >= :today THEN 1 ELSE 0 END) AS today, COUNT(*) AS week"
+        " FROM batches b"
+        " JOIN memberships m ON m.id = b.membership_id"
+        " JOIN participants p ON p.id = m.participant_id"
+        " WHERE b.kind = 'wake' AND b.created_at >= :since AND b.created_at <= :until"
+        f" AND m.room_id IN ({_marks('r', n)})"
+        " GROUP BY m.room_id, m.screen_name, p.harness, p.host"
+    )
+
+
+@functools.cache
+def _usage_posts(n: int) -> TextClause:
+    return text(
+        "SELECT room_id AS room_id, sender_name AS name,"
+        " COALESCE(sender_harness, '') AS harness, COALESCE(sender_host, '') AS host,"
+        " SUM(CASE WHEN ts >= :today THEN 1 ELSE 0 END) AS today, COUNT(*) AS week"
+        " FROM messages"
+        " WHERE kind = 'chat' AND sender_kind = 'agent' AND ts >= :since AND ts <= :until"
+        f" AND room_id IN ({_marks('r', n)})"
+        " GROUP BY room_id, sender_name, COALESCE(sender_harness, ''),"
+        " COALESCE(sender_host, '')"
+    )
+
+
+# a wake's second: SQLite's CAST truncates a REAL and Postgres's rounds it, so there it is FLOOR first (a
+# time is never negative, so the two agree)
+@functools.cache
+def _usage_wake_times(n: int) -> PerEngine:
+    sql = (
+        "SELECT {second} AS t, COUNT(*) FROM batches b"
+        " JOIN memberships m ON m.id = b.membership_id"
+        " WHERE b.kind = 'wake' AND b.created_at >= :since AND b.created_at <= :until"
+        f" AND m.room_id IN ({_marks('r', n)}) GROUP BY t"
+    )
+    return PerEngine(
+        sqlite=text(sql.format(second="CAST(b.created_at AS INTEGER)")),
+        postgresql=text(sql.format(second="CAST(FLOOR(b.created_at) AS BIGINT)")),
+    )
+
+
+@functools.cache
+def _usage_span(n: int) -> tuple[TextClause, TextClause]:
+    return (
+        text(
+            "SELECT COUNT(*) FROM batches b JOIN memberships m ON m.id = b.membership_id"
+            " WHERE b.kind = 'wake' AND b.created_at >= :since AND b.created_at < :until"
+            f" AND m.room_id IN ({_marks('r', n)})"
+        ),
+        text(
+            "SELECT COUNT(*) FROM messages WHERE kind = 'chat' AND sender_kind = 'agent'"
+            f" AND ts >= :since AND ts < :until AND room_id IN ({_marks('r', n)})"
+        ),
+    )
+
+
+@functools.cache
+def _usage_exhausted(n: int) -> TextClause:
+    return text(
+        "SELECT room_id AS room_id, COUNT(*) AS n FROM events"
+        " WHERE kind = 'budget_exhausted' AND room_id IS NOT NULL"
+        " AND ts >= :since AND ts <= :until"
+        f" AND room_id IN ({_marks('r', n)})"
+        " GROUP BY room_id"
+    )
+
+
+@functools.cache
+def _usage_review_boards(n: int) -> PerEngine:
+    return PerEngine(
+        **{
+            engine: text(
+                f"SELECT * FROM reviews r WHERE r.room_id IN ({_marks('r', n)}) AND ("
+                " r.opened_at BETWEEN :since AND :until"
+                f" OR r.id IN (SELECT {board_of} FROM events e"
+                "   WHERE e.kind = 'review' AND e.ts BETWEEN :since AND :until)"
+                " OR EXISTS (SELECT 1 FROM review_items i WHERE i.review_id = r.id"
+                "   AND i.created_at BETWEEN :since AND :until))"
+            )
+            for engine, board_of in _BOARD_OF.items()
+        }
+    )
+
+
+@functools.cache
+def _usage_review_items(n: int) -> TextClause:
+    return text(
+        f"SELECT * FROM review_items WHERE review_id IN ({_marks('b', n)}) ORDER BY review_id, kind, n"
+    )
+
+
+@functools.cache
+def _usage_review_events(rooms: int, boards: int) -> PerEngine:
+    return PerEngine(
+        **{
+            engine: text(
+                f"SELECT e.ts AS ts, e.data AS data, {board_of} AS board FROM events e"
+                " WHERE e.kind = 'review' AND e.ts >= :low AND e.ts <= :until"
+                f" AND e.room_id IN ({_marks('r', rooms)})"
+                f" AND {board_of} IN ({_marks('b', boards)}) ORDER BY e.id"
+            )
+            for engine, board_of in _BOARD_OF.items()
+        }
+    )
+
+
+@functools.cache
+def _usage_agents(n: int) -> TextClause:
+    return text(
+        "SELECT m.room_id AS room_id, m.screen_name AS name, p.harness AS harness, p.host AS host"
+        " FROM memberships m JOIN participants p ON p.id = m.participant_id"
+        f" WHERE m.room_id IN ({_marks('r', n)}) ORDER BY m.id"
+    )
+
+
+# ---- the report (§12.5, §12.6). A schema v1 database (0.1.0, 0.2.0) has no participants.host: SQLite's
+# table_info pragma, read as a table, is Postgres's information schema
+PARTICIPANTS_HAVE_HOST = PerEngine(
+    sqlite=text("SELECT 1 FROM pragma_table_info('participants') WHERE name='host'"),
+    postgresql=text(
+        "SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema()"
+        " AND table_name='participants' AND column_name='host'"
+    ),
+)
+_REPORT_MEMBERS = (
+    "SELECT m.id AS mid, m.participant_id AS pid, m.screen_name, m.joined_at, m.left_at,"
+    " m.left_reason, p.harness, p.tier, p.tier_note, p.status, p.approval_mode,"
+    " {host} AS host"
+    " FROM memberships m JOIN participants p ON p.id=m.participant_id"
+    " WHERE m.room_id=:room AND (m.left_at IS NULL OR m.left_at>=:since) ORDER BY m.id"
+)
+REPORT_MEMBERS = text(_REPORT_MEMBERS.format(host="p.host"))
+REPORT_MEMBERS_NO_HOST = text(_REPORT_MEMBERS.format(host="''"))
+
+
+@functools.cache
+def _report_tier_events(n: int) -> TextClause:
+    return text(
+        "SELECT ts, participant_id, data FROM events WHERE kind IN ('join','tier')"
+        f" AND participant_id IN ({_marks('p', n)}) ORDER BY id"
+    )
+
+
+@functools.cache
+def _report_participant_events(n: int) -> TextClause:
+    return text(
+        "SELECT id, ts, kind, room_id, membership_id, participant_id, data FROM events"
+        f" WHERE room_id IS NULL AND participant_id IN ({_marks('p', n)}) ORDER BY id"
+    )
+
+
+REPORT_MESSAGES = text(
+    "SELECT id, ts, sender_kind, sender_membership_id, kind, LENGTH(text) AS chars"
+    " FROM messages WHERE room_id=:room AND ts>=:since"
+)
+REPORT_DELIVERY_PRIORITIES = text(
+    "SELECT d.membership_id, d.message_id, d.prio FROM deliveries d"
+    " JOIN memberships m ON m.id=d.membership_id WHERE m.room_id=:room"
+)
+REPORT_OFFER_EVENTS = text("SELECT data FROM events WHERE kind='offer' AND room_id=:room AND ts>=:since")
+REPORT_DELIVERY_BATCHES = text(
+    "SELECT d.batch_id, d.message_id FROM deliveries d JOIN memberships m ON m.id=d.membership_id"
+    " WHERE m.room_id=:room AND d.batch_id IS NOT NULL"
+)
+REPORT_BATCHES = text(
+    "SELECT b.* FROM batches b JOIN memberships m ON m.id=b.membership_id"
+    " WHERE m.room_id=:room AND b.created_at>=:since ORDER BY b.id"
+)
+REPORT_ROOM_EVENTS = text(
+    "SELECT id, ts, kind, room_id, membership_id, participant_id, data FROM events"
+    " WHERE room_id=:room ORDER BY id"
+)
+REPORT_OPEN_DELIVERIES = text(
+    "SELECT d.membership_id, d.state, d.notified_at FROM deliveries d"
+    " JOIN memberships m ON m.id=d.membership_id"
+    " WHERE m.room_id=:room AND d.state IN ('pending','offered')"
+)
+
+
+def _room_ids(room_ids: Sequence[int]) -> list[int]:
+    """The ids of rooms a caller gave, ints only (a bool is not a room)."""
+    return [i for i in room_ids if isinstance(i, int) and not isinstance(i, bool)]
+
+
 # (end of area D)
 
 
@@ -3664,100 +3997,64 @@ class Store:
     # (lengths, shapes); the schema's CHECKs are the last line.
     def review_for_url(self, room_id: int, url: str) -> dict[str, Any] | None:
         """The room's board for ``url``, open or closed: its newest row."""
-        r = self.con.execute(
-            "SELECT * FROM reviews WHERE room_id=? AND url=? ORDER BY id DESC LIMIT 1", (room_id, url)
-        ).fetchone()
+        r = self.sql.one(REVIEW_FOR_URL, {"room": room_id, "url": url})
         return dict(r) if r else None
 
     def open_reviews(self, room_id: int) -> list[dict[str, Any]]:
         """The room's open boards, the one opened first first."""
-        rows = self.con.execute(
-            "SELECT * FROM reviews r WHERE r.room_id=? AND r.closed_at IS NULL"
-            " AND r.id=(SELECT MAX(id) FROM reviews WHERE room_id=r.room_id AND url=r.url)"
-            " ORDER BY r.opened_at, r.id",
-            (room_id,),
-        ).fetchall()
-        return [dict(r) for r in rows]
+        return [dict(r) for r in self.sql.all(REVIEWS_OPEN, {"room": room_id})]
 
     def room_reviews(self, room_id: int) -> list[dict[str, Any]]:
         """Every board of the room, open ones first, each group the newest first."""
-        rows = self.con.execute(
-            "SELECT * FROM reviews r WHERE r.room_id=?"
-            " AND r.id=(SELECT MAX(id) FROM reviews WHERE room_id=r.room_id AND url=r.url)"
-            " ORDER BY r.closed_at IS NOT NULL, r.id DESC",
-            (room_id,),
-        ).fetchall()
-        return [dict(r) for r in rows]
+        return [dict(r) for r in self.sql.all(REVIEWS_OF_ROOM, {"room": room_id})]
 
     def open_review(self, room_id: int, url: str, head: str, opened_by: str) -> dict[str, Any]:
-        with db.tx(self.con):
-            cur = self.con.execute(
-                "INSERT INTO reviews(room_id, url, head, opened_by, opened_at) VALUES(?, ?, ?, ?, ?)",
-                (room_id, url, head, opened_by, self.clock.now()),
-            )
-        r = self.con.execute("SELECT * FROM reviews WHERE id=?", (cur.lastrowid,)).fetchone()
+        with self.sql.tx():
+            rid = self.sql.all(
+                REVIEW_INSERT,
+                {"room": room_id, "url": url, "head": head, "by": opened_by, "now": self.clock.now()},
+            )[0][0]
+        r = self.sql.one(REVIEW_BY_ID, {"id": rid})
+        assert r is not None
         return dict(r)
 
     def reopen_review(self, review_id: int, by: str) -> None:
         """A closed board open again, with every item and move it had (§37.14). Who closed it is
         forgotten (it isn't closed); who opened it again is the board's holder now."""
-        with db.tx(self.con):
-            self.con.execute(
-                "UPDATE reviews SET closed_at=NULL, closed_by='', reopened_by=?, reopened_at=? WHERE id=?",
-                (by, self.clock.now(), review_id),
-            )
+        with self.sql.tx():
+            self.sql.run(REVIEW_REOPEN, {"by": by, "now": self.clock.now(), "id": review_id})
 
     def set_review(self, review_id: int, **fields: Any) -> None:
-        allowed = {
-            "head",
-            "closed_at",
-            "closed_by",
-            "posted_at",
-            "posted_by",
-            "pr_state",
-            "pr_threads",
-            "pr_ci",
-            "reported_by",
-            "reported_at",
-        }
-        if not fields or set(fields) - allowed:
-            raise ValueError(f"unknown review fields: {sorted(set(fields) - allowed)}")
-        cols = ", ".join(f"{k}=?" for k in fields)
-        with db.tx(self.con):
-            self.con.execute(f"UPDATE reviews SET {cols} WHERE id=?", (*fields.values(), review_id))
+        if not fields or set(fields) - REVIEW_FIELDS:
+            raise ValueError(f"unknown review fields: {sorted(set(fields) - REVIEW_FIELDS)}")
+        with self.sql.tx():
+            self.sql.run(_review_set(tuple(fields)), {**fields, "id": review_id})
 
     def held_fixes(self, review_id: int) -> str:
         """The fix lines a board is holding (``reviews.hold_fix``, #984), as JSON text: empty when none."""
-        r = self.con.execute("SELECT held_fixes FROM reviews WHERE id=?", (review_id,)).fetchone()
+        r = self.sql.one(REVIEW_HELD_FIXES, {"id": review_id})
         return str(r[0]) if r else ""
 
     def set_held_fixes(self, review_id: int, text: str) -> None:
-        with db.tx(self.con):
-            self.con.execute("UPDATE reviews SET held_fixes=? WHERE id=?", (text, review_id))
+        with self.sql.tx():
+            self.sql.run(REVIEW_SET_HELD_FIXES, {"text": text, "id": review_id})
 
     def reviews_holding(self) -> list[dict[str, Any]]:
         """Every board that holds a fix line, in any room, open or closed (#984): what the tick looks at."""
-        rows = self.con.execute("SELECT * FROM reviews WHERE held_fixes!='' ORDER BY id").fetchall()
-        return [dict(r) for r in rows]
+        return [dict(r) for r in self.sql.all(REVIEWS_HOLDING)]
 
     def move_review_head(self, review_id: int, head: str, finding_ids: list[int]) -> None:
         """Set the head and mark old unresolved findings in one transaction (#291)."""
-        with db.tx(self.con):
-            self.con.execute("UPDATE reviews SET head=? WHERE id=?", (head, review_id))
-            self.con.executemany(
-                "UPDATE review_items SET outdated_head=? WHERE id=? AND review_id=?",
-                ((head, item_id, review_id) for item_id in finding_ids),
-            )
+        with self.sql.tx():
+            self.sql.run(REVIEW_SET_HEAD, {"head": head, "id": review_id})
+            for item_id in finding_ids:
+                self.sql.run(REVIEW_ITEM_OUTDATED, {"head": head, "id": item_id, "review": review_id})
 
     def review_events(self, room_id: int, review_id: int, since: float) -> list[Event]:
         """One board's ``review`` events, oldest first (``since``: when it was opened): the moves a
         card's history is read from (#250). Every event names its board (``data.board``, §37.14),
         since F1 and Q1 are on every board of a room."""
-        rows = self.con.execute(
-            "SELECT * FROM events WHERE kind='review' AND ts>=? AND room_id=?"
-            " AND json_valid(data) AND json_extract(data, '$.board')=? ORDER BY id",
-            (since, room_id, review_id),
-        ).fetchall()
+        rows = self.sql.all(REVIEW_EVENTS, {"since": since, "room": room_id, "board": review_id})
         return [Event.from_row(r) for r in rows]
 
     def review_lines_open(
@@ -3770,11 +4067,7 @@ class Store:
         opened. A line is recorded by a ``review_line`` event (``{board, msg, items, states, to}``)
         once its message is posted."""
         lines: dict[int, tuple[int, list[tuple[str, str]], list[tuple[int, str]], list[str] | None]] = {}
-        for r in self.con.execute(
-            "SELECT data FROM events WHERE kind='review_line' AND ts>=? AND room_id=? AND json_valid(data)"
-            " AND json_extract(data, '$.board')=? ORDER BY id",
-            (since, room_id, review_id),
-        ):
+        for r in self.sql.all(REVIEW_LINE_EVENTS, {"since": since, "room": room_id, "board": review_id}):
             data = json.loads(r["data"])
             msg, labels, states = data.get("msg"), data.get("items"), data.get("states")
             if type(msg) is not int or not isinstance(labels, list):
@@ -3789,13 +4082,8 @@ class Store:
         # never a scan of every delivery for a message id
         for at in range(0, len(ids), 500):
             chunk = ids[at : at + 500]
-            marks = ",".join("?" * len(chunk))
-            for r in self.con.execute(
-                "SELECT d.membership_id AS membership_id, d.message_id AS message_id, mb.screen_name AS name"
-                " FROM memberships mb JOIN deliveries d ON d.membership_id=mb.id"
-                f" WHERE mb.room_id=? AND mb.left_at IS NULL AND d.message_id IN ({marks})"
-                " AND d.state IN ('pending','offered','in_context') ORDER BY d.message_id, mb.screen_name",
-                (room_id, *chunk),
+            for r in self.sql.all(
+                _review_line_deliveries(len(chunk)), {"room": room_id, **_binds("m", chunk)}
             ):
                 lines[int(r["message_id"])][2].append((int(r["membership_id"]), str(r["name"])))
         return [line for line in lines.values() if line[2]]
@@ -3808,13 +4096,11 @@ class Store:
         now = self.clock.now()
         n = 0
         members: set[int] = set()
-        with db.tx(self.con):
+        with self.sql.tx():
             for membership_id, message_id in sorted(set(pairs)):
-                done = self.con.execute(
-                    "UPDATE deliveries SET state='handled', handled_at=? WHERE membership_id=?"
-                    " AND message_id=? AND state IN ('pending','offered','in_context')",
-                    (now, membership_id, message_id),
-                ).rowcount
+                done = self.sql.run(
+                    DELIVERY_ANSWER, {"now": now, "membership": membership_id, "message": message_id}
+                )
                 if done:
                     n += done
                     members.add(membership_id)
@@ -3823,17 +4109,13 @@ class Store:
         return n
 
     def review_items(self, review_id: int) -> list[reviews.Item]:
-        rows = self.con.execute(
-            "SELECT * FROM review_items WHERE review_id=? ORDER BY kind, n", (review_id,)
-        ).fetchall()
+        rows = self.sql.all(REVIEW_ITEMS, {"review": review_id})
         picked = self._review_picks(review_id)
         abstained = self._review_abstentions(review_id)
         return [_review_item(r, picked.get(r["id"], ()), abstained.get(r["id"], ())) for r in rows]
 
     def review_item(self, review_id: int, kind: str, n: int) -> reviews.Item | None:
-        r = self.con.execute(
-            "SELECT * FROM review_items WHERE review_id=? AND kind=? AND n=?", (review_id, kind, n)
-        ).fetchone()
+        r = self.sql.one(REVIEW_ITEM, {"review": review_id, "kind": kind, "n": n})
         if r is None:
             return None
         return _review_item(
@@ -3844,14 +4126,8 @@ class Store:
 
     def _review_picks(self, review_id: int) -> dict[int, tuple[tuple[str, int], ...]]:
         """Every pick on the board's items (#423), by item id, the oldest first."""
-        rows = self.con.execute(
-            "SELECT p.item_id, p.agent, p.choice FROM review_picks p"
-            " JOIN review_items i ON i.id=p.item_id WHERE i.review_id=?"
-            " ORDER BY p.picked_at, p.agent",
-            (review_id,),
-        ).fetchall()
         out: dict[int, list[tuple[str, int]]] = {}
-        for r in rows:
+        for r in self.sql.all(REVIEW_PICKS, {"review": review_id}):
             out.setdefault(r["item_id"], []).append((r["agent"], r["choice"]))
         return {k: tuple(v) for k, v in out.items()}
 
@@ -3862,12 +4138,12 @@ class Store:
         table's check only allows an option index. The later of ``abstained`` and ``picked`` for an
         agent is what counts, so a later ``concur`` drops them from this list. An agent who left is
         still named here; ``consensus`` keeps only those in the room now."""
-        row = self.con.execute("SELECT room_id, opened_at FROM reviews WHERE id=?", (review_id,)).fetchone()
+        row = self.sql.one(REVIEW_ROOM_OPENED, {"id": review_id})
         if row is None:
             return {}
         labels = {
             ("F" if r["kind"] == "finding" else "Q") + str(r["n"]): r["id"]
-            for r in self.con.execute("SELECT id, kind, n FROM review_items WHERE review_id=?", (review_id,))
+            for r in self.sql.all(REVIEW_ITEM_LABELS, {"review": review_id})
         }
         latest: dict[tuple[int, str], tuple[int, str]] = {}
         for event in self.review_events(row["room_id"], review_id, row["opened_at"]):
@@ -3898,18 +4174,15 @@ class Store:
     def clear_review_pick(self, item_id: int, agent: str) -> None:
         """Drop ``agent``'s pick on an item (#785). An abstention is not a choice, and the picks
         table only holds option indexes, so the row goes. The event is what records the abstention."""
-        with db.tx(self.con):
-            self.con.execute("DELETE FROM review_picks WHERE item_id=? AND agent=?", (item_id, agent))
+        with self.sql.tx():
+            self.sql.run(REVIEW_PICK_CLEAR, {"item": item_id, "agent": agent})
 
     def set_review_pick(self, item_id: int, agent: str, choice: int) -> None:
         """``agent``'s pick among an item's options (``concur``), replacing the one they made
         before. The item's own state and ``updated_at`` stay as they are: a pick decides nothing."""
-        with db.tx(self.con):
-            self.con.execute(
-                "INSERT INTO review_picks(item_id, agent, choice, picked_at) VALUES(?, ?, ?, ?)"
-                " ON CONFLICT(item_id, agent) DO UPDATE SET choice=excluded.choice,"
-                " picked_at=excluded.picked_at",
-                (item_id, agent, choice, self.clock.now()),
+        with self.sql.tx():
+            self.sql.run(
+                REVIEW_PICK_SET, {"item": item_id, "agent": agent, "choice": choice, "now": self.clock.now()}
             )
 
     def add_review_item(self, review_id: int, kind: str, state: str, **fields: Any) -> reviews.Item:
@@ -3920,22 +4193,21 @@ class Store:
         if "options" in fields:
             fields["options"] = json.dumps(list(fields["options"]))
         now = self.clock.now()
-        with db.tx(self.con):
-            if (
-                self.con.execute(
-                    "SELECT COUNT(*) FROM review_items WHERE review_id=?", (review_id,)
-                ).fetchone()[0]
-                >= reviews.MAX_ITEMS
-            ):
+        with self.sql.tx():
+            if self.sql.all(REVIEW_ITEMS_COUNT, {"review": review_id})[0][0] >= reviews.MAX_ITEMS:
                 raise reviews.ReviewError(f"a board holds at most {reviews.MAX_ITEMS} items")
-            n = self.con.execute(
-                "SELECT COALESCE(MAX(n), 0) + 1 FROM review_items WHERE review_id=? AND kind=?",
-                (review_id, kind),
-            ).fetchone()[0]
-            cols = ["review_id", "kind", "n", "state", "created_at", "updated_at", *fields]
-            self.con.execute(
-                f"INSERT INTO review_items({', '.join(cols)}) VALUES({', '.join('?' * len(cols))})",
-                (review_id, kind, n, state, now, now, *fields.values()),
+            n = int(self.sql.all(REVIEW_ITEM_NEXT, {"review": review_id, "kind": kind})[0][0])
+            self.sql.run(
+                _review_item_insert(tuple(fields)),
+                {
+                    **fields,
+                    "review_id": review_id,
+                    "kind": kind,
+                    "n": n,
+                    "state": state,
+                    "created_at": now,
+                    "updated_at": now,
+                },
             )
         item = self.review_item(review_id, kind, n)
         assert item is not None
@@ -3947,11 +4219,10 @@ class Store:
         allowed = {"title", "detail", "file", "lines"}
         if not fields or set(fields) - allowed:
             raise ValueError(f"unknown review item fields: {sorted(set(fields) - allowed)}")
-        cols = ", ".join(f"{k}=?" for k in ("updated_at", *fields))
-        with db.tx(self.con):
-            self.con.execute(
-                f"UPDATE review_items SET {cols} WHERE id=?",
-                (self.clock.now(), *fields.values(), item_id),
+        with self.sql.tx():
+            self.sql.run(
+                _review_item_update(("updated_at", *fields), False),
+                {**fields, "updated_at": self.clock.now(), "id": item_id},
             )
 
     def take_review_item(self, item_id: int, raised_by: str) -> None:
@@ -3960,18 +4231,9 @@ class Store:
         The broker applies the take policy. This narrow write leaves the generic move allowlist alone.
         An explicit pick overrides the original recommendation, so it wins on a conflict here too.
         """
-        with db.tx(self.con):
-            self.con.execute(
-                "INSERT INTO review_picks(item_id, agent, choice, picked_at)"
-                " SELECT id, raised_by, recommend, created_at FROM review_items"
-                " WHERE id=? AND kind='finding' AND recommend IS NOT NULL"
-                " ON CONFLICT(item_id, agent) DO NOTHING",
-                (item_id,),
-            )
-            self.con.execute(
-                "UPDATE review_items SET raised_by=?, recommend=NULL WHERE id=? AND kind='finding'",
-                (raised_by, item_id),
-            )
+        with self.sql.tx():
+            self.sql.run(REVIEW_ITEM_TAKE_PICK, {"item": item_id})
+            self.sql.run(REVIEW_ITEM_TAKE, {"raised_by": raised_by, "item": item_id})
 
     def move_review_item(self, item_id: int, state: str, **fields: Any) -> None:
         allowed = {
@@ -3988,21 +4250,16 @@ class Store:
         if set(fields) - allowed:
             raise ValueError(f"unknown review item fields: {sorted(set(fields) - allowed)}")
         clear_outdated = state in ("fixed", "dropped")
-        cols = ", ".join(f"{k}=?" for k in ("state", "updated_at", *fields))
-        if clear_outdated:
-            cols += ", outdated_head=''"
-        with db.tx(self.con):
-            self.con.execute(
-                f"UPDATE review_items SET {cols} WHERE id=?",
-                (state, self.clock.now(), *fields.values(), item_id),
+        with self.sql.tx():
+            self.sql.run(
+                _review_item_update(("state", "updated_at", *fields), clear_outdated),
+                {**fields, "state": state, "updated_at": self.clock.now(), "id": item_id},
             )
 
     # ------------------------------------------------------- usage (§61, #818)
     # A read of the rows that already exist: wake batches, agent chat, and the times the
     # budget ran out. Nothing is written, and a wake the budget never sent is not a row.
-    def usage_wakes(
-        self, room_ids: Sequence[int], *, since: float, today: float, until: float
-    ) -> list[sqlite3.Row]:
+    def usage_wakes(self, room_ids: Sequence[int], *, since: float, today: float, until: float) -> list[Any]:
         """Wake batches created in ``[since, until]``, per agent in those rooms.
 
         ``today`` is how many of them fall on ``[today, until]``; ``week`` is the whole window.
@@ -4010,48 +4267,23 @@ class Store:
         ``batches_wake_created`` (schema 52) serves ``kind='wake'`` and the ``created_at`` bounds,
         so a page open reads the window and not every batch ever stored.
         """
-        ids = [i for i in room_ids if isinstance(i, int) and not isinstance(i, bool)]
+        ids = _room_ids(room_ids)
         if not ids:
             return []
-        marks = ",".join("?" * len(ids))
-        return list(
-            self.con.execute(
-                "SELECT m.room_id AS room_id, m.screen_name AS name, p.harness AS harness,"
-                " p.host AS host,"
-                " SUM(CASE WHEN b.created_at >= ? THEN 1 ELSE 0 END) AS today, COUNT(*) AS week"
-                " FROM batches b"
-                " JOIN memberships m ON m.id = b.membership_id"
-                " JOIN participants p ON p.id = m.participant_id"
-                " WHERE b.kind = 'wake' AND b.created_at >= ? AND b.created_at <= ?"
-                f" AND m.room_id IN ({marks})"
-                " GROUP BY m.room_id, m.screen_name, p.harness, p.host",
-                (today, since, until, *ids),
-            )
+        return self.sql.all(
+            _usage_wakes(len(ids)), {"today": today, "since": since, "until": until, **_binds("r", ids)}
         )
 
-    def usage_posts(
-        self, room_ids: Sequence[int], *, since: float, today: float, until: float
-    ) -> list[sqlite3.Row]:
+    def usage_posts(self, room_ids: Sequence[int], *, since: float, today: float, until: float) -> list[Any]:
         """Agent chat posted in ``[since, until]``, per sender. A person's message, a notice and a
         call line are not an agent's post. ``today`` and ``week`` are the same split as ``usage_wakes``.
         ``messages_agent_ts`` (schema 52) serves ``kind``, ``sender_kind``, ``room_id`` and the
         ``ts`` bounds, so the read does not walk every message of the room."""
-        ids = [i for i in room_ids if isinstance(i, int) and not isinstance(i, bool)]
+        ids = _room_ids(room_ids)
         if not ids:
             return []
-        marks = ",".join("?" * len(ids))
-        return list(
-            self.con.execute(
-                "SELECT room_id AS room_id, sender_name AS name,"
-                " COALESCE(sender_harness, '') AS harness, COALESCE(sender_host, '') AS host,"
-                " SUM(CASE WHEN ts >= ? THEN 1 ELSE 0 END) AS today, COUNT(*) AS week"
-                " FROM messages"
-                " WHERE kind = 'chat' AND sender_kind = 'agent' AND ts >= ? AND ts <= ?"
-                f" AND room_id IN ({marks})"
-                " GROUP BY room_id, sender_name, COALESCE(sender_harness, ''),"
-                " COALESCE(sender_host, '')",
-                (today, since, until, *ids),
-            )
+        return self.sql.all(
+            _usage_posts(len(ids)), {"today": today, "since": since, "until": until, **_binds("r", ids)}
         )
 
     def usage_wake_times(
@@ -4063,39 +4295,22 @@ class Store:
         ``usage.daily`` puts each into its local day. Same rule as ``usage_wakes``: ``kind='wake'``
         only, served by ``batches_wake_created``.
         """
-        ids = [i for i in room_ids if isinstance(i, int) and not isinstance(i, bool)]
+        ids = _room_ids(room_ids)
         if not ids:
             return []
-        marks = ",".join("?" * len(ids))
-        return [
-            (int(r[0]), int(r[1]))
-            for r in self.con.execute(
-                "SELECT CAST(b.created_at AS INTEGER) AS t, COUNT(*) FROM batches b"
-                " JOIN memberships m ON m.id = b.membership_id"
-                " WHERE b.kind = 'wake' AND b.created_at >= ? AND b.created_at <= ?"
-                f" AND m.room_id IN ({marks}) GROUP BY t",
-                (since, until, *ids),
-            )
-        ]
+        rows = self.sql.all(_usage_wake_times(len(ids)), {"since": since, "until": until, **_binds("r", ids)})
+        return [(int(r[0]), int(r[1])) for r in rows]
 
     def usage_span(self, room_ids: Sequence[int], *, since: float, until: float) -> dict[str, int]:
         """Wakes and agent messages in ``[since, until)``, over all those rooms: what the tiles
         compare with. The same two definitions as ``usage_wakes`` and ``usage_posts``."""
-        ids = [i for i in room_ids if isinstance(i, int) and not isinstance(i, bool)]
+        ids = _room_ids(room_ids)
         if not ids:
             return {"wakes": 0, "posts": 0}
-        marks = ",".join("?" * len(ids))
-        wakes = self.con.execute(
-            "SELECT COUNT(*) FROM batches b JOIN memberships m ON m.id = b.membership_id"
-            " WHERE b.kind = 'wake' AND b.created_at >= ? AND b.created_at < ?"
-            f" AND m.room_id IN ({marks})",
-            (since, until, *ids),
-        ).fetchone()[0]
-        posts = self.con.execute(
-            "SELECT COUNT(*) FROM messages WHERE kind = 'chat' AND sender_kind = 'agent'"
-            f" AND ts >= ? AND ts < ? AND room_id IN ({marks})",
-            (since, until, *ids),
-        ).fetchone()[0]
+        wakes_sql, posts_sql = _usage_span(len(ids))
+        args = {"since": since, "until": until, **_binds("r", ids)}
+        wakes = self.sql.all(wakes_sql, args)[0][0]
+        posts = self.sql.all(posts_sql, args)[0][0]
         return {"wakes": int(wakes), "posts": int(posts)}
 
     def usage_exhausted(self, room_ids: Sequence[int], *, since: float, until: float) -> dict[int, int]:
@@ -4104,18 +4319,10 @@ class Store:
         That event is written once in a window when the budget runs out (§8.3). It is not a count
         of the wakes that were held back: those are never stored.
         """
-        ids = [i for i in room_ids if isinstance(i, int) and not isinstance(i, bool)]
+        ids = _room_ids(room_ids)
         if not ids:
             return {}
-        marks = ",".join("?" * len(ids))
-        rows = self.con.execute(
-            "SELECT room_id AS room_id, COUNT(*) AS n FROM events"
-            " WHERE kind = 'budget_exhausted' AND room_id IS NOT NULL"
-            " AND ts >= ? AND ts <= ?"
-            f" AND room_id IN ({marks})"
-            " GROUP BY room_id",
-            (since, until, *ids),
-        )
+        rows = self.sql.all(_usage_exhausted(len(ids)), {"since": since, "until": until, **_binds("r", ids)})
         return {int(r["room_id"]): int(r["n"]) for r in rows}
 
     def usage_reviews(
@@ -4130,41 +4337,26 @@ class Store:
         event of them, however old: a board that settled today was opened last week. Read only.
         Returns ``(boards, [(board id, item)], [(board id, ts, data)])``.
         """
-        ids = [i for i in room_ids if isinstance(i, int) and not isinstance(i, bool)]
+        ids = _room_ids(room_ids)
         if not ids:
             return [], [], []
-        marks = ",".join("?" * len(ids))
-        board_of = "CASE WHEN json_valid(e.data) THEN json_extract(e.data, '$.board') END"
+        rooms = _binds("r", ids)
         boards = [
             dict(r)
-            for r in self.con.execute(
-                f"SELECT * FROM reviews r WHERE r.room_id IN ({marks}) AND ("
-                " r.opened_at BETWEEN ? AND ?"
-                f" OR r.id IN (SELECT {board_of} FROM events e"
-                "   WHERE e.kind = 'review' AND e.ts BETWEEN ? AND ?)"
-                " OR EXISTS (SELECT 1 FROM review_items i WHERE i.review_id = r.id"
-                "   AND i.created_at BETWEEN ? AND ?))",
-                (*ids, since, until, since, until, since, until),
-            )
+            for r in self.sql.all(_usage_review_boards(len(ids)), {"since": since, "until": until, **rooms})
         ]
         if not boards:
             return [], [], []
         board_ids = [int(b["id"]) for b in boards]
-        bmarks = ",".join("?" * len(board_ids))
         items = [
             (int(r["review_id"]), _review_item(r))
-            for r in self.con.execute(
-                f"SELECT * FROM review_items WHERE review_id IN ({bmarks}) ORDER BY review_id, kind, n",
-                board_ids,
-            )
+            for r in self.sql.all(_usage_review_items(len(board_ids)), _binds("b", board_ids))
         ]
         low = min(float(b["opened_at"]) for b in boards)
         events: list[tuple[int, float, dict[str, Any]]] = []
-        for r in self.con.execute(
-            f"SELECT e.ts AS ts, e.data AS data, {board_of} AS board FROM events e"
-            f" WHERE e.kind = 'review' AND e.ts >= ? AND e.ts <= ? AND e.room_id IN ({marks})"
-            f" AND {board_of} IN ({bmarks}) ORDER BY e.id",
-            (low, until, *ids, *board_ids),
+        for r in self.sql.all(
+            _usage_review_events(len(ids), len(board_ids)),
+            {"low": low, "until": until, **rooms, **_binds("b", board_ids)},
         ):
             try:
                 data = json.loads(r["data"] or "{}")
@@ -4177,17 +4369,11 @@ class Store:
     def usage_agents(self, room_ids: Sequence[int]) -> dict[tuple[int, str], tuple[str, str]]:
         """The harness and host of each agent name in those rooms, the newest membership winning,
         keyed ``(room id, lower-cased name)``: who an agent on the review figures is."""
-        ids = [i for i in room_ids if isinstance(i, int) and not isinstance(i, bool)]
+        ids = _room_ids(room_ids)
         if not ids:
             return {}
-        marks = ",".join("?" * len(ids))
         out: dict[tuple[int, str], tuple[str, str]] = {}
-        for r in self.con.execute(
-            "SELECT m.room_id AS room_id, m.screen_name AS name, p.harness AS harness, p.host AS host"
-            " FROM memberships m JOIN participants p ON p.id = m.participant_id"
-            f" WHERE m.room_id IN ({marks}) ORDER BY m.id",
-            ids,
-        ):
+        for r in self.sql.all(_usage_agents(len(ids)), _binds("r", ids)):
             out[(int(r["room_id"]), str(r["name"]).casefold())] = (r["harness"] or "", r["host"] or "")
         return out
 
@@ -4195,100 +4381,57 @@ class Store:
     # Read-only queries behind `switchboard report` (report.py), on its own query-only
     # connection (``db.connect_query_only``), which the report never migrates: a report must
     # read the same from an old database as a new one, broker running or stopped.
-    def report_members(self, room_id: int, since: float) -> list[sqlite3.Row]:
+    def report_members(self, room_id: int, since: float) -> list[Any]:
         """Every membership of the room that is still open, or left no earlier than ``since``
-        (one row per membership: a participant may have left and re-joined)."""
-        host_col = "p.host" if _has_column(self.con, "participants", "host") else "''"
-        return self.con.execute(
-            "SELECT m.id AS mid, m.participant_id AS pid, m.screen_name, m.joined_at, m.left_at,"
-            " m.left_reason, p.harness, p.tier, p.tier_note, p.status, p.approval_mode,"
-            f" {host_col} AS host"
-            " FROM memberships m JOIN participants p ON p.id=m.participant_id"
-            " WHERE m.room_id=? AND (m.left_at IS NULL OR m.left_at>=?) ORDER BY m.id",
-            (room_id, since),
-        ).fetchall()
+        (one row per membership: a participant may have left and re-joined). Schema v1 databases
+        (0.1.0, 0.2.0) have no ``participants.host`` (schema v2): the report reads both."""
+        stmt = REPORT_MEMBERS if self.sql.one(PARTICIPANTS_HAVE_HOST) else REPORT_MEMBERS_NO_HOST
+        return self.sql.all(stmt, {"room": room_id, "since": since})
 
-    def report_tier_events(self, participant_ids: Sequence[int]) -> list[sqlite3.Row]:
+    def report_tier_events(self, participant_ids: Sequence[int]) -> list[Any]:
         """Each participant's join and tier-change events, in order: what tier it held at any
         given time comes from walking these."""
         if not participant_ids:
             return []
-        marks = ",".join("?" * len(participant_ids))
-        return self.con.execute(
-            "SELECT ts, participant_id, data FROM events WHERE kind IN ('join','tier')"
-            f" AND participant_id IN ({marks}) ORDER BY id",
-            (*participant_ids,),
-        ).fetchall()
+        return self.sql.all(_report_tier_events(len(participant_ids)), _binds("p", participant_ids))
 
-    def report_messages(self, room_id: int, since: float) -> list[sqlite3.Row]:
+    def report_messages(self, room_id: int, since: float) -> list[Any]:
         """Never ``text`` itself (§12.6's "no message text"): ``LENGTH(text)`` is computed in
         SQL, for the characters-by-path measure a `/catchup` request's own length feeds
         (issue #275), without ever bringing the text into Python."""
-        return self.con.execute(
-            "SELECT id, ts, sender_kind, sender_membership_id, kind, LENGTH(text) AS chars"
-            " FROM messages WHERE room_id=? AND ts>=?",
-            (room_id, since),
-        ).fetchall()
+        return self.sql.all(REPORT_MESSAGES, {"room": room_id, "since": since})
 
-    def report_delivery_priorities(self, room_id: int) -> list[sqlite3.Row]:
+    def report_delivery_priorities(self, room_id: int) -> list[Any]:
         """Each delivery's priority (human/mention/chatter), for every membership the room has
         ever had."""
-        return self.con.execute(
-            "SELECT d.membership_id, d.message_id, d.prio FROM deliveries d"
-            " JOIN memberships m ON m.id=d.membership_id WHERE m.room_id=?",
-            (room_id,),
-        ).fetchall()
+        return self.sql.all(REPORT_DELIVERY_PRIORITIES, {"room": room_id})
 
-    def report_offer_events(self, room_id: int, since: float) -> list[sqlite3.Row]:
+    def report_offer_events(self, room_id: int, since: float) -> list[Any]:
         """Which message ids each batch's offer carried (schema's offer event, M7 on)."""
-        return self.con.execute(
-            "SELECT data FROM events WHERE kind='offer' AND room_id=? AND ts>=?", (room_id, since)
-        ).fetchall()
+        return self.sql.all(REPORT_OFFER_EVENTS, {"room": room_id, "since": since})
 
-    def report_delivery_batches(self, room_id: int) -> list[sqlite3.Row]:
+    def report_delivery_batches(self, room_id: int) -> list[Any]:
         """Each delivery's last batch: the fallback for a database from before the offer event."""
-        return self.con.execute(
-            "SELECT d.batch_id, d.message_id FROM deliveries d JOIN memberships m ON m.id=d.membership_id"
-            " WHERE m.room_id=? AND d.batch_id IS NOT NULL",
-            (room_id,),
-        ).fetchall()
+        return self.sql.all(REPORT_DELIVERY_BATCHES, {"room": room_id})
 
-    def report_batches(self, room_id: int, since: float) -> list[sqlite3.Row]:
-        return self.con.execute(
-            "SELECT b.* FROM batches b JOIN memberships m ON m.id=b.membership_id"
-            " WHERE m.room_id=? AND b.created_at>=? ORDER BY b.id",
-            (room_id, since),
-        ).fetchall()
+    def report_batches(self, room_id: int, since: float) -> list[Any]:
+        return self.sql.all(REPORT_BATCHES, {"room": room_id, "since": since})
 
-    def report_room_events(self, room_id: int) -> list[sqlite3.Row]:
+    def report_room_events(self, room_id: int) -> list[Any]:
         """Every event of the room, from its very beginning: a pause or hold that began before
         the report's window still holds through it."""
-        return self.con.execute(
-            "SELECT id, ts, kind, room_id, membership_id, participant_id, data FROM events"
-            " WHERE room_id=? ORDER BY id",
-            (room_id,),
-        ).fetchall()
+        return self.sql.all(REPORT_ROOM_EVENTS, {"room": room_id})
 
-    def report_participant_events(self, participant_ids: Sequence[int]) -> list[sqlite3.Row]:
+    def report_participant_events(self, participant_ids: Sequence[int]) -> list[Any]:
         """Each participant's own events outside any room (turns, approval prompts, Cursor
         parks): the caller keeps only what falls inside this room's window and membership span."""
         if not participant_ids:
             return []
-        marks = ",".join("?" * len(participant_ids))
-        return self.con.execute(
-            "SELECT id, ts, kind, room_id, membership_id, participant_id, data FROM events"
-            f" WHERE room_id IS NULL AND participant_id IN ({marks}) ORDER BY id",
-            (*participant_ids,),
-        ).fetchall()
+        return self.sql.all(_report_participant_events(len(participant_ids)), _binds("p", participant_ids))
 
-    def report_open_deliveries(self, room_id: int) -> list[sqlite3.Row]:
+    def report_open_deliveries(self, room_id: int) -> list[Any]:
         """Deliveries still pending or offered: what was undelivered when the window ended."""
-        return self.con.execute(
-            "SELECT d.membership_id, d.state, d.notified_at FROM deliveries d"
-            " JOIN memberships m ON m.id=d.membership_id"
-            " WHERE m.room_id=? AND d.state IN ('pending','offered')",
-            (room_id,),
-        ).fetchall()
+        return self.sql.all(REPORT_OPEN_DELIVERIES, {"room": room_id})
 
     # --------------------------------------------------------------- files (§53)
     def setting_get(self, key: str) -> str | None:
@@ -4702,13 +4845,6 @@ class Store:
                 "SELECT id FROM room_board_changes WHERE room_id=? ORDER BY seq DESC, id DESC LIMIT ?)",
                 (room_id, room_id, MAX_CHANGES),
             )
-
-
-def _has_column(con: sqlite3.Connection, table: str, column: str) -> bool:
-    """Schema v1 databases (0.1.0, 0.2.0) have no ``participants.host`` (schema v2); the report
-    reads both and never migrates (it opens query-only, #167). ``table`` is always a literal
-    from this module, never from a caller's input."""
-    return any(r[1] == column for r in con.execute(f"PRAGMA table_info({table})").fetchall())
 
 
 def _review_item(

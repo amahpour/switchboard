@@ -59,6 +59,19 @@ PORTED = {
     "set_batch_times", "confirm_batch", "expire_batch", "_advance_cursor",
     # (end of area C)
     # (#1027, area D)
+    # review boards (#1027)
+    "review_for_url", "open_reviews", "room_reviews", "open_review", "reopen_review", "set_review",
+    "held_fixes", "set_held_fixes", "reviews_holding", "move_review_head", "review_events",
+    "review_lines_open", "answer_deliveries", "review_items", "review_item", "_review_picks",
+    "_review_abstentions", "clear_review_pick", "set_review_pick", "add_review_item", "edit_review_item",
+    "take_review_item", "move_review_item",
+    # usage (#1027)
+    "usage_wakes", "usage_posts", "usage_wake_times", "usage_span", "usage_exhausted", "usage_reviews",
+    "usage_agents",
+    # the report (#1027)
+    "report_members", "report_tier_events", "report_messages", "report_delivery_priorities",
+    "report_offer_events", "report_delivery_batches", "report_batches", "report_room_events",
+    "report_participant_events", "report_open_deliveries",
     # (end of area D)
 }  # fmt: skip
 
