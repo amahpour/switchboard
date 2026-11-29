@@ -171,7 +171,7 @@ SSO_DONE_PAGE = (
 )
 
 
-def _set_cookie(resp: Response, sid: str, *, secure: bool, name: str = COOKIE_NAME) -> None:
+def _set_cookie(resp: Response, sid: str, *, secure: bool, name: str) -> None:
     """The session cookie. ``secure`` is the web origin's (``state.web_origin.secure``), on every
     call: a refresh without it would replace an https page's Secure cookie with one a plain-http
     request to the same name would carry."""

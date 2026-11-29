@@ -1,4 +1,4 @@
-"""``[web] host_cookies`` (issue #1022, DESIGN.md §30.6): on an https origin, the session, device and
+"""``[web] host_cookies`` (issue #1022, DESIGN.md §30.2): on an https origin, the session, device and
 ceremony cookies are ``__Host-<name>`` cookies (``Secure``, ``Path=/``, no ``Domain``), so a sibling host
 under the same parent domain can't shadow them with a cookie of the same name. Off (the default), and on a
 desktop http origin, every cookie is exactly as it was. Every reader accepts only the name in force.
@@ -163,3 +163,32 @@ def test_the_setting_is_off_by_default_and_takes_only_booleans() -> None:
     for bad in ("true", 1, "yes"):
         with pytest.raises(ConfigError):
             from_dict({"web": {"host_cookies": bad}})
+
+
+def test_the_google_sign_in_binding_cookie_is_a_host_cookie_on_path_root_when_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The one cookie whose path changes: with the setting on, Google sign-in's binding cookie is
+    ``__Host-sb_oidc`` on ``Path=/`` (a ``__Host-`` cookie on the callback's path would be refused by the
+    browser, and Google sign-in would fail), and with it off it stays ``sb_oidc`` on the callback's path."""
+    from fakes.fake_oidc import CLIENT_ID, CLIENT_SECRET
+
+    from switchboard.broker import oidc
+
+    monkeypatch.setenv("SWITCHBOARD_OIDC_CLIENT_ID", CLIENT_ID)
+    monkeypatch.setenv("SWITCHBOARD_OIDC_CLIENT_SECRET", CLIENT_SECRET)
+    for setting, name, path in ((True, "__Host-sb_oidc", "/"), (False, "sb_oidc", oidc.CALLBACK_PATH)):
+        b = broker(setting)
+        try:
+            with client(b) as c:
+                r = c.get("/auth/oidc/start")
+            assert r.status_code == 303, r.text
+            cookies = set_cookies(r)
+            assert name in cookies, cookies
+            attrs = cookies[name][1]
+            assert f"path={path}".lower() in attrs and "secure" in attrs
+            assert not any(a.startswith("domain") for a in attrs)
+            assert ("__Host-sb_oidc" in cookies) is setting
+        finally:
+            b.stop()
+            shutil.rmtree(b.home, ignore_errors=True)

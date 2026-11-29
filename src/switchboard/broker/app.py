@@ -126,7 +126,7 @@ class BrokerState:
 
     @property
     def host_cookies(self) -> bool:
-        """``[web] host_cookies`` (§30.6): ``__Host-`` cookie names, only on an https origin."""
+        """``[web] host_cookies`` (§30.2): ``__Host-`` cookie names, only on an https origin."""
         return self.cfg.web.host_cookies and self.web_origin.secure
 
     def cookie_name(self, name: str) -> str:

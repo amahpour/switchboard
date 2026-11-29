@@ -306,7 +306,7 @@ class NotifyCfg:
 
 @dataclass(frozen=True)
 class WebCfg:
-    """[web] (DESIGN.md §30.6, #1022): ``host_cookies`` names the session, browser-binding and ceremony
+    """[web] (DESIGN.md §30.2, #1022): ``host_cookies`` names the session, browser-binding and ceremony
     cookies ``__Host-<name>`` (``Secure``, ``Path=/``, no ``Domain``) when the origin is https, so a sibling
     host under the same parent domain can't set a cookie of the same name over them. Off by default; it
     does nothing on a desktop http origin, where the browser would refuse a ``__Host-`` cookie."""
