@@ -12,6 +12,7 @@ entered and left in the same task, so one owner task per app does both:
 - ``drain(timeout)`` closes the open WebSockets (1012, as uvicorn's shutdown did), then waits for
   every request and WebSocket admitted before the drain (its lease), up to ``timeout``; what is
   still running then is cancelled and waited for, so none of it reaches the store after it closes.
+  A response it cuts part way is left unfinished, for the server to close its connection.
 - ``close()`` runs the lifespan's cleanup in the owner task: RPC handlers, MCP session ends and the
   meeting task are joined there, before the store closes.
 
@@ -126,15 +127,16 @@ class DrainGate:
                 raise
             if work not in leases.cancelled:
                 raise  # the app's own cancellation, not the drain's: it reaches the server as before
-            # the drain cancelled the work past its timeout: end what it had started, cleanly
+            # the drain cancelled the work past its timeout. A response not started is answered 503, and an
+            # open WebSocket is closed. A response already under way is left unfinished, so the server closes
+            # its connection and the client sees it was cut (#1036): an empty last body would wait on a
+            # client that stopped reading, h11 refuses it under a Content-Length (leaving the connection open
+            # for good, or failing uvicorn's own shutdown on it), and a chunked download would look whole.
             with contextlib.suppress(Exception):
                 if not started:
                     await _refuse(kind, scope, receive, send)
-                elif not finished:
-                    if kind == "http":
-                        await send({"type": "http.response.body", "body": b""})
-                    else:
-                        await send({"type": "websocket.close", "code": WS_SHUTDOWN_CODE})
+                elif not finished and kind == "websocket":
+                    await send({"type": "websocket.close", "code": WS_SHUTDOWN_CODE})
         finally:
             leases.discard(work)
 
