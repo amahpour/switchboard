@@ -107,5 +107,19 @@ def prepare(
 
 
 async def prepare_async(paths: Paths, hostname: str, **kwargs: Callable[..., None] | None) -> PreparedHome:
-    """``prepare`` on a worker thread, so a large migration doesn't hold the host's loop."""
-    return await asyncio.to_thread(lambda: prepare(paths, hostname, **kwargs))  # type: ignore[arg-type]
+    """``prepare`` on a worker thread, so a large migration doesn't hold the host's loop. A thread can't
+    be stopped, so a cancel while it runs doesn't drop what it took: once the thread finishes, the home
+    it prepared is released (its lock first of all), instead of staying locked until the process ends."""
+    work = asyncio.ensure_future(asyncio.to_thread(lambda: prepare(paths, hostname, **kwargs)))  # type: ignore[arg-type]
+    try:
+        return await asyncio.shield(work)
+    except asyncio.CancelledError:
+        work.add_done_callback(_release_if_prepared)
+        raise
+
+
+def _release_if_prepared(work: asyncio.Future[PreparedHome]) -> None:
+    """The cancelled ``prepare_async``'s thread finished: give back the home it prepared. A ``prepare``
+    that failed has released its lock itself."""
+    if not work.cancelled() and work.exception() is None:
+        work.result().release()

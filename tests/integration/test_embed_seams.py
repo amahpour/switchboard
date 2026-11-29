@@ -284,3 +284,33 @@ def test_two_apps_on_one_host_policy_share_the_password_queue(
     assert codes[0] == 429 and codes[1] == 429, codes[:2]
     assert all(c == 403 for c in codes[2:]), set(codes[2:])
     assert host.password_work.open_queued == 0
+
+
+async def test_a_cancelled_prepare_async_gives_the_home_back(tmp_path: Path) -> None:
+    """A host that cancels ``prepare_async`` while its thread still runs (a stop during a long migration)
+    gets the home back once the thread finishes. Before, the PreparedHome the thread returned was dropped,
+    and the home stayed locked until the process exited: the next prepare was refused with HomeBusy."""
+    paths = Paths.from_home(tmp_path / "home")
+    entered, go = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        entered.set()
+        go.wait(10)
+
+    task = asyncio.create_task(homelock.prepare_async(paths, "sb.example.com", after_lock=hold))
+    assert await asyncio.to_thread(entered.wait, 10)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    with pytest.raises(homelock.HomeBusy):  # the thread still holds it
+        homelock.prepare(paths, "sb.example.com")
+    go.set()
+    for _ in range(500):  # the release follows the thread's end: wait for it, never for a set time
+        try:
+            again = homelock.prepare(paths, "sb.example.com")
+        except homelock.HomeBusy:
+            await asyncio.sleep(0.01)
+            continue
+        again.release()
+        return
+    pytest.fail("the cancelled prepare_async never gave the home back")
