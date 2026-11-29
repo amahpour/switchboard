@@ -16,8 +16,13 @@ entered and left in the same task, so one owner task per app does both:
 - ``close()`` runs the lifespan's cleanup in the owner task: RPC handlers, MCP session ends and the
   meeting task are joined there, before the store closes.
 
-``BrokerServer`` (``restarts.py``) is the standalone server's uvicorn with the lifespan off: it
-drives the same runner, so ``switchboard start`` gets the same drain and cleanup.
+Each runner's owner task is named for its app (``switchboard-app:<name>``, the home's directory name
+unless the host gives one), and a drain that has to cancel work says which app it was, so a host with
+several apps knows whose stop is stuck (#1048).
+
+``HostServer`` (``restarts.py``) is uvicorn with the lifespan off, in front of one runner or several:
+the standalone server (``BrokerServer``) is its case of one, so ``switchboard start`` gets the same drain
+and cleanup.
 """
 
 from __future__ import annotations
@@ -43,6 +48,8 @@ CANCEL_WAIT_S = 5.0
 WS_SHUTDOWN_CODE = 1012
 # a WebSocket that arrives during the drain is closed before it is accepted: 1013, try again later
 WS_REFUSED_CODE = 1013
+# the longest app name a runner keeps: it goes into a task's name and log lines
+NAME_MAX = 80
 
 
 class Leases:
@@ -155,11 +162,14 @@ async def _refuse(kind: str, scope: Scope, receive: Receive, send: Send) -> None
 
 class AppRunner:
     """One built app's lifespan, driven from one owner task (module docstring). One runner runs its app
-    once: a host builds a new app (``create_app``) to start a broker again."""
+    once: a host builds a new app (``create_app``) to start a broker again.
 
-    def __init__(self, app: Any) -> None:
+    ``name`` is what the owner task and the logs call the app; the home's directory name by default."""
+
+    def __init__(self, app: Any, name: str | None = None) -> None:
         self.app = app
         self.state: BrokerState = app.state.broker
+        self.name = (name or self.state.paths.home.name or "switchboard")[:NAME_MAX]
         self._owner: asyncio.Task[None] | None = None
         self._release: asyncio.Event | None = None
         self.started = False
@@ -183,7 +193,7 @@ class AppRunner:
                     return
                 raise
 
-        self._owner = asyncio.create_task(own(), name="switchboard-app")
+        self._owner = asyncio.create_task(own(), name=self.task_name)
         try:
             await asyncio.shield(up)
         except asyncio.CancelledError:
@@ -192,6 +202,11 @@ class AppRunner:
             await asyncio.gather(self._owner, return_exceptions=True)
             raise
         self.started = True
+
+    @property
+    def task_name(self) -> str:
+        """The owner task's name: ``switchboard-app:<name>``."""
+        return f"switchboard-app:{self.name}"
 
     def begin_shutdown(self) -> None:
         """Refuse new work and end the open waits (§15). Safe to call more than once."""
@@ -208,7 +223,8 @@ class AppRunner:
         clean = await self.state.leases.wait(timeout)
         if not clean:
             log.warning(
-                "shutdown: %d request(s) still running after %g s; cancelling them",
+                "shutdown: %s: %d request(s) still running after %g s; cancelling them",
+                self.task_name,
                 len(self.state.leases),
                 timeout,
             )
