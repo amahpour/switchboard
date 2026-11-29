@@ -212,6 +212,8 @@ SESSIONS_MAX = 4096  # MCP sessions remembered, each with the token that opened 
 # opened or last opened again; a revoked token's go at once.
 REOPEN_KEEP = 100
 REOPEN_IDLE_S = 30 * 86400.0
+# how long a broker stop waits for the SessionEnds a DELETE left running before it cancels them (#1020)
+ENDING_WAIT_S = 5.0
 # The library's answers to a DELETE that mean its session is gone (§49.2): 200, it ended it
 # (`_handle_delete_request`); 404, it no longer has it (unknown, expired or already terminated). 202 and 204
 # are a session ended in other words. Every other status left the session alive, and the broker keeps it.
@@ -1285,6 +1287,19 @@ class AgentAuth:
                 ending.add_done_callback(self._ending.discard)
         if ending is not None:
             await asyncio.shield(ending)
+
+    async def join_ending(self, timeout: float | None = None) -> None:
+        """Broker stop: wait for the SessionEnds a DELETE left running, up to ``timeout``, then cancel the
+        rest and wait for them, before the store closes (#1020)."""
+        pending = [f for f in self._ending if not f.done()]
+        if not pending:
+            return
+        timeout = ENDING_WAIT_S if timeout is None else timeout
+        _, late = await asyncio.wait(pending, timeout=timeout)
+        for f in late:
+            f.cancel()
+        if late:
+            await asyncio.wait(late, timeout=timeout)
 
     def _library_ended(self, library_id: str) -> bool:
         """Whether the MCP library ended this session (§49.2): its manager no longer holds the ID, or holds a

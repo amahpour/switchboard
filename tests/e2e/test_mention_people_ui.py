@@ -158,6 +158,7 @@ def open_room(page: Page, name: str) -> None:
     """Open a room from the sidebar, the drawer first at phone width (where it is off screen
     while Playwright still calls its rooms visible, so the toggle is what says it is shut)."""
     tab = page.locator(f'#tabs .room[data-room="#{name}"]')
+    tab.or_(page.locator("#rooms-toggle")).filter(visible=True).first.wait_for()  # drawn late (#1042)
     if page.locator("#rooms-toggle").is_visible() and page.locator("#app.nav-open").count() == 0:
         page.click("#rooms-toggle")
     tab.click()
