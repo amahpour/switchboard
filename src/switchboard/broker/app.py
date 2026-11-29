@@ -263,6 +263,7 @@ def create_app(
                 limit,
             )
         con = db.open_db(paths.db)  # a version-1 database is migrated here, after a backup (§27.6)
+        db.ensure_instance_id(con)  # the home's immutable id, made once (§57.3)
         state.store = Store(con, clock)
         state.store.meta_set("passkey_rp_id", web_origin.hostname)
         # public rooms have members since schema 54: once, each person joins the rooms they had used (§63)

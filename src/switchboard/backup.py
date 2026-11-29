@@ -42,6 +42,11 @@ class Restored:
     warning: str
 
 
+# Why a restore from another server needs the flag, and both ways to give it (§57.3).
+ANOTHER_SERVER_ENV = "SWITCHBOARD_RESTORE_FROM_ANOTHER_SERVER"
+ANOTHER_SERVER_FLAG = "--from-another-server"
+
+
 class _DataInfo(tarfile.TarInfo):
     @classmethod
     def fromtarfile(cls, archive: tarfile.TarFile) -> Self:
@@ -113,6 +118,7 @@ def create(paths: Paths, archive: str | os.PathLike) -> Path:
                         raise BackupError("unsupported database schema")
                     store = Store(con)
                     rp_id = store.meta_get("passkey_rp_id")
+                    instance_id = store.instance_id()
                     files = store.backup_files(limit=MEMBERS_MAX) if version >= 40 else []
                     if len(files) + 2 > MEMBERS_MAX:
                         raise BackupError("too many files for one backup archive")
@@ -136,7 +142,14 @@ def create(paths: Paths, archive: str | os.PathLike) -> Path:
                         if hashes[name] != digest:
                             raise BackupError("stored attachment hash changed")
                 manifest = json.dumps(
-                    {"format": 1, "schema": version, "rp_id": rp_id, "counts": counts, "sha256": hashes}
+                    {
+                        "format": 1,
+                        "schema": version,
+                        "rp_id": rp_id,
+                        "instance_id": instance_id,
+                        "counts": counts,
+                        "sha256": hashes,
+                    }
                 ).encode()
                 if len(manifest) > MANIFEST_MAX:
                     raise BackupError("backup manifest is too large")
@@ -156,7 +169,8 @@ def create(paths: Paths, archive: str | os.PathLike) -> Path:
             dest.unlink(missing_ok=True)
 
 
-def _unpack(archive: Path, stage: Path) -> dict[str, Any]:
+def _unpack(archive: Path, stage: Path) -> tuple[dict[str, Any], str | None]:
+    """Verify an archive into ``stage``; returns its manifest and its instance id (None: it has none)."""
     hashes: dict[str, str] = {}
     manifest = None
     with _regular(archive) as source, tarfile.open(fileobj=source, mode="r|", tarinfo=_DataInfo) as tar:
@@ -207,6 +221,10 @@ def _unpack(archive: Path, stage: Path) -> dict[str, Any]:
             or db.row_counts(con, db.tables_of(version)) != manifest.get("counts")
         ):
             raise BackupError("archive database verification failed")
+        instance = Store(con).instance_id()
+        recorded = manifest.get("instance_id")
+        if recorded is not None and recorded != instance:
+            raise BackupError("archive database verification failed")
         files = Store(con).backup_files(limit=MEMBERS_MAX) if version >= 40 else []
         expected = {"switchboard.db"}
         for file_id, size, digest in files:
@@ -218,7 +236,61 @@ def _unpack(archive: Path, stage: Path) -> dict[str, Any]:
             raise BackupError("archive has unreferenced attachment data")
     finally:
         con.close()
-    return manifest
+    return manifest, instance
+
+
+def current_instance_id(paths: Paths) -> str | None:
+    """The id of the home's own database, read without changing it; None for a fresh home or an old one."""
+    if not paths.db.is_file() or paths.db.is_symlink():
+        return None
+    con = db.connect(paths.db, readonly=True)
+    try:
+        return Store(con).instance_id()
+    except sqlite3.Error:
+        return None
+    finally:
+        con.close()
+
+
+def mint_instance_id(paths: Paths) -> None:
+    """A home whose database predates ids gets one before an archive is compared with it, so it is not
+    mistaken for a fresh machine (a CLI restore never goes through the broker's start)."""
+    if not paths.db.is_file() or paths.db.is_symlink():
+        return
+    con = db.connect(paths.db)
+    try:
+        db.ensure_instance_id(con)
+    except sqlite3.Error:
+        pass  # unreadable or not a switchboard database: the comparison then sees no id, as before
+    finally:
+        con.close()
+
+
+def instance_warning(have: str | None, archive: str | None, *, move: bool) -> str:
+    """Refuse an archive from another server unless the operator says this is a move (§57.3)."""
+    if archive is None:
+        return (
+            "This archive has no instance id (it was made before ids were recorded), so it cannot be "
+            "checked to come from this server. Make sure it is the right one."
+        )
+    if have is None or have == archive or move:
+        return ""
+    raise BackupError(
+        "this archive is from another switchboard, not this one: restoring it would bring that "
+        "server's sessions, agent tokens and keys here. If you are moving that server to this "
+        f"machine, restore it again with {ANOTHER_SERVER_FLAG} (or {ANOTHER_SERVER_ENV}=1 for a "
+        "restore at start)"
+    )
+
+
+def _carry_instance_id(stage_db: Path, instance: str) -> None:
+    """An archive without an id keeps this home's id, so the id still never changes."""
+    con = db.connect(stage_db)
+    try:
+        Store(con).meta_set(Store.INSTANCE_KEY, instance)
+        db.checkpoint(con, "TRUNCATE")
+    finally:
+        con.close()
 
 
 def hostname_warning(old: object, hostname: str | None) -> str:
@@ -233,7 +305,9 @@ def hostname_warning(old: object, hostname: str | None) -> str:
     )
 
 
-def _restore_locked(paths: Paths, archive: Path, hostname: str | None) -> Restored:
+def _restore_locked(
+    paths: Paths, archive: Path, hostname: str | None, *, from_another_server: bool = False
+) -> Restored:
     if paths.restore_marker.exists():
         raise BackupError("an interrupted restore needs recovery; see DEPLOY.md Backups before starting")
     if archive.is_symlink():
@@ -246,7 +320,12 @@ def _restore_locked(paths: Paths, archive: Path, hostname: str | None) -> Restor
     with tempfile.TemporaryDirectory(prefix=".restore-", dir=paths.home) as td:
         stage = Path(td)
         (stage / "files").mkdir(mode=0o700)
-        manifest = _unpack(archive, stage)
+        manifest, archive_id = _unpack(archive, stage)
+        mint_instance_id(paths)
+        have = current_instance_id(paths)
+        notice = instance_warning(have, archive_id, move=from_another_server)
+        if archive_id is None and have is not None:
+            _carry_instance_id(stage / "switchboard.db", have)
         _sync_dir(stage / "files")
         previous = Path(tempfile.mkdtemp(prefix="before-restore-", dir=paths.home))
         # A crash anywhere after this durable marker fails closed on the next start. The
@@ -271,7 +350,8 @@ def _restore_locked(paths: Paths, archive: Path, hostname: str | None) -> Restor
         _sync_dir(archive.parent)
         paths.restore_marker.unlink()
         _sync_dir(paths.home)
-        return Restored(previous, hostname_warning(manifest.get("rp_id"), hostname))
+        warning = " ".join(w for w in (hostname_warning(manifest.get("rp_id"), hostname), notice) if w)
+        return Restored(previous, warning)
 
 
 def _sync_dir(path: Path) -> None:
@@ -296,18 +376,24 @@ def _home_lock(paths: Paths) -> Iterator[None]:
         os.close(fd)
 
 
-def restore(paths: Paths, archive: str | os.PathLike, *, hostname: str | None = None) -> Restored:
+def restore(
+    paths: Paths,
+    archive: str | os.PathLike,
+    *,
+    hostname: str | None = None,
+    from_another_server: bool = False,
+) -> Restored:
     """Manual offline restore, under the same exclusive home lock as the broker."""
     try:
         with _home_lock(paths):
-            return _restore_locked(paths, Path(archive), hostname)
+            return _restore_locked(paths, Path(archive), hostname, from_another_server=from_another_server)
     except (OSError, sqlite3.Error, db.SchemaError, tarfile.TarError, ValueError) as e:
         raise BackupError(
             "restore failed verification or I/O; check the archive, permissions and free space"
         ) from e
 
 
-def restore_pending(paths: Paths, hostname: str) -> Restored | None:
+def restore_pending(paths: Paths, hostname: str, *, from_another_server: bool = False) -> Restored | None:
     """Called only by startup under its home lock, before opening the database or listening."""
     if paths.restore_marker.exists():
         raise BackupError("an interrupted restore needs recovery; see DEPLOY.md Backups before starting")
@@ -323,6 +409,6 @@ def restore_pending(paths: Paths, hostname: str) -> Restored | None:
     if not candidates:
         return None
     try:
-        return _restore_locked(paths, candidates[0], hostname)
+        return _restore_locked(paths, candidates[0], hostname, from_another_server=from_another_server)
     except (OSError, sqlite3.Error, db.SchemaError, tarfile.TarError, ValueError) as e:
         raise BackupError("pending restore failed verification or I/O; the broker has not started") from e

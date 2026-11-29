@@ -744,6 +744,11 @@ restores and compares all schema table counts and integrity before starting the 
    `<name>.used`; later restarts ignore it. Older schemas migrate through the normal verified
    migration path at start. Keep the old folder until you have checked the restored broker.
 
+An archive made by a different switchboard (its instance id differs from the home's, which has
+started before) stops the start with a message naming the reason. To move a server onto this
+volume on purpose, set `SWITCHBOARD_RESTORE_FROM_ANOTHER_SERVER=1` for that one start, then
+remove it. A volume that never started has no id and accepts any archive.
+
 On a desktop or Docker host you can apply an archive by hand instead, with the broker stopped:
 
 ```bash
