@@ -104,6 +104,7 @@ class BrokerState:
     claim: ClaimTokens | None = None
     # where the admin's one-time password goes (§32.4): the daemon prints it, an embedder supplies its own
     claim_out: Callable[[str], None] = field(default_factory=lambda: lambda line: None)
+    claim_where: str = ""  # where the daemon's printer put the claim line; empty for any other
     # what this app shares with others in its process (broker/host.py); each app has its own unless given
     host: HostPolicy = field(default_factory=HostPolicy)
     oidc_config: Any = None  # an oidc.OidcConfig from the host; None: no Sign in with Google
@@ -213,6 +214,8 @@ def create_app(
     claim_out: Callable[[str], None] | None = None,
     host: HostPolicy | None = None,
     on_stop: Callable[[], None] | None = None,
+    claim_where: str = "",
+    rpc: bool = True,
 ) -> FastAPI:
     """Build the broker app. It reads no environment and changes nothing about its process (#1019):
     what the daemon reads, it passes in. ``port`` is the real bound TCP port (default cfg.port);
@@ -221,6 +224,8 @@ def create_app(
     ``oidc_config`` is Sign in with Google's settings (§38), used on a public origin;
     ``claim_out`` takes the line with the admin's one-time password (§32.4; nothing without it);
     ``host`` is what apps in one process share (broker/host.py; its own when not given);
+    ``claim_where`` is where the daemon put that line ("on stdout"); the log line says it only then;
+    ``rpc=False`` binds no socket for the person's own CLI (§3.3);
     ``on_stop`` is what ``sys.stop`` asks for (§3.2): the host stops this app, never the process.
     Run it with ``broker.lifecycle.AppRunner``, which also drains it."""
     clock = clock or SystemClock()
@@ -255,6 +260,7 @@ def create_app(
     if claim_out is not None:
         state.claim_out = claim_out
     state.shutdown_cb = on_stop
+    state.claim_where = claim_where
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -344,10 +350,11 @@ def create_app(
             state.files_swept = clock.now()
             state.attachments.sweep()
             state.service.delivery = state.agents
-            state.rpc = RpcServer(paths.sock, state)
-            await state.rpc.start()
-            # its handlers are joined here, after the tasks and before the runner and the store (#1020)
-            stack.push_async_callback(state.rpc.stop)
+            if rpc:
+                state.rpc = RpcServer(paths.sock, state)
+                await state.rpc.start()
+                # its handlers are joined here, after the tasks and before the runner and the store (#1020)
+                stack.push_async_callback(state.rpc.stop)
             stack.push_async_callback(_cancel_tasks, state)
             if test_mode:
                 _write_test_token(state)
@@ -489,7 +496,8 @@ def _owner_start(state: BrokerState, reset_owner: str | None) -> None:
 
 
 def _announce_claim(state: BrokerState) -> None:
-    """One line on stdout (the container's log, which a deploy tool shows): the admin's one-time
+    """One line to ``claim_out`` (the daemon prints it on stdout, the container's log, which a
+    deploy tool shows): the admin's one-time
     password (§32.4), and the same as a link, the password after ``#`` so no server ever
     receives it in a URL. Never through the log (``broker.log`` keeps no secrets); in test
     mode the link also goes to ``run/test-claim-link``, for the suite."""
@@ -508,8 +516,9 @@ def _announce_claim(state: BrokerState) -> None:
     if state.test_mode:
         _write_test_file(state.paths.test_claim_link, url)
     log.warning(
-        "no admin yet: a one-time password is on stdout (it works once, for %d min; a new one each time"
+        "no admin yet: a one-time password %s (it works once, for %d min; a new one each time"
         " it expires, until someone signs in with it)",
+        f"is {state.claim_where}" if state.claim_where else "was announced",
         minutes,
     )
 

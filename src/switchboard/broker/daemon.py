@@ -179,37 +179,38 @@ def run_foreground(
         print(f"switchboard: {e}", file=sys.stderr)
         return 1
     os.umask(0o077)
-    paths.ensure()
+    from switchboard import backup, homelock
     from switchboard.broker import proc
 
-    proc.pin_home_btime(paths)  # before the pidfile records this process's start
-    lock_fd = os.open(paths.lockfile, os.O_RDWR | os.O_CREAT, 0o600)
+    def pin_btime() -> None:
+        proc.pin_home_btime(paths)  # before the pidfile records this process's start
+
+    def restored_note(restored: backup.Restored) -> None:
+        log.warning("restored archive; previous data kept in %s", restored.previous.name)
+        if restored.warning:
+            log.warning("%s", restored.warning)
+            print(f"switchboard: {restored.warning}", file=sys.stderr)
+
+    # The lock, the directories, a pending restore and the database created or migrated (after a
+    # verified backup, DESIGN.md §27.6) happen in homelock.prepare: under the single-instance lock
+    # and before anything listens, with a refusal on stderr (broker.out, which `switchboard start`
+    # shows) and not only in broker.log. The lifespan then finds the database current.
     try:
-        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        os.close(lock_fd)
+        home = homelock.prepare(
+            paths,
+            (public or WebOrigin.local(cfg.port)).hostname,
+            before_lock=pin_btime,
+            after_lock=lambda: setup_logging(paths, stdout=log_stdout),
+            on_restored=restored_note,
+        )
+    except homelock.HomeBusy:
         print("switchboard: another broker already runs from this home", file=sys.stderr)
         return 1
+    except (db.SchemaError, backup.BackupError) as e:
+        log.error("database refused: %s", e)
+        print(f"switchboard: {e}", file=sys.stderr)
+        return 1
     try:
-        setup_logging(paths, stdout=log_stdout)
-        # Create the database, or migrate a version-1 one (after a verified backup,
-        # DESIGN.md §27.6), here: under the single-instance lock and before anything
-        # listens, with a refusal on stderr (broker.out, which `switchboard start`
-        # shows) and not only in broker.log. The lifespan then finds it current.
-        from switchboard import backup
-
-        try:
-            restored = backup.restore_pending(paths, (public or WebOrigin.local(cfg.port)).hostname)
-            if restored:
-                log.warning("restored archive; previous data kept in %s", restored.previous.name)
-                if restored.warning:
-                    log.warning("%s", restored.warning)
-                    print(f"switchboard: {restored.warning}", file=sys.stderr)
-            db.open_db(paths.db).close()
-        except (db.SchemaError, backup.BackupError) as e:
-            log.error("database refused: %s", e)
-            print(f"switchboard: {e}", file=sys.stderr)
-            return 1
         want = cfg.port if port is None else port
         try:
             tcp = loopback_listener(want) if listen == LOOPBACK else tcp_listener(listen, want)
@@ -237,6 +238,7 @@ def run_foreground(
             reset_owner=os.environ.get(RESET_OWNER_ENV) or None,
             oidc_config=oidc_config,
             claim_out=lambda line: print(line, flush=True),
+            claim_where="on stdout",
         )
         server = BrokerServer(
             uvicorn.Config(
@@ -278,7 +280,7 @@ def run_foreground(
                 paths.pidfile.unlink()
             except FileNotFoundError:
                 pass
-        os.close(lock_fd)
+        home.release()
 
 
 # --------------------------------------------------------------------- start

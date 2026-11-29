@@ -340,6 +340,17 @@ A host runs a built app with `broker.lifecycle.AppRunner` and serves its HTTP wi
 - **Joined before the store closes.** `RpcServer.stop` closes the socket and every connection, then waits up to 5 s for the handlers still running (each connection's task, and the long polls), cancels the rest and waits for them. `AgentAuth.join_ending` does the same for the SessionEnds a DELETE left on their own task (§49.2). `MeetingBridge.shutdown` waits up to 20 s for each call to leave, then cancels the calls left and waits for their `finally`, which ends the call's row. Nothing uses the store after `_close_store` closes it; `tests/integration/test_app_lifecycle.py` holds a connection that fails and records any use after close.
 - **`sys.stop`** calls the stop callback the host gave `create_app` (`on_stop`, kept as `BrokerState.shutdown_cb`); it never exits the process itself. The daemon's callback sets uvicorn's `should_exit`, so `switchboard stop` behaves as before; an embedded app with none logs that a stop was asked for and keeps running.
 
+### 3.3 What an embedder gets besides the app (#1038)
+
+Four more seams, so a host can prepare, run and release a home without a private function, a socket or an environment read:
+
+- **The home's lock and preparation** (`homelock.py`). `homelock.prepare(paths, hostname) -> PreparedHome` does what `run_foreground` did before `create_app`, in the same order: `Paths.ensure`, the `before_lock` hook (the daemon pins the home's start time there), the exclusive non-blocking `flock` on `run/broker.lock` (`HomeBusy` when held), the `after_lock` hook (the daemon sets up logging there), a pending restore (`on_restored` is told) and the database created or migrated after a verified backup (§27.6). A refusal (`db.SchemaError`, `backup.BackupError`) propagates with the lock already released. The host calls `PreparedHome.release()` after the app's `close()`, so the lock is held through the drain. `prepare_async` runs it on a worker thread, so a large migration doesn't hold the host's loop. `HomeLock` opens the file with `O_NOFOLLOW` and is the one lock `run_foreground` and an offline restore (`backup.py`) both take.
+- **No RPC socket.** `create_app(..., rpc=False)` binds nothing on `paths.sock`: the CLI finds no broker, as when none runs. The default binds it, as before. A host whose workspaces have no shell users has no use for one per home, and its `sys.stop` could only log.
+- **Settings without the environment.** `Config.explicit(human_name, **fields)` builds a `Config` from the values given: it reads neither the login name nor any `SWITCHBOARD_*` variable, and holds the name to the rule `config.toml`'s is. `config.load` and the CLI are unchanged and still read the environment.
+- **The claim line says where only when it knows.** `create_app(..., claim_where="on stdout")` is the daemon's word for where its `claim_out` printed the one-time password; the log line repeats it ("a one-time password is on stdout"). A host's own callback leaves it out, and the line says the password "was announced".
+
+The password-check queue's bound is the host's too: `HostPolicy.password_work` holds the count of strangers' checks queued (`open_queued`) beside the two semaphores, so N apps on one policy queue `OPEN_CHECKS_MAX` between them, not N times that (§32.4).
+
 ---
 
 ## 4. Data model (SQLite)

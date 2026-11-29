@@ -7,7 +7,6 @@ restored; tar paths, owners and modes are never applied. Configuration stays wit
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import hashlib
 import io
 import json
@@ -284,16 +283,17 @@ def _sync_dir(path: Path) -> None:
 
 @contextlib.contextmanager
 def _home_lock(paths: Paths) -> Iterator[None]:
+    from switchboard.homelock import HomeBusy, HomeLock
+
     paths.ensure()
-    fd = os.open(paths.lockfile, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise BackupError("stop the broker before restoring; its home lock is held") from None
+        lock = HomeLock.acquire(paths)
+    except HomeBusy:
+        raise BackupError("stop the broker before restoring; its home lock is held") from None
+    try:
         yield
     finally:
-        os.close(fd)
+        lock.release()
 
 
 def restore(paths: Paths, archive: str | os.PathLike, *, hostname: str | None = None) -> Restored:

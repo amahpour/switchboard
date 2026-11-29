@@ -1,0 +1,111 @@
+"""The home's lock and its preparation (DESIGN.md §3.3, #1038).
+
+One broker runs from a home at a time, and a restore needs the home to itself: both take the same
+exclusive ``flock`` on ``run/broker.lock`` (``HomeLock``). ``prepare`` is what a broker does to a
+home before it builds its app: the lock, the directories, a pending restore, and the database
+opened and migrated. ``switchboard start`` and a host that embeds apps call the same function; the
+host releases the result after the app's ``close()``, so the lock is held through the drain.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import fcntl
+import logging
+import os
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from switchboard import backup, db
+from switchboard.paths import Paths
+
+log = logging.getLogger("switchboard.home")
+
+
+class HomeBusy(Exception):
+    """Another process (a broker, or a restore) holds this home's lock."""
+
+
+class HomeLock:
+    """The exclusive, non-blocking lock on a home. ``O_NOFOLLOW``: a planted link isn't followed."""
+
+    def __init__(self, fd: int) -> None:
+        self._fd: int | None = fd
+
+    @classmethod
+    def acquire(cls, paths: Paths) -> "HomeLock":
+        fd = os.open(paths.lockfile, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(fd)
+            raise HomeBusy(str(paths.home)) from None
+        except BaseException:
+            os.close(fd)
+            raise
+        return cls(fd)
+
+    @property
+    def held(self) -> bool:
+        return self._fd is not None
+
+    def release(self) -> None:
+        """Free the lock. Safe to call twice."""
+        fd, self._fd = self._fd, None
+        if fd is not None:
+            os.close(fd)
+
+
+@dataclass
+class PreparedHome:
+    """A home that is locked and ready: its database exists and is current. Release it after the
+    app built on it has closed."""
+
+    paths: Paths
+    lock: HomeLock
+    restored: backup.Restored | None = None
+
+    def release(self) -> None:
+        self.lock.release()
+
+    def __enter__(self) -> "PreparedHome":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.release()
+
+
+def prepare(
+    paths: Paths,
+    hostname: str,
+    *,
+    before_lock: Callable[[], None] | None = None,
+    after_lock: Callable[[], None] | None = None,
+    on_restored: Callable[[backup.Restored], None] | None = None,
+) -> PreparedHome:
+    """Take the home's lock and get the home ready, in the daemon's order: ``paths.ensure``,
+    ``before_lock``, the lock (``HomeBusy`` when held), ``after_lock``, a pending restore
+    (``on_restored`` is told), then the database created or migrated (after a verified backup,
+    §27.6). ``db.SchemaError`` and ``backup.BackupError`` propagate with the lock already released.
+    ``hostname`` is the one the broker will answer to (a restore warns when the archive's passkeys
+    belong to another)."""
+    paths.ensure()
+    if before_lock is not None:
+        before_lock()
+    lock = HomeLock.acquire(paths)
+    try:
+        if after_lock is not None:
+            after_lock()
+        restored = backup.restore_pending(paths, hostname)
+        if restored and on_restored is not None:
+            on_restored(restored)
+        db.open_db(paths.db).close()
+    except BaseException:
+        lock.release()
+        raise
+    return PreparedHome(paths, lock, restored)
+
+
+async def prepare_async(paths: Paths, hostname: str, **kwargs: Callable[..., None] | None) -> PreparedHome:
+    """``prepare`` on a worker thread, so a large migration doesn't hold the host's loop."""
+    return await asyncio.to_thread(lambda: prepare(paths, hostname, **kwargs))  # type: ignore[arg-type]

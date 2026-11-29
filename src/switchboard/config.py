@@ -329,6 +329,15 @@ class Config:
     # the retired keys the file had (``section.key``), ignored: reported once when the broker starts
     retired: tuple[str, ...] = ()
 
+    @classmethod
+    def explicit(cls, human_name: str, **fields: Any) -> "Config":
+        """A ``Config`` from the values given, reading neither the environment nor the login name
+        (§3.3, #1038): for a host that builds settings for each home it runs. ``human_name`` is
+        required and checked as ``config.toml``'s is; ``fields`` are ``Config``'s other fields."""
+        if not isinstance(human_name, str) or not SCREEN_NAME_RE.match(human_name):
+            raise ConfigError("human_name must match ^[a-z][a-z0-9_-]{0,23}$")
+        return cls(human_name=human_name, **fields)
+
     def replace(self, **changes: Any) -> "Config":
         return dataclasses.replace(self, **changes)
 
