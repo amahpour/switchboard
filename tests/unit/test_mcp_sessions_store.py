@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import hashlib
-from pathlib import Path
 
 import pytest
 from conftest import FakeClock
+from sqlalchemy import text
 
-from switchboard import db
 from switchboard.broker.agent_http import REOPEN_IDLE_S, REOPEN_KEEP
 from switchboard.models import AgentTokenRow
 from switchboard.store import Store
@@ -18,9 +17,18 @@ def sid_hash(n: int) -> str:
     return hashlib.sha256(f"session-{n}".encode()).hexdigest()
 
 
+pytestmark = pytest.mark.postgres
+
+
 @pytest.fixture
-def store(tmp_path: Path, clock: FakeClock) -> Store:
-    return Store(db.open_db(tmp_path / "y.db"), clock)
+def store(store_on: Store) -> Store:
+    """The store on each engine (``store_on``, DESIGN.md §4.1, #1027)."""
+    return store_on
+
+
+def sessions_of(store: Store, token_id: int) -> int:
+    """How many rows the token has, swept or not."""
+    return int(store.sql.one(text("SELECT COUNT(*) FROM mcp_sessions WHERE token_id=:t"), {"t": token_id})[0])
 
 
 def token(store: Store, n: int = 1) -> AgentTokenRow:
@@ -57,7 +65,7 @@ def test_a_token_keeps_only_its_newest_sessions(store: Store, clock: FakeClock) 
     assert store.mcp_session(mine.id, sid_hash(1), REOPEN_IDLE_S) is None
     assert store.mcp_session(mine.id, sid_hash(2), REOPEN_IDLE_S) is not None
     assert store.mcp_session(mine.id, sid_hash(REOPEN_KEEP + 1), REOPEN_IDLE_S) is not None
-    count = store.con.execute("SELECT COUNT(*) FROM mcp_sessions WHERE token_id=?", (mine.id,)).fetchone()[0]
+    count = sessions_of(store, mine.id)
     assert count == REOPEN_KEEP
     assert store.mcp_session(theirs.id, sid_hash(0), REOPEN_IDLE_S) is not None
 
@@ -69,7 +77,7 @@ def test_a_month_old_session_is_swept_when_a_new_one_opens(store: Store, clock: 
     opened(store, old, 1)
     clock.advance(REOPEN_IDLE_S + 1)
     opened(store, new, 2)
-    left = store.con.execute("SELECT COUNT(*) FROM mcp_sessions WHERE token_id=?", (old.id,)).fetchone()[0]
+    left = sessions_of(store, old.id)
     assert left == 0  # gone with no lookup of it
     assert store.mcp_session(new.id, sid_hash(2), REOPEN_IDLE_S) is not None
 
@@ -111,7 +119,7 @@ def test_a_record_past_its_month_is_not_reopened_even_unswept(store: Store, cloc
     opened(store, mine, 2)
     clock.advance(REOPEN_IDLE_S + 1)
     assert store.mcp_session(mine.id, sid_hash(2), REOPEN_IDLE_S) is None  # just past, never swept
-    left = store.con.execute("SELECT COUNT(*) FROM mcp_sessions WHERE token_id=?", (mine.id,)).fetchone()[0]
+    left = sessions_of(store, mine.id)
     assert left == 1  # session 2 deleted by the lookup; session 1 waits for its own lookup or a sweep
 
 
@@ -152,8 +160,7 @@ def test_a_revoked_tokens_session_is_never_written(store: Store) -> None:
     opened(store, revoked, 1)
     opened(store, live, 2)
     assert store.mcp_session(revoked.id, sid_hash(1), REOPEN_IDLE_S) is None
-    count = store.con.execute("SELECT COUNT(*) FROM mcp_sessions WHERE token_id=?", (revoked.id,)).fetchone()
-    assert count[0] == 0
+    assert sessions_of(store, revoked.id) == 0
     assert store.mcp_session(live.id, sid_hash(2), REOPEN_IDLE_S) is not None
 
 
@@ -164,7 +171,7 @@ def test_a_revoked_tokens_session_is_never_refreshed(store: Store) -> None:
     t = token(store, 1)
     opened(store, t, 1)
     # a revoke that left the row behind, as no revoke path does today: the refresh must not trust that
-    store.con.execute("UPDATE agent_tokens SET revoked_at=1 WHERE id=?", (t.id,))
+    store.sql.run(text("UPDATE agent_tokens SET revoked_at=1 WHERE id=:id"), {"id": t.id})
     before = store.mcp_session(t.id, sid_hash(1), REOPEN_IDLE_S)
     assert before is not None
     assert store.mcp_session_reopened(t.id, sid_hash(1), "2025-06-18") is False

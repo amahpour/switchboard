@@ -261,9 +261,12 @@ def test_registrations_are_limited_per_minute(state: Any, clock: FakeClock) -> N
     assert state.oauth.allow_register()
 
 
-def test_the_client_table_is_capped_and_old_clients_go(store: Store, clock: FakeClock) -> None:
+@pytest.mark.postgres
+def test_the_client_table_is_capped_and_old_clients_go(store_on: Store, clock: FakeClock) -> None:
     """Registered clients are only needed for the few minutes a sign-in takes, so the oldest go past a
-    cap and any past a day. Fails if the table grows without end, drops the newest, or keeps a stale one."""
+    cap and any past a day, on each engine (DESIGN.md §4.1, #1027). Fails if the table grows without end,
+    drops the newest, or keeps a stale one."""
+    store = store_on
     for i in range(7):
         store.oauth_client_add(f"sbc_client{i:04d}", f"c{i}", [REDIRECT], 5, 3600.0)
         clock.advance(1)

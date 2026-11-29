@@ -1,16 +1,15 @@
 """Listener keys' rules (#488, DESIGN.md §49.11) over a store and a clock, with no broker: what a claim
 does, which session a key is for, when it dies. The routes and the headers are in
-``tests/integration/test_listener_keys.py``."""
+``tests/integration/test_listener_keys.py``. The store under them is each engine (DESIGN.md §4.1, #1027)."""
 
 from __future__ import annotations
 
 import hashlib
-from pathlib import Path
 
 import pytest
 from conftest import FakeClock
+from sqlalchemy import text
 
-from switchboard import db
 from switchboard.broker import agent_http, listener_keys
 from switchboard.broker.listener_keys import IDLE_S, MAX_PER_TOKEN, TOUCH_S, ListenerKeys
 from switchboard.models import AgentTokenRow
@@ -28,9 +27,13 @@ def tok(n: int) -> str:
     return hashlib.sha256(f"token{n}".encode()).hexdigest()
 
 
+pytestmark = pytest.mark.postgres
+
+
 @pytest.fixture
-def store(tmp_path: Path, clock: FakeClock) -> Store:
-    return Store(db.open_db(tmp_path / "t.db"), clock)
+def store(store_on: Store) -> Store:
+    """The store on each engine (``store_on``, DESIGN.md §4.1, #1027)."""
+    return store_on
 
 
 @pytest.fixture
@@ -199,7 +202,7 @@ def test_the_oldest_keys_of_a_token_make_room_for_new_ones(
     assert store.listener_key(listener_keys.key_hash(key(0))) is not None
     assert store.listener_key(listener_keys.key_hash(key(100))) is not None
     assert store.listener_key(listener_keys.key_hash(key(900))) is not None
-    count = store.con.execute("SELECT COUNT(*) FROM listener_keys WHERE token_id=?", (t.id,)).fetchone()[0]
+    count = store.sql.one(text("SELECT COUNT(*) FROM listener_keys WHERE token_id=:t"), {"t": t.id})[0]
     assert count == MAX_PER_TOKEN
 
 
@@ -242,7 +245,7 @@ def test_a_connections_every_request_writes_at_most_once_a_minute(
     keys.claim(t, h)
     assert store.listener_key(h)[0].last_used_at > first  # type: ignore[index]
     keys.name_session(t, h, SESSION_A)
-    store.con.execute("UPDATE listener_keys SET session_id=NULL")  # a write the memory doesn't know of
+    store.sql.run(text("UPDATE listener_keys SET session_id=NULL"))  # a write the memory doesn't know of
     keys.name_session(t, h, SESSION_A)  # remembered: not written again
     assert store.listener_key(h)[0].session_id is None  # type: ignore[index]
 

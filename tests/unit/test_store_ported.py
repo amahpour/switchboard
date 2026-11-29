@@ -4,7 +4,9 @@ whole: a ported method runs every statement through ``Store.sql`` and never touc
 on SQLite and fail only there; this finds it on any machine, before a Postgres run.
 
 The list grows with each part of #1018: #1024 ported ``meta``; #1026 rooms, messages (search is part 5),
-people, web sessions and sign-in, with the events, live claims and seen marks those read and write.
+people, web sessions and sign-in, with the events, live claims and seen marks those read and write;
+#1027 the rest: agents and memberships, the delivery engine, tokens, files, boards, reviews, usage and the
+report. What is left on SQLite's connection is ``SQLITE_ONLY``, by name.
 Each method here is run on both engines by the tests marked ``postgres``."""
 
 from __future__ import annotations
@@ -45,6 +47,70 @@ PORTED = {
     "person_rename", "active_agent_names", "agent_name_reserved", "owner_names", "set_names",
     "person_by_email", "retire_one_time", "set_email", "people", "person_add", "person_one_time_password",
     "person_set_password", "person_remove", "person_set_admin", "preferences", "set_preferences",
+    # meetings (#1027)
+    "insert_meeting", "insert_hosted_meeting", "meeting_by_key", "open_hosted_meeting_of",
+    "open_hosted_meetings", "meeting_by_id", "recent_chat_senders", "open_meeting", "open_meetings",
+    "count_open_meetings", "set_meeting_live", "end_meeting",
+    # the home page and pins (#1027)
+    "home_lines", "home_seen_marks", "home_snoozes", "home_snooze", "live_agents", "agent_sessions",
+    "meetings_ended_since", "meeting_lines", "pins", "pin_add", "pin_remove", "active_names",
+    "room_agent_names_ever",
+    # memberships, claims, the coordinator, a member's detail (#1027)
+    "members", "set_call_voice", "claims_elsewhere", "move_claim", "set_held", "set_listen",
+    "count_listen_wake", "set_quiet", "coordinator", "coordinator_of", "set_coordinator",
+    "clear_coordinator", "move_coordinator", "coordinator_uses", "end_membership",
+    "membership_delivery_counts", "member_times", "pending_deliveries", "member_timeline", "offer_senders",
+    "batch_expiry_counts", "count_active_members",
+    # restart, participants, memberships (#1027)
+    "recover_on_start", "get_participant", "find_participant", "upsert_participant", "_update_participant",
+    "update_participant", "set_status", "bump_boundary", "active_participants", "joined_participants",
+    "end_participant", "create_membership", "get_membership", "mark_rules_seen", "active_membership",
+    "active_membership_by_name", "participant_memberships", "last_ended_membership", "room_memberships",
+    "all_active_memberships", "set_join_code", "last_holder_of", "name_used_by_other", "was_kicked",
+    "find_member",
+    # agent tokens
+    "agent_token_add", "agent_tokens_of", "agent_token_for_device", "agent_token_by_id",
+    "agent_token_by_hash", "agent_token_revoke", "agent_token_revoke_id", "agent_token_used",
+    # MCP sessions
+    "mcp_session_opened", "mcp_session", "mcp_session_reopened", "mcp_session_forget",
+    # listener keys
+    "listener_key_claim", "listener_key", "listener_key_used", "listener_key_bind",
+    "listener_key_name_session", "listener_key_name_codex_session",
+    # OAuth clients
+    "oauth_client_add", "oauth_client", "oauth_client_count",
+    # agent avatars
+    "_icon_row", "agent_icon_set", "agent_icon", "agent_icons", "agent_icon_reset",
+    # broker settings
+    "setting_get", "setting_set", "setting_delete", "settings_with_prefix", "settings_replace_prefix",
+    # webhooks
+    "webhook_get", "webhook_people", "webhook_ids", "webhook_set", "_webhook_lane", "webhook_status_set",
+    "webhook_sent_keys", "webhook_keep_sent", "webhook_remove",
+    # files and their grants
+    "file_insert", "file_get", "stored_file_named", "backup_files", "file_ids_of_room", "room_stored_bytes",
+    "grant_insert", "grant_get", "grant_use", "bind_files", "bind_file_refs", "files_by_message",
+    "files_for_message", "file_mark_stored", "delete_file", "files_for_sweep", "delete_expired_grants",
+    # the report's Codex holds; whiteboards
+    "report_codex_hold_count", "board_load", "board_changes", "board_write",
+    # the delivery engine: deliveries, batches and offers, the watchdog (#1027)
+    "pending_items", "visible_items_since", "answers_to", "batch_items", "delivery_state", "deliveries",
+    "unhandled_priority", "question_batch", "batch_has_message", "listened_call_lines", "mark_handled",
+    "handle_items", "in_context_items", "reached_items", "reached_by_others", "requeue",
+    "memberships_with_pending", "watch_items", "last_answer_at", "watchdog_requeue", "watchdog_done",
+    "create_batch", "mark_peer_batch", "get_batch", "offered_batches", "inflight_offer", "mark_posted",
+    "set_batch_times", "confirm_batch", "expire_batch", "_advance_cursor",
+    # review boards (#1027)
+    "review_for_url", "open_reviews", "room_reviews", "open_review", "reopen_review", "set_review",
+    "held_fixes", "set_held_fixes", "reviews_holding", "move_review_head", "review_events",
+    "review_lines_open", "answer_deliveries", "review_items", "review_item", "_review_picks",
+    "_review_abstentions", "clear_review_pick", "set_review_pick", "add_review_item", "edit_review_item",
+    "take_review_item", "move_review_item",
+    # usage (#1027)
+    "usage_wakes", "usage_posts", "usage_wake_times", "usage_span", "usage_exhausted", "usage_reviews",
+    "usage_agents",
+    # the report (#1027)
+    "report_members", "report_tier_events", "report_messages", "report_delivery_priorities",
+    "report_offer_events", "report_delivery_batches", "report_batches", "report_room_events",
+    "report_participant_events", "report_open_deliveries",
 }  # fmt: skip
 
 
@@ -68,8 +134,27 @@ def test_a_ported_method_runs_only_through_the_seam(method: str) -> None:
     assert _touches(method) == []
 
 
+# What still runs on SQLite's own connection after #1027, by name, and why: the constructor, which holds
+# it; deleting a room, which checks the foreign keys with SQLite's PRAGMA and the row counts its backup was
+# made against (backups are part 6); search, FTS5 (part 5); and ping, SQLite's health probe of pragmas (§30.3)
+SQLITE_ONLY = {"__init__", "room_delete_counts", "delete_room", "search", "ping"}
+
+
+def _methods() -> list[str]:
+    return [n for n, v in vars(Store).items() if inspect.isfunction(v)]
+
+
 def test_the_list_names_real_methods_and_an_unported_one_is_caught() -> None:
-    """Every name in the list is a ``Store`` method, and the check sees an unported one (``members``, part
-    4): fails if the AST walk stopped finding ``self.con``."""
+    """Every name in the list is a ``Store`` method, and the check sees an unported one (``search``, part
+    5): fails if the AST walk stopped finding ``self.con``."""
     assert all(callable(getattr(Store, m, None)) for m in PORTED)
-    assert _touches("members") and _touches("delete_room")
+    assert _touches("search") and _touches("delete_room")
+
+
+def test_only_the_sqlite_only_methods_touch_sqlites_connection() -> None:
+    """After #1027 the store touches ``self.con`` or ``db`` only in ``SQLITE_ONLY``: fails when a new
+    method uses SQLite's connection without being named there (it would fail on Postgres), or when one of
+    those is ported and the list still names it."""
+    touching = {m for m in _methods() if _touches(m)}
+    assert touching == SQLITE_ONLY
+    assert not PORTED & SQLITE_ONLY

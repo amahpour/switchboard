@@ -1,6 +1,7 @@
 """The avatars an admin uploaded, in the store (#498, DESIGN.md §29.11): one image per harness and scheme,
 a replacement keeps the table to one row, a reset takes both schemes of one harness away, and the list
-never carries the bytes (a stylesheet and a settings page need only who has one, and its cache key)."""
+never carries the bytes (a stylesheet and a settings page need only who has one, and its cache key). On
+each engine: the bytes are SQLite's BLOB and Postgres's bytea (DESIGN.md §4.1, #1027)."""
 
 from __future__ import annotations
 
@@ -13,10 +14,13 @@ from conftest import FakeClock
 from switchboard import db
 from switchboard.store import Store
 
+pytestmark = pytest.mark.postgres
+
 
 @pytest.fixture
-def store(tmp_path: Path, clock: FakeClock) -> Store:
-    return Store(db.open_db(tmp_path / "t.db"), clock)
+def store(store_on: Store) -> Store:
+    """The store on each engine (``store_on``, DESIGN.md §4.1, #1027)."""
+    return store_on
 
 
 def put(store: Store, harness: str, scheme: str, data: bytes, *, mime: str = "image/png") -> None:

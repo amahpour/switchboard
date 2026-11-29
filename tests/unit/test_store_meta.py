@@ -44,9 +44,10 @@ def test_meta_writes_in_one_transaction_roll_back_together(store_on: Store) -> N
 
 
 def test_an_unported_call_fails_by_name_on_postgres(store_on: Store) -> None:
-    """On Postgres an area not ported yet refuses with the issue's number; on SQLite it works."""
+    """On Postgres a call that is SQLite's alone (SQLITE_ONLY) refuses with the issue's number; on SQLite it
+    works."""
     if store_on.sql.backend == "sqlite":
-        assert store_on.agent_tokens_of(None) == []
+        assert store_on.ping() is None
         return
     with pytest.raises(NotImplementedError, match=r"#1018"):
-        store_on.agent_tokens_of(None)  # agent tokens: part 4 of #1018
+        store_on.ping()  # SQLite's own health probe, never ported (#1027)
