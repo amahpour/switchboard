@@ -154,6 +154,7 @@ $SWITCHBOARD_HOME/                0700
 ```toml
 # human_name = "alice"         # default: your login name, lowercased; "me" if invalid, reserved or an agent-name prefix (dev)
 port = 7419
+# store_url = ""              # §4.1: "" is sqlite:///<home>/switchboard.db; SWITCHBOARD_STORE_URL wins; Postgres refused at start (#1018)
 
 [delivery]
 quiet_s = 3.0
@@ -446,6 +447,16 @@ The engine checks all three before every offer (§8.2).
 - the batch-token HMAC key is regenerated. That is harmless, because every open offer was just expired.
 
 `handled` deliveries older than 7 days may be pruned. Batches are kept for reports.
+
+### 4.1 The store's engine (#1018, #1024)
+
+A second engine, Postgres, is coming as an option (#1018); SQLite stays the default and unchanged. The first part (#1024) is the seam, and nothing a person notices. `store_engine.py` makes one SQLAlchemy 2 Core engine (not the ORM) from a **store URL**: `store_url` in config.toml or `SWITCHBOARD_STORE_URL` (which wins), and by default `sqlite:///<home>/switchboard.db`, exactly the file a home has always had. A SQLite URL must name that file (backups, restore and `switchboard report` read it). The setting accepts `postgresql+psycopg://...` (psycopg 3 is the optional extra `switchboard-chat[postgres]`), and the broker refuses it at start, in `run_foreground` and in the app's lifespan, with "a Postgres store is not supported yet (#1018)", so nobody runs a half-ported store; the message never repeats the URL, which can hold a password.
+
+**SQLite through the engine.** The engine's creator is `db.connect`, so the pragmas, `isolation_level=None` and the busy timeout stay where they were. Its pool holds the one connection and never resets it (no `ROLLBACK` on return), and its dialect is SQLite's minus what it does to a new connection (it would add a `regexp` function and replace SQLite's `floor` with Python's). `db.open_db` takes its connection from the engine and returns the same `sqlite3.Connection` as before, with the same migration and verified `.vN.bak` backup.
+
+**How a statement runs during the port.** The store's unported statements stay as they are: `?` placeholders on `Store.con`. A ported one is a module-level `text()` with named binds (a Core construct where the engines differ) and runs through `Store.sql` (`all`, `one`, `run`, `tx`). On SQLite, `SQLiteStatements` compiles it once with SQLite's dialect (cached by its text and its binds' types; a typed bind converts as SQLAlchemy would; an expanding bind, an `IN` list, is refused until an area needs one) and runs the compiled `?` string on that same connection, so ported and unported statements share one connection and one `db.tx` transaction, at the same speed; SQLAlchemy's own `Connection` is not used there, because its transaction bookkeeping would commit or roll back `db.tx`'s `BEGIN IMMEDIATE` behind its back. On Postgres, `PostgresStatements` runs it on one SQLAlchemy `Connection`, and `Store.con` is `store_engine.Unported`, which refuses every use by name, so an unported call fails loudly and never sends SQLite's SQL to Postgres. Rows read by name and by position on both. The tables ported so far are declared in `db.METADATA` (today `meta`); `tests/unit/test_store_engine.py` holds each to SQLite's DDL. Later parts move the schema to that MetaData with an Alembic baseline, port the statements area by area, and run the whole suite on Postgres.
+
+Tests: `tests/unit/test_store_engine.py` (the URL's checks, the default file, the connection identical to `db.connect`'s, one transaction across ported and unported statements, the start's refusal in `run_foreground` and the lifespan); `tests/unit/test_store_meta.py`, marked `postgres`, runs the ported `meta` area through the `store_on` fixture: on SQLite in every run, and on Postgres too when `SWITCHBOARD_TEST_POSTGRES_URL` is set, as CI's `postgres` job does.
 
 ---
 

@@ -29,6 +29,16 @@ dependencies = [
     "cryptography==50.0.1",
     "truststore==0.10.4",
     "httpx==0.28.1",  # the meeting talker's model client (meeting/talker.py, §52.11)
+    # store_engine.py's compile cache reads three private attributes (TextClause._bindparams,
+    # TypeEngine._isnull, SQLCompiler._bind_processors): check them when this pin moves
+    "sqlalchemy==2.1.8",  # the store's one engine, Core only (store_engine.py, §4.1, #1018)
+]
+
+[project.optional-dependencies]
+# Postgres as the store (#1018): the driver comes only with this extra, so a SQLite home pulls in no
+# database server code. `pip install 'switchboard-chat[postgres]'`; not usable at start until #1018 is done.
+postgres = [
+    "psycopg[binary]==3.3.8",
 ]
 
 [project.urls]
@@ -106,6 +116,7 @@ markers = [
     "perf: strict timing targets (run once per milestone commit)",
     "e2e: the web UI in a real browser through Playwright, tests/e2e (opt-in: -m e2e; needs `playwright install chromium`)",
     "compat: the newest plugin against a real broker of the oldest release of its major, tests/compat/test_oldest_release.py (opt-in: -m compat; needs the release tag, run offline)",
+    "postgres: a store area ported to Postgres (#1018): runs on SQLite always, and on Postgres too with SWITCHBOARD_TEST_POSTGRES_URL set (the store_on fixture)",
     "image: the container image behind a TLS proxy, tests/image (opt-in: -m image; needs Docker and Playwright's Chromium)",
 ]
 # pytest-split's per-test durations, which balance CI's shards (CONTRIBUTING.md, "Shards in CI")

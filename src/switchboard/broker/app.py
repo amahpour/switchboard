@@ -18,7 +18,7 @@ from typing import Any
 
 from fastapi import FastAPI
 
-from switchboard import db
+from switchboard import db, store_engine
 from switchboard.adapters import build_adapters
 from switchboard.adapters.base import waits_over_client_limit
 from switchboard.broker import agent_http, call_http, listener_keys, oauth, oidc, web, webhook
@@ -262,6 +262,7 @@ def create_app(
                 asked,
                 limit,
             )
+        store_engine.check_start(cfg.store_url, paths.db)  # SQLite only, until #1018 is done (§4.1)
         con = db.open_db(paths.db)  # a version-1 database is migrated here, after a backup (§27.6)
         db.ensure_instance_id(con)  # the home's immutable id, made once (§57.3)
         state.store = Store(con, clock)
