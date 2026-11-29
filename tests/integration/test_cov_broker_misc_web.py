@@ -190,6 +190,7 @@ def ws_endpoint(hub: Hub) -> Any:
         store=types.SimpleNamespace(web_session_person=lambda h: None),  # the owner's session (§32)
         cfg=types.SimpleNamespace(human_name="alice"),
         hosted=False,  # a desktop broker: no people frame on connecting or leaving (#354)
+        cookie_name=lambda name: name,  # the desktop's plain names (§30.1)
     )
     app = FastAPI()
     webmod.install(app, state)  # type: ignore[arg-type]

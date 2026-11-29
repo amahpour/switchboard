@@ -377,7 +377,7 @@ def test_fit_batch_cuts_a_lone_oversized_item_and_marks_it_partial() -> None:
     f = fit([item(1, 2, text="<" * 1500)], 5000)
     assert [i.message_id for i in f.items] == [1] and f.partial == {1} and f.limits[1] < 1500
     t = rendered(f)
-    assert len(t) <= 5000 and "more chars; read() shows full" in t
+    assert len(t) <= 5000 and "more chars; read(" in t and "shows it whole" in t
     # cut: pending once confirmed, like a stub (read() shows the rest), but shown in part
     assert envelope.inline_flags(f.items, True, f.partial) == [(1, envelope.INLINE_CUT)]
     assert envelope.inline_flags([item(2, 1)], False) == [(2, envelope.STUB)]

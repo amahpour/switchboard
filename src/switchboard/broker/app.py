@@ -124,6 +124,15 @@ class BrokerState:
         """Behind a public URL (§30): people sign in with a password or a passkey (§32)."""
         return self.web_origin is not None and self.web_origin.public
 
+    @property
+    def host_cookies(self) -> bool:
+        """``[web] host_cookies`` (§30.2): ``__Host-`` cookie names, only on an https origin."""
+        return self.cfg.web.host_cookies and self.web_origin.secure
+
+    def cookie_name(self, name: str) -> str:
+        """The name a cookie is set and read under: every reader accepts only this one."""
+        return "__Host-" + name if self.host_cookies else name
+
     def unclaimed(self) -> bool:
         """No owner yet: nobody claimed this broker and it has no passkey."""
         return self.store.owner_handle() is None and self.store.passkey_count() == 0
@@ -255,6 +264,7 @@ def create_app(
             )
         store_engine.check_start(cfg.store_url, paths.db)  # SQLite only, until #1018 is done (§4.1)
         con = db.open_db(paths.db)  # a version-1 database is migrated here, after a backup (§27.6)
+        db.ensure_instance_id(con)  # the home's immutable id, made once (§57.3)
         state.store = Store(con, clock)
         state.store.meta_set("passkey_rp_id", web_origin.hostname)
         # public rooms have members since schema 54: once, each person joins the rooms they had used (§63)
