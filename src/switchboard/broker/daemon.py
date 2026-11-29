@@ -168,7 +168,8 @@ def run_foreground(
 ) -> int:
     import uvicorn
 
-    from switchboard.broker.app import create_app, default_peer_policy
+    from switchboard.broker import oidc
+    from switchboard.broker.app import RESET_OWNER_ENV, create_app, default_peer_policy
 
     listen = cfg.listen if listen is None else listen
     public_url = cfg.public_url if public_url is None else public_url
@@ -204,13 +205,19 @@ def run_foreground(
             print(f"switchboard: {e}", file=sys.stderr)
             return 1
         try:
-            restored = backup.restore_pending(paths, (public or WebOrigin.local(cfg.port)).hostname)
+            restored = backup.restore_pending(
+                paths,
+                (public or WebOrigin.local(cfg.port)).hostname,
+                from_another_server=os.environ.get(backup.ANOTHER_SERVER_ENV) == "1",
+            )
             if restored:
                 log.warning("restored archive; previous data kept in %s", restored.previous.name)
                 if restored.warning:
                     log.warning("%s", restored.warning)
                     print(f"switchboard: {restored.warning}", file=sys.stderr)
-            db.open_db(paths.db).close()
+            con = db.open_db(paths.db)
+            db.ensure_instance_id(con)
+            con.close()
         except (db.SchemaError, backup.BackupError) as e:
             log.error("database refused: %s", e)
             print(f"switchboard: {e}", file=sys.stderr)
@@ -224,8 +231,24 @@ def run_foreground(
         actual = tcp.getsockname()[1]
         origin = public or WebOrigin.local(actual)
         _write_pidfile(paths)
+        # what the app may not read itself (#1019): the environment, and where the admin's one-time
+        # password goes. Both are read here, once, for the one broker this process runs.
+        oidc_config = None
+        if origin.public:
+            try:
+                oidc_config = oidc.from_env()
+            except ValueError as e:
+                log.warning("Sign in with Google is off: %s", e)
         app = create_app(
-            paths, cfg, default_peer_policy(cfg, test_trust_uds), test_mode, port=actual, web_origin=origin
+            paths,
+            cfg,
+            default_peer_policy(cfg, test_trust_uds),
+            test_mode,
+            port=actual,
+            web_origin=origin,
+            reset_owner=os.environ.get(RESET_OWNER_ENV) or None,
+            oidc_config=oidc_config,
+            claim_out=lambda line: print(line, flush=True),
         )
         server = BrokerServer(
             uvicorn.Config(

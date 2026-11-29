@@ -16,6 +16,8 @@ pytestmark = pytest.mark.e2e
 
 def open_board(page: Page) -> Any:
     icon = page.get_by_role("button", name="Whiteboard", exact=True)
+    # the header draws late: wait for the icon or the phone's More button before choosing (#1042)
+    icon.or_(page.locator("#room-more")).filter(visible=True).first.wait_for()
     if icon.is_visible():
         icon.click()
     else:  # a phone: the header's icon is a row of the More sheet
