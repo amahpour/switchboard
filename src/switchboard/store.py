@@ -1,13 +1,14 @@
 """Store: every SQL statement switchboard runs (DESIGN.md §4). Nothing else touches SQL.
 
 A ported statement is a module-level ``text()`` with named binds (a ``PerEngine`` where the engines'
-SQL differs) run through ``Store.sql`` on either engine; the rest are ``?`` statements on ``Store.con``,
-SQLite's connection, until #1018 ports them (§4.1). Ported so far: meta (#1024); rooms, messages (not
-search), people, web sessions and sign-in, with the events, live claims and seen marks they touch (#1026).
+SQL differs) run through ``Store.sql`` on either engine (§4.1): meta (#1024); rooms, messages, people,
+web sessions and sign-in (#1026); agents, memberships, the delivery engine, tokens, files, whiteboards,
+review boards, usage and the report (#1027). Only SQLite's own maintenance still uses ``?`` statements on
+``Store.con``, SQLite's connection: search (FTS5, part 5), deleting a room (its foreign-key pragma and
+backup counts, part 6) and ``ping`` (``SQLITE_ONLY`` in ``tests/unit/test_store_ported.py``).
 
 The broker is the only writer. It calls the store synchronously on its event loop; every write is
-wrapped in a transaction: ``Store.sql.tx()`` for a ported method, ``db.tx`` for the rest, which on SQLite
-are the same ``BEGIN IMMEDIATE``.
+wrapped in a transaction: ``Store.sql.tx()``, which on SQLite is ``db.tx``'s ``BEGIN IMMEDIATE``.
 """
 
 from __future__ import annotations
@@ -123,7 +124,7 @@ PING_BUSY_MS = 500  # how long a /readyz probe waits for a lock another process 
 
 
 # The store's ported statements (§4.1, #1024): ``text()`` with named binds, run through ``Store.sql`` on
-# either engine. The rest still use ``?`` on ``Store.con``, SQLite's connection, until #1018 ports them.
+# either engine. Only search, deleting a room and ``ping`` still use ``?`` on ``Store.con``, SQLite's own.
 META_GET = text("SELECT value FROM meta WHERE key=:key")
 META_SET = text(
     "INSERT INTO meta(key, value) VALUES(:key, :value) ON CONFLICT(key) DO UPDATE SET value=excluded.value"
