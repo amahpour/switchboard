@@ -299,12 +299,15 @@ async def test_the_members_frame_is_unchanged(broker: InProcBroker) -> None:
         rows = broker.web.get("/api/rooms/build/members").json()["members"]  # type: ignore[attr-defined]
         assert set(rows[0]) == MEMBER_KEYS - {
             "joined_at",
+            "client_name",  # a claim a cloud connection made: the Inspector's, not the broadcast's (#1083)
+            "client_version",
             "held_at",
             "status_at",
             "status_src",
             "last_seen",
             "last_seen_what",
         }
+        assert "client_name" not in rows[0] and "client_version" not in rows[0]
 
 
 def test_last_seen_names_the_newest_sign_of_life() -> None:

@@ -573,13 +573,14 @@
 
   // The avatar a member or message shows (#1072): the slot the broker names for a cloud agent whose connector
   // sign-in was Claude's, else its harness. Only the picture: every other use of the harness is unchanged.
+  // Nothing an agent sends picks it, so the client name it reports (``shown_as``) is not read here (#1083).
   function avatarOf(o) {
     if (o && o.avatar && Object.hasOwn(HARNESS, o.avatar)) return o.avatar;
-    return o && o.shown_as === 'claude' ? 'claude' : o && o.harness;
+    return o && o.harness;
   }
   function harnessOf(h) { return HARNESS[h] || HARNESS.unknown; }
-  // a member's label (#1083): a cloud connection whose client name is Claude Code's shows as Claude Code. Label and
-  // tile only: its tier stays cloud, pull only
+  // a member's label (#1083): a cloud connection whose client name is Claude Code's shows as Claude Code. The text
+  // only: its tile is still avatarOf's, and its tier stays cloud, pull only
   function labelOf(m) { return harnessOf(m && m.shown_as === 'claude' ? 'claude' : m && m.harness)[1]; }
 
   function mq(q) {
@@ -3124,7 +3125,7 @@
     const what = dm.last_seen_what === 'seen' ? 'status' : dm.last_seen_what;
     fact(dl, 'Last seen', has(dm.last_seen) ? seenAt(dm.last_seen) + (what ? ' · ' + what : '') : '—');
     // what a cloud connection said its client is (#1083): a claim, shown so a person can see it
-    if (m.client_name) fact(dl, 'Client', m.client_name + (m.client_version ? ' ' + m.client_version : ''));
+    if (dm.client_name) fact(dl, 'Client', dm.client_name + (dm.client_version ? ' ' + dm.client_version : ''));
     const queued = m.queued || 0;
     const queueList = el('ol', 'insp-queue' + (ui.queueOpen && queued ? '' : ' hidden'));
     queueList.id = 'insp-queue';

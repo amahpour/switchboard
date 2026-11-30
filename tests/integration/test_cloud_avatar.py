@@ -186,11 +186,17 @@ def test_a_cloud_connection_whose_client_is_claude_code_shows_as_claude_code(
     post(build, token, "cc-1", client="claude-code")
     post(build, typed_token(build, "typed-2"), "other-1", client="Cursor-lookalike")
     cc, other = one_member(web, "cc-1"), one_member(web, "other-1")
-    assert (cc["shown_as"], cc["client_name"], cc["client_version"]) == ("claude", "claude-code", "1.0")
+    assert cc["shown_as"] == "claude" and other["shown_as"] is None
+    # the client it reported goes to the Inspector's detail, never into the broadcast members list
+    client_keys = {"client_name", "client_version"}
+    assert not client_keys & set(cc) and not client_keys & set(other)
+    # and the tile stays #1072's: a token made in Settings keeps the cloud tile whatever its client says
     assert cc["harness"] == "cloud" and cc["tier"] == "cloud" and cc.get("avatar") is None
-    assert other["shown_as"] is None and other["client_name"] == "Cursor-lookalike"
     detail = web.get("/api/rooms/build/members/cc-1").json()["member"]
-    assert detail["client_name"] == "claude-code" and detail["shown_as"] == "claude"
+    got = (detail["client_name"], detail["client_version"], detail["shown_as"])
+    assert got == ("claude-code", "1.0", "claude")
+    other_detail = web.get("/api/rooms/build/members/other-1").json()["member"]
+    assert other_detail["client_name"] == "Cursor-lookalike"
 
 
 def test_a_client_name_is_cut_and_never_makes_a_cloud_agent_more_than_one(
@@ -200,7 +206,8 @@ def test_a_client_name_is_cut_and_never_makes_a_cloud_agent_more_than_one(
     starts with Claude Code's still isn't Claude Code's. Fails if the cut is missing or a prefix matches."""
     post(build, typed_token(build, "typed"), "long-1", client="claude-code" + "x" * 200)
     m = one_member(web, "long-1")
-    assert len(m["client_name"]) == 80 and m["shown_as"] is None and m["tier"] == "cloud"
+    detail = web.get("/api/rooms/build/members/long-1").json()["member"]
+    assert len(detail["client_name"]) == 80 and m["shown_as"] is None and m["tier"] == "cloud"
 
 
 def test_who_text_says_unread_for_a_cloud_agent_not_a_poke(build: InProcBroker, web: httpx.Client) -> None:

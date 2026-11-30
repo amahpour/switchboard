@@ -226,11 +226,9 @@ def _member_dict(m: Member) -> dict[str, Any]:
         "inflight": m.inflight,
         "parked": m.parked,
         "parked_reason": m.parked_reason,
-        # a cloud agent's waiting messages, neutral (§8.5, §49.16), and the client it said it is (a claim);
-        # ``shown_as`` is "claude" for a Claude Code name: label and tile only
+        # a cloud agent's waiting messages, neutral (§8.5, §49.16); ``shown_as`` is "claude" for a Claude Code
+        # client name: the text label only, never the tile. The client name and version stay in the detail
         "unread_note": m.unread_note,
-        "client_name": m.client_name,
-        "client_version": m.client_version,
         "shown_as": m.shown_as,
         # the member's device (§49.1): '' only for a scripted test agent
         "host": m.host,
@@ -906,6 +904,9 @@ class RoomService:
                 # scrubbed here too: the Inspector shows it in full, in a note box
                 "parked_reason": _text(m.parked_reason, 200),
                 "joined_at": m.joined_at,
+                # what a cloud connection said its client is (a claim, #1083): the detail's only
+                "client_name": m.client_name,
+                "client_version": m.client_version,
                 "held_at": t.get("held_at"),
                 "status_at": t.get("status_at"),
                 "status_src": _text(t.get("status_src"), 40),

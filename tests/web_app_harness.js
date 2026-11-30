@@ -791,9 +791,12 @@ const SCENARIOS = {
         routine: { at: TS, ok: true, result: 'started', broken: null } },
       { ...cloud, name: 'broken-1', queued: 1, unread_note: '1 unread: its routine wake stopped',
         routine: { at: TS, ok: false, result: 'failed', broken: 'the routine was removed' } },
-      { ...cloud, name: 'cc-1', queued: 0, client_name: 'claude-code', client_version: '2.1.0', shown_as: 'claude' },
+      { ...cloud, name: 'cc-1', queued: 0, shown_as: 'claude' },  // a token made in Settings: no avatar slot
     ];
     const { w, ws } = await buildRoom(members);
+    // the client it reported is in the detail only, never in the members frame (#1083)
+    w.server.details['build/cc-1'] = { room: '#build', session: { id: null, why: 'x' }, queued: [], timeline: [],
+      member: { ...members[3], client_name: 'claude-code', client_version: '2.1.0' } };
     const rows = {};
     const lis = findAll(w.$('buddy-list'), function (n) { return n.tag === 'li'; });
     for (const m of members) rows[m.name] = lis.filter(function (n) { return n.textContent.indexOf(m.name) > -1; }).map(function (n) { return n.textContent; }).join('|');

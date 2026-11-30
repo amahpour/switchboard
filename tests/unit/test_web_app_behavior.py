@@ -297,8 +297,10 @@ def test_the_members_list_keeps_every_flag() -> None:
 def test_a_cloud_agent_is_never_parked_in_members_and_a_claude_code_connector_shows_as_claude_code() -> None:
     """Members says a cloud agent's waiting messages as a neutral "N unread" line, never "Parked" or "needs a
     poke", warns (only then) when its routine wake stopped, and shows a connection whose client is Claude
-    Code's as Claude Code, with its tile and the reported client in the Inspector (#1083). Fails if the page
-    words it as a poke, if the stopped wake is silent, or if the label and tile stay "Cloud agent"/CL."""
+    Code's as Claude Code, with the reported client in the Inspector (#1083). Its tile stays the cloud tile
+    (#1072: nothing an agent sends picks its avatar). Fails if the page words it as a poke, if the stopped
+    wake is silent, if the label stays "Cloud agent", if ``shown_as`` reaches the tile, or if the Client row
+    reads the members frame instead of the detail."""
     out = run("cloud_members")
     rows = out["rows"]
     assert "2 unread: it reads when you ask it to" in rows["pull-1"] and "Cloud agent" in rows["pull-1"]
@@ -308,7 +310,7 @@ def test_a_cloud_agent_is_never_parked_in_members_and_a_claude_code_connector_sh
     assert "Routine wake stopped" not in rows["wake-1"]
     assert "Claude Code" in rows["cc-1"] and "Cloud agent" not in rows["cc-1"]
     assert "poke" not in out["buddies"] and "Parked" not in out["buddies"]
-    assert out["avatars"].count(":h-claude") == 1 and out["avatars"].count("CL:h-cloud") == 3, out["avatars"]
+    assert out["avatars"].count(":h-claude") == 0 and out["avatars"].count("CL:h-cloud") == 4, out["avatars"]
     assert "Client" in out["inspector"] and "claude-code 2.1.0" in out["inspector"]
     assert "Claude Code" in out["inspector"] and "Cloud agent" not in out["inspector"]
 
