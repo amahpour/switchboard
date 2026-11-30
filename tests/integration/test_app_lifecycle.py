@@ -30,6 +30,7 @@ import uvicorn
 from conftest import InProcBroker, cookie_of, ws_connect
 from fakes.fake_agent import FakeAgent
 from fakes.fake_joinly import FakeJoinly, tiny_png
+from pg_suite import raw_db
 from starlette.responses import FileResponse
 from websockets.exceptions import ConnectionClosed, WebSocketException
 
@@ -318,8 +319,9 @@ def test_a_start_that_fails_halfway_releases_what_it_had(
 
     tasks = asyncio.run(go())
     assert tasks and all(t.done() for t in tasks)
-    with pytest.raises(sqlite3.ProgrammingError):
-        state.store.con.execute("select 1")
+    if state.store.backend == "sqlite":  # on Postgres, Opened.close() disposes of the engine
+        with pytest.raises(sqlite3.ProgrammingError):
+            state.store.con.execute("select 1")
     assert not Paths.from_home(tmp_home).sock.exists()
     assert state.host.calls.total() == 0 and not state.host.calls._counters
     monkeypatch.setattr(app_mod.webhook, "Notifier", real)
@@ -566,7 +568,7 @@ def test_a_call_still_running_at_a_stop_has_its_end_written_once_before_the_stor
         joinly.release_join()
         joinly.stop()
     assert host.late == [], f"the store was used after it closed: {host.late}"
-    con = sqlite3.connect(host.paths.db)
+    con = raw_db(host.paths.db)  # the stopped home's database, on either engine
     try:
         rows = con.execute("SELECT id, state FROM meetings").fetchall()
         notices = [t for (t,) in con.execute("SELECT text FROM messages WHERE kind = 'notice'")]
@@ -703,7 +705,7 @@ def test_a_live_calls_speech_snapshot_and_line_still_going_at_a_stop_touch_no_st
     finally:
         host.end()
     assert host.late == [], f"the store was used after it closed: {host.late}"
-    con = sqlite3.connect(host.paths.db)
+    con = raw_db(host.paths.db)  # the stopped home's database, on either engine
     try:
         rows = con.execute("SELECT id, state FROM meetings").fetchall()
         notices = [t for (t,) in con.execute("SELECT text FROM messages WHERE kind = 'notice'")]

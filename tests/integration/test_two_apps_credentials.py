@@ -35,12 +35,14 @@ from dataclasses import dataclass
 from typing import Any
 
 import httpx
+import pg_suite
 import pytest
 import tmp_homes
 import uvicorn
 from conftest import make_tmp_home
 from fakes.fake_authenticator import SoftAuthenticator
 from fakes.fake_oidc import CLIENT_ID, CLIENT_SECRET, FakeIssuer
+from pg_suite import raw
 from test_agents_http import Codex, sse_result
 from test_agents_http_claude import HOOK
 from test_listener_keys import SignedIn
@@ -663,7 +665,14 @@ CASES: list[Case] = [
         present_oidc,
         lambda m: (made_up(), m[1] + "x", m[2]),
     ),
-    Case("backup download id", mint_backup, present_backup, lambda _: secrets.token_hex(16)),
+    Case(
+        "backup download id",
+        mint_backup,
+        present_backup,
+        lambda _: secrets.token_hex(16),
+        # a Postgres store refuses a backup before it mints anything (§4.4); the `test` job runs this case
+        skip="a backup archives SQLite's file; a Postgres store refuses it" if pg_suite.ON else None,
+    ),
     # not kept: a restart ends every call (§54), and its key with it
     Case("hosted-call key", mint_call_key, present_call_key, lambda _: "sbc_" + secrets.token_hex(32)),
     Case(
@@ -694,16 +703,38 @@ UNCHECKED_COLUMNS = {
 
 def snapshot(side: Side) -> dict[str, list[tuple[Any, ...]]]:
     def read() -> dict[str, list[tuple[Any, ...]]]:
-        con = side.state.store.con
-        names = [r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+        store = side.state.store
+        con = raw(store)  # SQLite's connection, or the Postgres store's own (tests/pg_suite.py)
+        sqlite = store.backend == "sqlite"
+        if sqlite:
+            names = [r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+        else:
+            names = [
+                r[0]
+                for r in con.execute(
+                    "SELECT table_name FROM information_schema.tables"
+                    " WHERE table_schema = current_schema() AND table_type = 'BASE TABLE'"
+                )
+            ]
         out = {}
         for n in names:
             if n in UNCHECKED_TABLES or n.startswith("messages_fts"):
                 continue
             skip = UNCHECKED_COLUMNS.get(n, set())
-            cols = [c[1] for c in con.execute(f'PRAGMA table_info("{n}")') if c[1] not in skip]
+            if sqlite:
+                every = [c[1] for c in con.execute(f'PRAGMA table_info("{n}")')]
+            else:
+                every = [
+                    c[0]
+                    for c in con.execute(
+                        "SELECT column_name FROM information_schema.columns"
+                        " WHERE table_schema = current_schema() AND table_name = ? ORDER BY ordinal_position",
+                        (n,),
+                    )
+                ]
+            cols = [c for c in every if c not in skip]
             listed = ", ".join(f'"{c}"' for c in cols)
-            rows = con.execute(f'SELECT {listed} FROM "{n}"')  # noqa: S608 (names from sqlite_master)
+            rows = con.execute(f'SELECT {listed} FROM "{n}"')  # noqa: S608 (names from the catalogue)
             out[n] = sorted((tuple(r) for r in rows), key=repr)
         return out
 
