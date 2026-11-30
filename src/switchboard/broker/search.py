@@ -15,6 +15,7 @@ from collections import deque
 from typing import Any
 
 from switchboard import search
+from switchboard.broker import cloud_agents
 from switchboard.broker.service import ServiceError
 from switchboard.clock import Clock
 from switchboard.models import InvalidName, Room, normalize_room, split_closed
@@ -69,6 +70,12 @@ def visible_rooms(state: Any, viewer: int) -> list[Room]:
     return opened + closed
 
 
+def _avatar(avatars: dict[tuple[int, str], str], h: dict[str, Any], kind: str) -> dict[str, str]:
+    """A cloud agent's avatar on its hit (#1072), present only when it has one."""
+    got = avatars.get((h["room_id"], str(h["sender_name"]).casefold())) if kind == "agent" else None
+    return {"avatar": got} if got else {}
+
+
 def run(
     state: Any,
     viewer: int,
@@ -117,6 +124,8 @@ def run(
         count=cursor is None,
     )
     hits = []
+    cloud = [h["room_id"] for h in got["hits"] if h["sender_harness"] == cloud_agents.HARNESS]
+    avatars = cloud_agents.avatars_by_name(state.store, sorted(set(cloud))) if cloud else {}
     for h in got["hits"]:
         r = by_id[h["room_id"]]
         text, marks = search.parse_snippet(h["snippet"], nonce)
@@ -131,6 +140,7 @@ def run(
                 "from": h["sender_name"],
                 "kind": kind,
                 "harness": h["sender_harness"] if kind == "agent" else None,
+                **_avatar(avatars, h, kind),
                 "host": h["host"],
                 "call": h["sender_kind"] == "meeting",
                 "ts": h["ts"],

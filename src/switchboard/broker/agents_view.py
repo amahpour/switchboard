@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from switchboard.broker import cloud_agents
 from switchboard.delivery import rules
 from switchboard.envelope import clean
 from switchboard.models import Room
@@ -94,6 +95,11 @@ def build(state: Any, rooms: list[Room], now: float) -> dict[str, Any]:
                 "id": pid,
                 "name": first["screen_name"],
                 "harness": first["harness"],
+                **(
+                    {"_membership": first["membership_id"]}
+                    if first["harness"] == cloud_agents.HARNESS
+                    else {}
+                ),
                 "owner": owners[key],
                 "host": first["host"],
                 "state": st,

@@ -493,7 +493,8 @@ def shoot_cloud_avatar(browser: Any, out: Path, world: Any) -> None:
     """#1072: a room with two cloud agents, ``claude-chat`` on a token Claude's connector signed in to
     (``claude.ai``) and ``typed-chat`` on one made in Settings. Members and the log without and with an
     uploaded Claude icon (drawn in ``badge``, nobody's logo): ``cloud-avatar-{built-in,upload}-{light,dark}``
-    on a desktop and ``-phone-light`` (the log). The upload is reset after."""
+    on a desktop and ``-phone-light`` (the log), and Home's agent rows
+    ``cloud-avatar-home-{light,dark,phone-light}``. The upload is reset after."""
     from pg_suite import raw
     from playwright.sync_api import expect
     from ui_world import wait_js
@@ -566,7 +567,31 @@ def shoot_cloud_avatar(browser: Any, out: Path, world: Any) -> None:
             finally:
                 ctx.close()
 
+    def home_shots(stem: str) -> None:
+        for size, scheme, tag in (
+            (DESKTOP, "light", "light"),
+            (DESKTOP, "dark", "dark"),
+            (PHONE, "light", "phone-light"),
+        ):
+            ctx = browser.new_context(**base, **size, color_scheme=scheme)
+            ctx.set_default_timeout(WAIT_MS)
+            try:
+                page = ctx.new_page()
+                sign_in(page, b)
+                if not page.locator("#home-nav").is_visible():
+                    page.click("#rooms-toggle")
+                page.click("#home-nav")
+                if page.locator("#app.nav-open").count():
+                    page.keyboard.press("Escape")
+                typed_row = page.locator("#home .agent-row", has_text="typed-chat")
+                expect(typed_row).to_have_count(1, timeout=WAIT_MS)
+                page.locator("#home .agent-row", has_text="claude-chat").scroll_into_view_if_needed()
+                shot(page, out, f"{stem}-{tag}.png")
+            finally:
+                ctx.close()
+
     room_shots("cloud-avatar-built-in")
+    home_shots("cloud-avatar-home")
     for scheme, args in (
         ("light", ((250, 215, 190), (200, 95, 60), "bars")),
         ("dark", ((70, 40, 30), (30, 16, 12), "bars")),

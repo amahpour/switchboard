@@ -101,3 +101,68 @@ def test_the_avatar_table_is_claude_ais_only() -> None:
     assert cloud_agents.avatar_for(None) is None
     for host in ("claude.com", "Claude.ai", "claude.ai:8443", "x.claude.ai", ""):
         assert cloud_agents.avatar_for(host) is None, host
+
+
+# ---- the pages that list agents outside a room (#1072): Home, Usage and search
+def two_agents(build: InProcBroker) -> None:
+    """``claude-1`` on a token Claude's connector signed in to, ``typed-1`` on one made in Settings."""
+    post(build, signin_token(build, "claude-chat", "claude.ai"), "claude-1")
+    post(build, typed_token(build, "typed"), "typed-1")
+
+
+def test_home_shows_the_claude_avatar_on_a_cloud_agents_cards_and_rows(
+    build: InProcBroker, web: httpx.Client
+) -> None:
+    """Home's finished-turn cards and its agent rows say ``avatar: claude`` for the Claude cloud agent and
+    carry no key at all for the one made in Settings, whose harness stays ``cloud``. Fails if Home still sends
+    only the harness (the page then draws the cloud tile), or if the helper key leaks into the frame."""
+    two_agents(build)
+    page = web.get("/api/home").json()
+    turns = {c["who"]: c for c in page["done"] if c["kind"] == "turn"}
+    assert set(turns) == {"claude-1", "typed-1"}
+    assert turns["claude-1"]["avatar"] == "claude" and turns["claude-1"]["harness"] == "cloud"
+    assert "avatar" not in turns["typed-1"]
+    rows = {a["name"]: a for a in page["agents"]}
+    assert rows["claude-1"]["avatar"] == "claude" and rows["claude-1"]["harness"] == "cloud"
+    assert "avatar" not in rows["typed-1"]
+    for c in [*page["done"], *page["agents"], *page["live"]]:
+        assert "_membership" not in c
+
+
+def test_the_usage_page_shows_the_claude_avatar_on_a_cloud_agents_row(
+    build: InProcBroker, web: httpx.Client
+) -> None:
+    """The usage page's agent rows (posts in the window) carry ``avatar`` for the Claude cloud agent only.
+    Fails if the rows keep the harness alone."""
+    two_agents(build)
+    rows = {a["name"]: a for a in web.get("/api/usage").json()["agents"]}
+    assert rows["claude-1"]["avatar"] == "claude" and rows["claude-1"]["harness"] == "cloud"
+    assert "avatar" not in rows["typed-1"]
+
+
+def test_a_search_hit_of_a_claude_cloud_agent_carries_the_avatar(
+    build: InProcBroker, web: httpx.Client
+) -> None:
+    """A hit on an agent's line has ``avatar`` for the Claude cloud agent and no key for the other. Fails
+    if search sends only the harness."""
+    two_agents(build)
+    hits = {h["from"]: h for h in web.get("/api/search", params={"q": "hello"}).json()["hits"]}
+    assert hits["claude-1"]["avatar"] == "claude" and hits["claude-1"]["harness"] == "cloud"
+    assert "avatar" not in hits["typed-1"]
+
+
+def test_the_tokens_of_many_agents_are_looked_up_in_one_query(build: InProcBroker) -> None:
+    """``cloud_signed_in_from`` reads every token with one ``IN`` query, not one query per token."""
+    for i in range(3):
+        post(build, signin_token(build, f"claude-chat-{i}", "claude.ai"), f"claude-{i}")
+    store = build.state.store
+    ids = [m.membership_id for m in store.members(store.get_room("#build").id)]
+    seen: list[str] = []
+    original = store.sql.all
+    store.sql.all = lambda stmt, *a, **k: (seen.append(str(stmt)), original(stmt, *a, **k))[1]  # type: ignore[method-assign]
+    try:
+        got = build.on_loop(lambda: store.cloud_signed_in_from(ids))
+    finally:
+        store.sql.all = original  # type: ignore[method-assign]
+    assert sorted(got.values()) == ["claude.ai"] * 3
+    assert sum("FROM agent_tokens" in s for s in seen) == 1

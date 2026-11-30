@@ -19,7 +19,7 @@ import re
 from typing import Any
 
 from switchboard import notify, reviews
-from switchboard.broker import agents_view
+from switchboard.broker import agents_view, cloud_agents
 from switchboard.broker.service import ServiceError, is_member
 from switchboard.envelope import clean
 from switchboard.models import Message, Room
@@ -87,6 +87,14 @@ def addressed_to(m: Message, me: str, parent_from_me: bool) -> bool:
     return m.sender_kind != "human" and parent_from_me
 
 
+def _cloud_key(m: Message) -> dict[str, int]:
+    """The membership of a cloud agent's message, for ``cloud_agents.attach_avatars`` to turn into an avatar
+    (#1072): nothing for anyone else."""
+    if m.sender_harness == cloud_agents.HARNESS and m.sender_membership_id is not None:
+        return {"_membership": m.sender_membership_id}
+    return {}
+
+
 def _question_cards(me: str, room: Room, questions: list[tuple[Message, bool]]) -> list[dict[str, Any]]:
     """The newest message addressed to ``me`` in ``room`` that they have not answered since, with how
     many more are waiting under it. Saying anything in the room answers all of them. ``questions`` is
@@ -104,6 +112,7 @@ def _question_cards(me: str, room: Room, questions: list[tuple[Message, bool]]) 
             "from": m.sender_name,
             "from_kind": m.sender_kind,
             "harness": m.sender_harness,
+            **_cloud_key(m),
             "host": m.sender_host,
             "text": _question_text(m.text, me),
             "ts": m.ts,
@@ -221,6 +230,7 @@ def _done_turns(room: Room, done: list[Message]) -> list[dict[str, Any]]:
             "slug": room.slug,
             "who": m.sender_name,
             "harness": m.sender_harness,
+            **_cloud_key(m),
             "ts": m.ts,
             "id": m.id,
             "text": _first_line(m.text, 140),
@@ -292,6 +302,7 @@ def _live(
                 "slug": room.slug,
                 "agent": m["screen_name"],
                 "harness": m["harness"],
+                **({"_membership": m["membership_id"]} if m["harness"] == cloud_agents.HARNESS else {}),
                 "host": m["host"],
                 "busy": m["status"] == "busy",
                 "note": clean(m["status_line"] or "")[:TITLE_MAX],
@@ -425,7 +436,7 @@ def build(state: Any, name: str, person_id: int | None, admin: bool) -> dict[str
     waiting.sort(key=lambda c: -c["ts"])
     done.sort(key=lambda c: -c["ts"])
     live.sort(key=lambda c: (c["kind"] != "call", c["room"], c.get("agent", "")))
-    return {
+    page = {
         "now": now,
         "since": since,
         "waiting": waiting[:WAITING_MAX],
@@ -435,3 +446,8 @@ def build(state: Any, name: str, person_id: int | None, admin: bool) -> dict[str
         "live": live[:LIVE_MAX],
         **agents_view.build(state, rooms, now),  # every agent session, once, in the rooms they see (§55.9)
     }
+    # a cloud agent's avatar, for what is shown (#1072): one lookup, from its token, never from the agent
+    cloud_agents.attach_avatars(
+        state.service, [*page["waiting"], *page["done"], *page["live"], *page["agents"]]
+    )
+    return page

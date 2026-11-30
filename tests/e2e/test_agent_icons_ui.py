@@ -798,6 +798,17 @@ def test_a_claude_cloud_agent_shows_the_claude_avatar_and_another_keeps_the_clou
         assert avatar.evaluate(PIXEL) is None
 
 
+def test_home_shows_a_claude_cloud_agents_avatar_and_another_keeps_the_cloud_tile(ui: UI) -> None:
+    """Home's agent rows draw the Claude tile (``h-claude``) for a cloud agent on a token Claude's connector
+    signed in to, and the cloud tile for one made in Settings. Fails if Home draws the harness only."""
+    add_cloud_agents(ui.world, "cloud-home")
+    page = ui.open()
+    page.click("#home-nav")
+    row = lambda name: page.locator("#home .agent-row", has_text=name).locator(".home-av").first  # noqa: E731
+    expect(row("from-claude")).to_have_class(re.compile(r"\bh-claude\b"))
+    expect(row("typed")).to_have_class(re.compile(r"\bh-cloud\b"))
+
+
 def test_the_claude_row_says_its_icon_also_shows_for_claudes_cloud_agents(ui: UI) -> None:
     """Settings → Appearance → Agent icons says, on Claude's row only, that its icon is shown for Claude's
     cloud agents too. Fails if the note is missing or is on another row."""

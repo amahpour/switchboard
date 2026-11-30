@@ -17,6 +17,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from switchboard import review_stats, store_open
+from switchboard.broker import cloud_agents
 from switchboard.models import Room
 from switchboard.store import Store
 from switchboard.usage import daily, earlier, parse_offset, shape, window_starts
@@ -68,4 +69,19 @@ def counts_on(store: Store, rooms: Sequence[Room], offset_raw: str | None) -> di
         today_start=today,
         week_start=week,
     )
+    _avatars(store, rooms, page)
     return page
+
+
+def _avatars(store: Store, rooms: Sequence[Room], page: dict[str, Any]) -> None:
+    """A cloud agent's avatar on its rows, the agents' and the reviewers' (#1072, §29.11): present only when
+    has one, from the token's connector sign-in and nothing the agent sent."""
+    cloud = [r.id for r in rooms if isinstance(r, Room)]
+    by_name = {r.name: r.id for r in rooms if isinstance(r, Room)}
+    avatars = cloud_agents.avatars_by_name(store, cloud) if cloud else {}
+    if not avatars:
+        return
+    for row in [*page["agents"], *page["reviews"]["agents"]]:
+        got = avatars.get((by_name.get(row["room"], -1), str(row["name"]).casefold()))
+        if got and row["harness"] == cloud_agents.HARNESS:
+            row["avatar"] = got

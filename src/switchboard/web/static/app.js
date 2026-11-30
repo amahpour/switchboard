@@ -573,7 +573,7 @@
 
   // The avatar a member or message shows (#1072): the slot the broker names for a cloud agent whose connector
   // sign-in was Claude's, else its harness. Only the picture: every other use of the harness is unchanged.
-  function avatarOf(o) { return o && o.avatar && HARNESS[o.avatar] ? o.avatar : o && o.harness; }
+  function avatarOf(o) { return o && o.avatar && Object.hasOwn(HARNESS, o.avatar) ? o.avatar : o && o.harness; }
   function harnessOf(h) { return HARNESS[h] || HARNESS.unknown; }
 
   function mq(q) {
@@ -9140,7 +9140,7 @@
       a.setAttribute('aria-hidden', 'true');
       return a;
     }
-    return avatar(c.from_kind === 'human' ? null : c.harness, c.from_kind === 'human' ? 'human' : 'agent',
+    return avatar(c.from_kind === 'human' ? null : avatarOf(c), c.from_kind === 'human' ? 'human' : 'agent',
       c.from || c.agent || c.who, 'home-av');
   }
 
@@ -9502,7 +9502,7 @@
       rooms.append(go);
     }
     body.append(rooms);
-    row.append(avatar(a.harness, 'agent', a.name, 'home-av'), body);
+    row.append(avatar(avatarOf(a), 'agent', a.name, 'home-av'), body);
     li.append(row);
     return li;
   }
@@ -11383,7 +11383,7 @@
         rooms.append(usageJump(r));
       });
       text.append(rooms);
-      who.append(avatar(a.harness, 'agent', a.name), text);
+      who.append(avatar(avatarOf(a), 'agent', a.name), text);
       const track = el('span', 'usage-hbar');
       track.setAttribute('aria-hidden', 'true');
       const fill = el('span', 'usage-hbar-fill');
@@ -11428,7 +11428,7 @@
       const text = el('div', 'usage-agent-text');
       text.append(el('span', 'usage-agent-name', label(r.name, r.host) + ' · ' + harnessOf(r.harness)[1]),
         el('span', 'usage-muted', plural(r.raised, 'finding', 'findings')));
-      who.append(avatar(r.harness, 'agent', r.name), text);
+      who.append(avatar(avatarOf(r), 'agent', r.name), text);
       const stack = el('span', 'usage-stack');
       const words = r.confirmed + ' held up, ' + r.dropped + ' dropped, ' + open + ' still open';
       stack.setAttribute('role', 'img');
