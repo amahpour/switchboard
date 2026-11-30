@@ -33,6 +33,10 @@ SECRET = "the quick secret text 7f3a"  # a message body that must never appear i
 MEMBER_KEYS = {
     "plugin_state",  # "" or current, major, unknown: how its major compares to the server's (#789, #850)
     "plugin_version",  # the X.Y.Z its plugin reported, parsed strictly, or None
+    "unread_note",  # a cloud agent's waiting messages, neutral (#1083)
+    "client_name",  # what a cloud connection said its client is, a claim (#1083)
+    "client_version",
+    "shown_as",  # "claude" when that client is Claude Code: label and tile only (#1083)
     "plugin_note",  # one server-written sentence with the harness's update command, or ""
     "voice",  # the Kokoro voice its @call lines are spoken in: the pinned one, else its default (#713)
     "voice_pinned",  # whether a person pinned it
@@ -57,10 +61,6 @@ MEMBER_KEYS = {
     "inflight",
     "parked",
     "parked_reason",
-    "unread_note",  # a cloud agent's waiting messages as a neutral line (§49.16); None for every other member
-    "client_name",  # the client a cloud agent's call said it is (a claim); None for every other member
-    "client_version",
-    "shown_as",  # "claude" for a cloud agent whose client is Claude Code: label and tile only; else None
     "host",
     "owner",  # whose agent it is, by display name, or None (#496): a name, never an email or text
     "joined_at",
