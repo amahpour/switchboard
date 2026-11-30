@@ -2,8 +2,9 @@
 the name it joins with.
 
 The clients are the plain Streamable-HTTP MCP client of ``test_cloud_agents`` (``Cloud``): each ``start()`` is
-a new MCP connection, as a reconnect, a new chat or a new routine run is. Nothing a client sends about itself
-picks an agent: only a join does, for the connection it came on.
+a new MCP connection, as a reconnect, a new chat or a new routine run is. Nothing a client says about itself
+(``clientInfo``, headers, ``_meta``) picks an agent. A join names the agent of the connection it came on, and
+a call's own ``screen_name`` names one of its token's agents for that call (#1068).
 """
 
 from __future__ import annotations
@@ -141,10 +142,10 @@ def test_a_call_before_joining_is_the_tokens_only_agent_and_refused_once_it_has_
     build: InProcBroker,
 ) -> None:
     """A connection that hasn't joined and names no agent (#1068) acts as the token's one agent when it has
-    exactly one, and is refused,
-    with words that say to join with its name first, once the token has two; a connection that joined is
-    still its own agent. ``rooms()`` names no agent and still answers. Fails if an unjoined connection is
-    taken for one of several agents (a guess), or a token's only agent can't be reached without a join."""
+    exactly one, and is refused, with words that say to join with its name first, once the token has two; a
+    connection that joined is still its own agent. ``rooms()`` names no agent and still answers. Fails if an
+    unjoined connection is taken for one of several agents (a guess), or a token's only agent can't be reached
+    without a join."""
     token = make_token(build, "phone-chat", cloud=True)
     chat = Cloud(build, token).start()
     try:

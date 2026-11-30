@@ -566,8 +566,7 @@ class HttpTools:
         self.input_uses = InputUses(state.clock)
         self.input_session: ContextVar[str | None] = ContextVar("switchboard_input_session", default=None)
         # a cloud call's own ``screen_name``, cut and normalized, taken out of its arguments by
-        # ``InputIdentity``
-        # (#1068): None when the call carried none, "" when it carried one that is no name
+        # ``InputIdentity`` (#1068): None when the call carried none, "" when it carried one that is no name
         self.cloud_screen_name: ContextVar[str | None] = ContextVar(
             "switchboard_cloud_screen_name", default=None
         )
@@ -701,12 +700,11 @@ class HttpTools:
         return HttpConn(next(self._ids), host, agent)
 
     def _cloud_name(self, token: AgentTokenRow, sid: str | None) -> str | None:
-        """The agent a cloud token's call is (#1064, #1068): the name the call passes, if it is one of
-        the token's
-        agents now (a name it doesn't have is None, and never falls back, so the call is refused and changes
-        nothing); else the name its connection joined as; else the token's one agent; else None. Claude's
-        connector may keep no MCP session, so a call has to be able to name its agent. That adds no power: any
-        connection of the token can already become any of its agents by joining with the name."""
+        """The agent a cloud token's call is (#1064, #1068): the name the call passes, if it is one of the
+        token's agents now (a name it doesn't have is None, and never falls back, so the call is refused and
+        changes nothing); else the name its connection joined as; else the token's one agent; else None.
+        Claude's connector may keep no MCP session, so a call has to be able to name its agent. That adds no
+        power: any connection of the token can already become any of its agents by joining with the name."""
         agents = self.state.store.cloud_agents_of(cloud.token_prefix(token.device, token.id))
         said = self.cloud_screen_name.get()
         if said is not None:
@@ -1954,9 +1952,9 @@ class InputIdentity(Middleware):
     async def on_list_tools(self, context: Any, call_next: Any) -> Any:
         listed = await call_next(context)
         if self._cloud():
-            # a cloud agent has no wait() (§49.16, #1061): it isn't offered.
-            # Every other tool but join takes the
-            # agent's name (#1068): a connector may keep no MCP session, so each call says which agent it is.
+            # a cloud agent has no wait() (§49.16, #1061): it isn't offered. Every other tool but join takes
+            # the agent's name (#1068): a connector may keep no MCP session, so each call says which agent
+            # it is.
             return [
                 t if t.name == "join" else self._with_screen_name(t)
                 for t in listed
@@ -1972,9 +1970,8 @@ class InputIdentity(Middleware):
         if context.message.name == "wait" and self._cloud():
             return refusal(cloud_agents.NO_WAIT)
         if self._cloud() and context.message.name != "join":
-            # a cloud call names its own agent (#1068): the argument is taken out before validation and
-            # read by
-            # ``prime`` as a claim to be checked against the token's agents, as ``join`` checks a name
+            # a cloud call names its own agent (#1068): the argument is taken out before validation and read
+            # by ``prime`` as a claim to be checked against the token's agents, as ``join`` checks a name
             args = dict(context.message.arguments or {})
             if "screen_name" in args:
                 raw = args.pop("screen_name")

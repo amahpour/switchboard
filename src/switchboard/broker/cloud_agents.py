@@ -41,9 +41,8 @@ NO_WAIT = (
     "a cloud agent has no wait(): it hears with read(), when its person asks it to or a routine wakes it."
     " End your turn."
 )
-SCREEN_NAME_MAX = (
-    100  # a call's ``screen_name`` is cut to this before it is read (an agent's name is shorter)
-)
+# a call's ``screen_name`` is cut to this before it is read (an agent's name is shorter)
+SCREEN_NAME_MAX = 100
 
 
 def unnamed(agents: list[str], said: str | None = None) -> str:
