@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from switchboard.adapters import adapter_for, build_adapters
+from switchboard.adapters import adapter_for, build_adapters, cloud
 from switchboard.adapters.cloud import CloudAdapter
 from switchboard.broker import cloud_agents
 from switchboard.config import Config
@@ -70,14 +70,24 @@ def test_it_has_no_wait_cap_and_its_guidance_says_read() -> None:
     assert 'read("#build")' in text and "wait(" not in text
 
 
-def test_its_session_is_its_token_and_nothing_else() -> None:
-    """The session key is made only from ``token-<id>``: a thread id, an MCP session id or no id at all is
-    refused. Fails if a cloud agent's identity could come from anything its client sends."""
+def test_its_session_is_its_token_and_its_name_and_nothing_else() -> None:
+    """The session key is made only from ``token-<id>:<name>`` (#1064), the name a screen name: the token
+    alone, a thread id, an MCP session id, a name that isn't one or no id at all is refused. Fails if a cloud
+    agent's identity could come from anything else its client sends, or one token could be only one agent."""
     a = CloudAdapter(CFG)
-    assert a.session_key("phone-chat", "token-3") == "cloud@phone-chat:token-3"
-    for bad in (None, "", "token-0", "token-x", "00000000-0000-4000-8000-0000000000a1", "token-3 ", "s-1"):
+    assert a.session_key("phone-chat", "token-3:builder") == "cloud@phone-chat:token-3:builder"
+    assert cloud.thread(3, "chat") == "token-3:chat"
+    assert cloud.token_prefix("phone-chat", 3) == "cloud@phone-chat:token-3:"
+    assert cloud.name_of("cloud@phone-chat:token-3:builder") == "builder"
+    assert cloud.name_of("cloud@phone-chat:token-3") is None
+    bad_names = ("token-3", "token-3:", "token-3:Builder", "token-3:1x", "token-3:a b", "token-3:" + "a" * 25)
+    uuid = "00000000-0000-4000-8000-0000000000a1"
+    for bad in (None, "", "token-0:x", "token-x:x", uuid, "s-1", *bad_names):
         with pytest.raises(ValueError):
             a.session_key("phone-chat", bad)
+    for name in ("", "Builder", "a:b", "a" * 25):
+        with pytest.raises(ValueError):
+            cloud.thread(3, name)
 
 
 class Settings:

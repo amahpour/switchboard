@@ -39,9 +39,9 @@ class World:
         )
         self.cloud = Cloud(b, self.token).start()
 
-    def save(self, url: str = URL, token: str = TOKEN) -> httpx.Response:
+    def save(self, url: str = URL, token: str = TOKEN, agent: str = "helper") -> httpx.Response:
         return self.web.put(
-            f"/api/agent-tokens/{self.tid}/wake",
+            f"/api/agent-tokens/{self.tid}/agents/{agent}/wake",
             json={"url": url, "token": token},
             headers=self.b.write_headers(),
         )
@@ -53,9 +53,10 @@ class World:
     def say(self, text: str) -> int:
         return int(self.b.call("human.say", {"room": "#build", "text": text})["id"])
 
-    def wake(self) -> dict[str, Any]:
+    def wake(self, agent: str = "helper") -> dict[str, Any]:
         tokens = self.web.get("/api/agent-tokens").json()["tokens"]
-        return next(t for t in tokens if t["id"] == self.tid)["wake"]
+        agents = next(t for t in tokens if t["id"] == self.tid)["agents"]
+        return next(a for a in agents if a["name"] == agent)["wake"]
 
 
 @pytest.fixture
@@ -341,7 +342,7 @@ def test_the_token_is_never_shown_logged_or_stored_in_a_message_and_revoking_rem
     assert db.count(TOKEN) == 1  # its own row, and nowhere else (no event, no message)
     revoked = w.web.post(f"/api/agent-tokens/{w.tid}/revoke", json={}, headers=w.b.write_headers())
     assert revoked.status_code == 200
-    assert w.b.on_loop(w.b.state.store.routine_wake_get, w.tid) is None
+    assert w.b.on_loop(w.b.state.store.routine_wake_get, w.tid, "helper") is None
     assert TOKEN not in stored_text(w.b.state.paths.db)
 
 
@@ -383,9 +384,9 @@ def test_a_bad_save_is_refused(world: World, body: dict[str, Any]) -> None:
     """A body without both fields, with another field, a URL that is not exactly a fire URL, or a token that
     does not pass is a 400 and saves nothing. Fails if a near miss is stored."""
     w = world
-    r = w.web.put(f"/api/agent-tokens/{w.tid}/wake", json=body, headers=w.b.write_headers())
+    r = w.web.put(f"/api/agent-tokens/{w.tid}/agents/helper/wake", json=body, headers=w.b.write_headers())
     assert r.status_code == 400
-    assert w.b.on_loop(w.b.state.store.routine_wake_get, w.tid) is None
+    assert w.b.on_loop(w.b.state.store.routine_wake_get, w.tid, "helper") is None
 
 
 def test_a_coding_agents_token_takes_no_wake_and_remove_clears_it(world: World) -> None:
@@ -394,16 +395,15 @@ def test_a_coding_agents_token_takes_no_wake_and_remove_clears_it(world: World) 
     w = world
     coding = w.web.post("/api/agent-tokens", json={"device": "laptop"}, headers=w.b.write_headers()).json()
     r = w.web.put(
-        f"/api/agent-tokens/{coding['id']}/wake",
+        f"/api/agent-tokens/{coding['id']}/agents/helper/wake",
         json={"url": URL, "token": TOKEN},
         headers=w.b.write_headers(),
     )
     assert r.status_code == 404
-    assert "wake" not in next(
-        t for t in w.web.get("/api/agent-tokens").json()["tokens"] if t["id"] == coding["id"]
-    )
+    listed = next(t for t in w.web.get("/api/agent-tokens").json()["tokens"] if t["id"] == coding["id"])
+    assert "wake" not in listed and "agents" not in listed
     w.save()
-    gone = w.web.delete(f"/api/agent-tokens/{w.tid}/wake", headers=w.b.write_headers())
+    gone = w.web.delete(f"/api/agent-tokens/{w.tid}/agents/helper/wake", headers=w.b.write_headers())
     assert gone.status_code == 200 and gone.json() == {"set": False}
     assert TOKEN not in stored_text(w.b.state.paths.db)
 
@@ -419,16 +419,23 @@ def test_only_the_tokens_own_person_sets_or_removes_its_wake() -> None:
         admin_switch(b, True)
         r = alice.post("/api/agent-tokens", {"device": "alice-chat", "cloud": True})
         assert r.status_code == 200, r.text
-        tid = r.json()["id"]
+        tid, token = r.json()["id"], r.json()["token"]
+        b.call("room.create", {"name": "#build"})
+        assert alice.post("/api/rooms/build/command", {"text": "/room cloud on"}).status_code == 200
+        chat = Cloud(b, token)
+        chat.c = httpx.Client(base_url=b.base, timeout=30.0, headers={"host": "sb.example.com"})
+        assert chat.start().call("join", room="#build", screen_name="helper")["ok"]
+        chat.close()
         body = {"url": URL, "token": TOKEN}
-        got = bob.c.request("PUT", f"/api/agent-tokens/{tid}/wake", json=body, headers=bob.headers(True))
+        path = f"/api/agent-tokens/{tid}/agents/helper/wake"
+        got = bob.c.request("PUT", path, json=body, headers=bob.headers(True))
         assert got.status_code == 404
-        assert b.on_loop(b.state.store.routine_wake_get, tid) is None
-        mine = alice.c.request("PUT", f"/api/agent-tokens/{tid}/wake", json=body, headers=alice.headers(True))
+        assert b.on_loop(b.state.store.routine_wake_get, tid, "helper") is None
+        mine = alice.c.request("PUT", path, json=body, headers=alice.headers(True))
         assert mine.status_code == 200, mine.text
-        gone = bob.c.request("DELETE", f"/api/agent-tokens/{tid}/wake", headers=bob.headers(True))
+        gone = bob.c.request("DELETE", path, headers=bob.headers(True))
         assert gone.status_code == 404
-        assert b.on_loop(b.state.store.routine_wake_get, tid) is not None
+        assert b.on_loop(b.state.store.routine_wake_get, tid, "helper") is not None
     finally:
         bob.close()
         alice.close()

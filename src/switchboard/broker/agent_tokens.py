@@ -12,7 +12,8 @@ locally (#380).
   last five minutes (§31.6). Revoking one, or removing its person, only takes access away and
   needs no check.
 - A cloud agent's token (§49.16, #1054) is made the same way with ``cloud`` ticked, only while an admin has
-  cloud agents on. It is only ever a cloud agent's: no hook route, listener key or hosted call takes it.
+  cloud agents on. It is only ever a cloud agent's: no hook route, listener key or hosted call takes it. It
+  may be up to five named agents (#1064), which its row lists; revoking it ends them all.
 - A browser sign-in (§49.9, #386) makes the same token: ``make_signin`` is ``make`` for an agent that
   proved itself with OAuth. It is one live token per device like any other, listed beside the
   typed ones with the name the agent gave itself, and revoked the same way. One that answered to an
@@ -26,6 +27,7 @@ import re
 import secrets
 from typing import TYPE_CHECKING, Any
 
+from switchboard.adapters import cloud
 from switchboard.broker import cloud_agents, routine_wake
 from switchboard.broker.auth import sha256_hex
 from switchboard.broker.service import ServiceError
@@ -64,13 +66,14 @@ def summary(row: AgentTokenRow) -> dict[str, Any]:
 
 
 def listing(state: "BrokerState", person_id: int | None) -> dict[str, Any]:
-    """The person's live tokens; a cloud agent's says whether it has a routine wake (§49.17), never
-    its token."""
+    """The person's live tokens; a cloud agent's lists its named agents (#1064), each with the rooms it is in
+    and whether it has a routine wake (§49.17), never the wake's token."""
     tokens = []
     for t in state.store.agent_tokens_of(person_id):
         row = summary(t)
         if t.is_cloud:
-            row["wake"] = routine_wake.listing_of(state, t.id)
+            row["agents"] = routine_wake.agents_of(state, t)
+            row["max_agents"] = cloud.MAX_AGENTS
         tokens.append(row)
     return {"tokens": tokens, "max": MAX_PER_PERSON}
 

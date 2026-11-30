@@ -853,6 +853,13 @@ RECOVER_PARTICIPANTS = text(
 # participants (a session, §49.3)
 PARTICIPANT_BY_ID = text("SELECT * FROM participants WHERE id=:id")
 PARTICIPANT_BY_KEY = text("SELECT * FROM participants WHERE harness=:harness AND session_key=:session_key")
+# a cloud token's agents (#1064): its cloud sessions, by their key's prefix, that are in a room now
+CLOUD_AGENTS_OF = text(
+    "SELECT p.id AS participant_id, p.session_key AS session_key, r.name AS room FROM participants p"
+    " JOIN memberships m ON m.participant_id=p.id AND m.left_at IS NULL JOIN rooms r ON r.id=m.room_id"
+    " WHERE p.harness='cloud' AND p.ended_at IS NULL AND substr(p.session_key, 1, :n)=:prefix"
+    " ORDER BY p.session_key, r.name"
+)
 
 
 def _participant_values(fields: dict[str, Any]) -> dict[str, Any]:
@@ -966,13 +973,15 @@ AGENT_TOKEN_LIVE = text("SELECT 1 FROM agent_tokens WHERE id=:id AND revoked_at 
 MCP_SESSIONS_DELETE_TOKEN = text("DELETE FROM mcp_sessions WHERE token_id=:token")
 # a cloud agent's routine wake (§49.17, #1060): one row a live cloud token, gone with the token
 ROUTINE_WAKE_DELETE_TOKEN = text("DELETE FROM routine_wakes WHERE token_id=:token")
+ROUTINE_WAKE_DELETE_AGENT = text("DELETE FROM routine_wakes WHERE token_id=:token AND name=:name")
 ROUTINE_WAKES_DELETE_OF = text(
     "DELETE FROM routine_wakes WHERE token_id IN (SELECT id FROM agent_tokens WHERE person_id=:person)"
 )
-ROUTINE_WAKE_GET = text("SELECT * FROM routine_wakes WHERE token_id=:token")
+ROUTINE_WAKE_GET = text("SELECT * FROM routine_wakes WHERE token_id=:token AND name=:name")
+ROUTINE_WAKES_OF_TOKEN = text("SELECT * FROM routine_wakes WHERE token_id=:token ORDER BY name")
 ROUTINE_WAKES_LIVE = text(
     "SELECT w.*, t.device AS device FROM routine_wakes w JOIN agent_tokens t ON t.id=w.token_id"
-    " WHERE t.revoked_at IS NULL AND t.cloud=1 ORDER BY w.token_id"
+    " WHERE t.revoked_at IS NULL AND t.cloud=1 ORDER BY w.token_id, w.name"
 )
 ROUTINE_WAKE_TOKEN_OF = text(
     "SELECT 1 FROM agent_tokens WHERE id=:token AND revoked_at IS NULL AND cloud=1 AND person_id=:person"
@@ -981,16 +990,16 @@ ROUTINE_WAKE_TOKEN_OF_OWNER = text(
     "SELECT 1 FROM agent_tokens WHERE id=:token AND revoked_at IS NULL AND cloud=1 AND person_id IS NULL"
 )
 ROUTINE_WAKE_UPSERT = text(
-    "INSERT INTO routine_wakes(token_id, routine_id, secret, saved_at)"
-    " VALUES(:token, :routine, :secret, :now)"
-    " ON CONFLICT(token_id) DO UPDATE SET routine_id=excluded.routine_id, secret=excluded.secret,"
+    "INSERT INTO routine_wakes(token_id, name, routine_id, secret, saved_at)"
+    " VALUES(:token, :name, :routine, :secret, :now)"
+    " ON CONFLICT(token_id, name) DO UPDATE SET routine_id=excluded.routine_id, secret=excluded.secret,"
     " saved_at=excluded.saved_at, broken=NULL, last_at=NULL, last_result=NULL"
 )
 ROUTINE_WAKE_TRIED = text(
     "UPDATE routine_wakes SET last_at=:now, last_result=:result, broken=:broken,"
     " fired_at=CASE WHEN :fired=1 THEN :now ELSE fired_at END,"
     " fired_through=CASE WHEN :fired=1 AND :message>fired_through THEN :message ELSE fired_through END"
-    " WHERE token_id=:token AND routine_id=:routine AND secret=:secret"
+    " WHERE token_id=:token AND name=:name AND routine_id=:routine AND secret=:secret"
 )
 MCP_SESSIONS_DELETE_IDLE = text("DELETE FROM mcp_sessions WHERE opened_at < :before")
 # all but the token's newest ``keep``: SQLite's LIMIT -1 is Postgres's LIMIT ALL
@@ -3845,26 +3854,41 @@ class Store:
         with self.sql.tx():
             self.sql.run(AGENT_TOKEN_USED, {"now": self.clock.now(), "id": token_id})
 
-    # ------------------------------------------- a cloud agent's routine wake (#1060, §49.17)
-    def routine_wake_get(self, token_id: int) -> dict[str, Any] | None:
-        """The ``routine_wakes`` row of a token as a dict, or None."""
-        row = self.sql.one(ROUTINE_WAKE_GET, {"token": token_id})
+    # ------------------------------------------- a cloud agent's routine wake (#1060, #1064, §49.17)
+    # One row a cloud token's named agent: the wake belongs to the agent, not its token.
+    def routine_wake_get(self, token_id: int, name: str) -> dict[str, Any] | None:
+        """The ``routine_wakes`` row of a token's agent as a dict, or None."""
+        row = self.sql.one(ROUTINE_WAKE_GET, {"token": token_id, "name": name})
         return None if row is None else {k: row[k] for k in row.keys()}
+
+    def routine_wakes_of(self, token_id: int) -> list[dict[str, Any]]:
+        """The ``routine_wakes`` rows of a token's agents as dicts, by name."""
+        return [
+            {k: r[k] for k in r.keys()} for r in self.sql.all(ROUTINE_WAKES_OF_TOKEN, {"token": token_id})
+        ]
 
     def routine_wakes_live(self) -> list[dict[str, Any]]:
         """Every routine wake whose token is a live cloud agent's, with the token's ``device``."""
         return [{k: r[k] for k in r.keys()} for r in self.sql.all(ROUTINE_WAKES_LIVE)]
 
-    def routine_wake_set(self, token_id: int, person_id: int | None, routine_id: str, secret: str) -> bool:
-        """Save a routine wake on ``person_id``'s own live cloud token: a new save clears a broken wake and
-        its last result. False (nothing written) when the token is not theirs, not live or not a cloud
-        agent's."""
+    def routine_wake_set(
+        self, token_id: int, name: str, person_id: int | None, routine_id: str, secret: str
+    ) -> bool:
+        """Save the routine wake of the agent ``name`` on ``person_id``'s own live cloud token: a new save
+        clears a broken wake and its last result. False (nothing written) when the token is not theirs, not
+        live or not a cloud agent's."""
         with self.sql.tx():
             if not self._routine_wake_token_of(token_id, person_id):
                 return False
             self.sql.run(
                 ROUTINE_WAKE_UPSERT,
-                {"token": token_id, "routine": routine_id, "secret": secret, "now": self.clock.now()},
+                {
+                    "token": token_id,
+                    "name": name,
+                    "routine": routine_id,
+                    "secret": secret,
+                    "now": self.clock.now(),
+                },
             )
         return True
 
@@ -3873,18 +3897,19 @@ class Store:
             return self.sql.one(ROUTINE_WAKE_TOKEN_OF_OWNER, {"token": token_id}) is not None
         return self.sql.one(ROUTINE_WAKE_TOKEN_OF, {"token": token_id, "person": person_id}) is not None
 
-    def routine_wake_remove(self, token_id: int, person_id: int | None) -> bool:
-        """Remove the routine wake of ``person_id``'s own live cloud token. False when the token isn't
-        theirs."""
+    def routine_wake_remove(self, token_id: int, name: str, person_id: int | None) -> bool:
+        """Remove the routine wake of the agent ``name`` of ``person_id``'s own live cloud token. False when
+        the token isn't theirs."""
         with self.sql.tx():
             if not self._routine_wake_token_of(token_id, person_id):
                 return False
-            self.sql.run(ROUTINE_WAKE_DELETE_TOKEN, {"token": token_id})
+            self.sql.run(ROUTINE_WAKE_DELETE_AGENT, {"token": token_id, "name": name})
         return True
 
     def routine_wake_tried(
         self,
         token_id: int,
+        name: str,
         routine_id: str,
         secret: str,
         *,
@@ -3893,13 +3918,14 @@ class Store:
         fired: bool,
         message_id: int,
     ) -> None:
-        """Record a try of the wake that was ``routine_id`` and ``secret`` when it was sent: a wake saved
-        again or removed meanwhile is left as it is now."""
+        """Record a try of the agent's wake that was ``routine_id`` and ``secret`` when it was sent: a wake
+        saved again or removed meanwhile is left as it is now."""
         with self.sql.tx():
             self.sql.run(
                 ROUTINE_WAKE_TRIED,
                 {
                     "token": token_id,
+                    "name": name,
                     "routine": routine_id,
                     "secret": secret,
                     "now": self.clock.now(),
@@ -4265,6 +4291,20 @@ class Store:
     def find_participant(self, harness: str, session_key: str) -> Participant | None:
         r = self.sql.one(PARTICIPANT_BY_KEY, {"harness": harness, "session_key": session_key})
         return Participant.from_row(r) if r else None
+
+    def cloud_agents_of(self, prefix: str) -> list[dict[str, Any]]:
+        """A cloud token's agents (#1064): its cloud sessions whose key starts with ``prefix``
+        (``adapters.cloud.token_prefix``) and that are in a room now, each ``{name, participant_id, rooms}``,
+        by name."""
+        out: dict[int, dict[str, Any]] = {}
+        for r in self.sql.all(CLOUD_AGENTS_OF, {"n": len(prefix), "prefix": prefix}):
+            key = str(r["session_key"])
+            agent = out.setdefault(
+                int(r["participant_id"]),
+                {"name": key[len(prefix) :], "participant_id": int(r["participant_id"]), "rooms": []},
+            )
+            agent["rooms"].append(str(r["room"]))
+        return sorted(out.values(), key=lambda a: a["name"])
 
     def upsert_participant(self, harness: str, session_key: str, **fields: Any) -> Participant:
         """Create the participant, or refresh an existing one (and re-activate it)."""

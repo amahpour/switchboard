@@ -56,8 +56,9 @@ settings-agents-signin-light (the sign-in listed beside a token, with Revoke),
 connector-list-{empty,suggested}-{light,dark,phone-light}, connector-consent-{light,dark,phone-light} and
 connector-token-row-light (Settings → Agents → Connector sign-in, a connector's consent card naming claude.ai,
 and its sign-in listed as a cloud agent's, #1055; ``--only connector``),
-routine-wake-{open,set}-{light,dark,phone-light} (a cloud agent token's row in Settings → Agents: Wake through
-a Claude routine with its two fields, then saved and fired once, #1060; ``--only routine_wake``),
+routine-wake-{open,set}-{light,dark,phone-light} (a cloud agent token's row in Settings → Agents, listing its
+named agents, #1064: Wake through a Claude routine on one of them with its two fields, then saved and fired once,
+#1060; ``--only routine_wake``),
 opencode-upload-after-{light,dark} and -{log,members}-phone-light (the same room with an admin's uploaded
 OpenCode images, #518), opencode-upload-settings-{light,dark,phone-light} (OpenCode's card in Agent icons),
 opencode-avatar-{light,dark} (an OpenCode session's own avatar in the log and the Inspector, #518),
@@ -2748,12 +2749,15 @@ def shoot_connector(browser: Any, out: Path, world: Any) -> None:
 
 
 def shoot_routine_wake(browser: Any, out: Path, world: Any) -> None:
-    """A cloud agent's routine wake (#1060): a cloud token's row in Settings → Agents with the box open and a
-    made-up fire URL and token typed in, then the wake saved and its one fire recorded as started, on a desktop
-    (light, dark) and a phone (light). Nothing is fired: the fire is written to the row as the waker would."""
+    """A cloud agent's routine wake (#1060) on a cloud token's named agents (#1064): a cloud token's row in
+    Settings → Agents listing its two agents, builder and chat, with builder's box open and a made-up fire URL
+    and token typed in, then builder's wake saved and its one fire recorded as started (chat's still unset), on
+    a desktop (light, dark) and a phone (light). Nothing is fired: the fire is written to the row as the waker
+    would. The agents join through the broker's own join of a cloud agent, as their MCP join would."""
     from playwright.sync_api import expect
 
-    from switchboard.broker import agent_tokens, cloud_agents
+    from switchboard.adapters import cloud
+    from switchboard.broker import agent_http, agent_tokens, cloud_agents
 
     url = "https://api.anthropic.com/v1/claude_code/routines/trig_01ExampleRoutine/fire"
     token = "sk-ant-oat01-example-" + "q" * 40
@@ -2763,13 +2767,25 @@ def shoot_routine_wake(browser: Any, out: Path, world: Any) -> None:
         b.on_loop(lambda t=t: b.state.store.agent_token_revoke(t.id, None))
     b.on_loop(cloud_agents.set_enabled, b.state, True, "alice")
     tid = b.on_loop(lambda: agent_tokens.make(b.state, None, "phone-chat", "alice", cloud=True))["id"]
+
+    def join(room: str, name: str) -> None:
+        r = b.state.store.get_room(room) or b.state.store.create_room(room, "alice", 0, 20)
+        b.state.store.set_room_cloud_agents(r.id, True)
+        t = b.state.store.agent_token_for_device("phone-chat")
+        conn = agent_http.HttpTools(b.state).conn_for(t, cloud_agents.HARNESS)
+        b.state.agents.join(conn, {"room": room, "screen_name": name, "thread_id": cloud.thread(t.id, name)})
+
+    b.on_loop(join, "#build", "builder")
+    b.on_loop(join, "#build", "chat")
+    b.on_loop(join, "#ops", "chat")
+    k = f"{tid}-builder"
     looks = (
         ("light", {**DESKTOP, "color_scheme": "light"}),
         ("dark", {**DESKTOP, "color_scheme": "dark"}),
         ("phone-light", {**PHONE, "color_scheme": "light"}),
     )
     for suffix, ctx_args in looks:
-        b.on_loop(lambda: b.state.store.routine_wake_remove(tid, None))
+        b.on_loop(lambda: b.state.store.routine_wake_remove(tid, "builder", None))
         ctx = browser.new_context(**base, **ctx_args)
         ctx.set_default_timeout(WAIT_MS)
         try:
@@ -2779,18 +2795,25 @@ def shoot_routine_wake(browser: Any, out: Path, world: Any) -> None:
                 page.click("#rooms-toggle")  # a phone keeps Settings in the rooms drawer
             page.click("#me-settings")
             page.click("#settings-tab-agents" if suffix != "phone-light" else "#settings-row-agents")
-            page.click(f"#agent-wake-open-{tid}")
-            page.fill(f"#agent-wake-url-{tid}", url)
-            page.fill(f"#agent-wake-token-{tid}", token)
+            page.click(f"#agent-wake-open-{k}")
+            page.fill(f"#agent-wake-url-{k}", url)
+            page.fill(f"#agent-wake-token-{k}", token)
             page.evaluate("document.activeElement && document.activeElement.blur()")
-            page.locator(f"#agent-wake-save-{tid}").scroll_into_view_if_needed()
+            page.locator(f"#agent-wake-save-{k}").scroll_into_view_if_needed()
             shot(page, out, f"routine-wake-open-{suffix}.png")
-            page.click(f"#agent-wake-save-{tid}")
-            expect(page.locator(f"#agent-wake-{tid}")).to_contain_text("Not fired yet")
-            row = b.on_loop(b.state.store.routine_wake_get, tid)
+            page.click(f"#agent-wake-save-{k}")
+            expect(page.locator(f"#agent-wake-{k}")).to_contain_text("Not fired yet")
+            row = b.on_loop(b.state.store.routine_wake_get, tid, "builder")
             b.on_loop(
                 lambda: b.state.store.routine_wake_tried(
-                    tid, row["routine_id"], row["secret"], result="ok", broken=None, fired=True, message_id=1
+                    tid,
+                    "builder",
+                    row["routine_id"],
+                    row["secret"],
+                    result="ok",
+                    broken=None,
+                    fired=True,
+                    message_id=1,
                 )
             )
             page.reload()
@@ -2799,9 +2822,9 @@ def shoot_routine_wake(browser: Any, out: Path, world: Any) -> None:
                 page.click("#rooms-toggle")
             page.click("#me-settings")
             page.click("#settings-tab-agents" if suffix != "phone-light" else "#settings-row-agents")
-            expect(page.locator(f"#agent-wake-{tid}")).to_contain_text("Last fire")
+            expect(page.locator(f"#agent-wake-{k}")).to_contain_text("Last fire")
             page.evaluate("document.activeElement && document.activeElement.blur()")
-            page.locator(f"#agent-wake-{tid}").scroll_into_view_if_needed()
+            page.locator(f"#agent-token-{tid}").scroll_into_view_if_needed()
             shot(page, out, f"routine-wake-set-{suffix}.png")
         finally:
             ctx.close()
