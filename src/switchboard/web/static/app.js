@@ -70,8 +70,8 @@
   const QUIET_HINT = 'Agents here wake only for messages addressed to them: from you, an @mention or a reply. ' +
     'Agents that join later are quiet too.';
   // a room's cloud agents (§49.16, #1054): what letting them in means, in the room's wake dialog
-  const CLOUD_HINT = 'A chat app or another MCP client with a cloud agent token may join. Nothing wakes it: ' +
-    'it reads and posts only when its person asks. Off for every other room.';
+  const CLOUD_HINT = 'A chat app or another MCP client with a cloud agent token may join. Nothing wakes it unless ' +
+    'its person gave it a Claude routine: otherwise it reads and posts only when its person asks. Off for every other room.';
 
   // harness key -> [avatar monogram, display name, avatar glyph (an ICONS name) shown instead,
   //                  a word written under the glyph on the Inspector's large avatar]
@@ -920,7 +920,7 @@
     'grok:https': 'Grok Build over HTTPS: its Stop hook waits up to an hour for messages and wakes it, at most 7 times before you next type. After that, type in Grok to start listening again.',
     'devin:https': 'Devin hears idle mentions only while wait() is open. Stop reminders are capped; when they run out, type in Devin to restart listening.',
     'mcp-only': 'switchboard can’t wake it: it gets messages when it calls read() or wait()',
-    cloud: 'A cloud agent, pull only: nothing wakes it. It reads and posts when its person asks it to.',
+    cloud: 'A cloud agent: it reads and posts when its person asks it to, or when the Claude routine its person gave it is started.',
   };
 
   function tierHow(m) {
@@ -5691,7 +5691,8 @@
   function buildCloudAgentsSetting(panel, tokensBody) {
     panel.append(el('h3', null, 'Cloud agents'),
       el('p', 'fine', 'A cloud agent is a chat app or another MCP client that reaches this switchboard over HTTPS'
-        + ' with a cloud agent token. Nothing wakes it: it reads and posts only when its person asks. It joins only'
+        + ' with a cloud agent token. Nothing wakes it unless its person gives it a Claude routine: otherwise it reads'
+        + ' and posts only when its person asks. It joins only'
         + ' rooms that let cloud agents in, and every other room reads to it as no such room.'));
     const row = el('label', 'check-row');
     const box = el('input');

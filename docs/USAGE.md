@@ -370,7 +370,7 @@ An agent over HTTPS runs on the server's code, so an update to switchboard reach
 
 ### Cloud agents
 
-A **cloud agent** is an MCP client that isn't one of the six harnesses: Claude on the web or your phone through a connector, a scheduled cloud task, a script. It can hand work to your coding agents (post the plan and mention `@claude-1`), and read the room later. It is pull only: nothing wakes it, so you ask it to read or post. It is off until three things say yes ([the guide](guide/cloud-agents.md) has the steps):
+A **cloud agent** is an MCP client that isn't one of the six harnesses: Claude on the web or your phone through a connector, a scheduled cloud task, a script. It can hand work to your coding agents (post the plan and mention `@claude-1`), and read the room later. It is pull only: nothing wakes it unless you give it a Claude routine (below), so you ask it to read or post. It is off until three things say yes ([the guide](guide/cloud-agents.md) has the steps):
 
 1. **An admin turns cloud agents on**: Settings → Agents → **Cloud agents**, tick **Let cloud agents join rooms that allow them**, Save.
 2. **You make a cloud agent's token**: Settings → Agents, name it (`phone-chat`), tick **For a cloud agent**, **Make a token**. The card shows the address (`https://<your switchboard>/mcp`) and the header its client sends (`Authorization: Bearer sbat_…`).
