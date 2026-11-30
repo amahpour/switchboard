@@ -565,6 +565,11 @@ class HttpTools:
         self.uses = HookUses(state.clock)
         self.input_uses = InputUses(state.clock)
         self.input_session: ContextVar[str | None] = ContextVar("switchboard_input_session", default=None)
+        # a cloud call's own ``screen_name``, cut and normalized, taken out of its arguments by
+        # ``InputIdentity`` (#1068): None when the call carried none, "" when it carried one that is no name
+        self.cloud_screen_name: ContextVar[str | None] = ContextVar(
+            "switchboard_cloud_screen_name", default=None
+        )
         self.session_auth: AgentAuth | None = None
 
     @property
@@ -622,9 +627,10 @@ class HttpTools:
         test: dict[str, str] | None = None
         if token.is_cloud:
             # A cloud agent's token is only ever a cloud agent, whatever its client says it is (§49.16), and
-            # no header or key it sends is read. Which of the token's agents the call is (#1064): the name its
-            # MCP connection last joined as, else the token's one agent when it has exactly one, else none,
-            # and the call is refused until it joins with its name (``cloud_unnamed``).
+            # no header or key it sends is read. Which of the token's agents the call is (#1064, #1068): the
+            # name the call itself passes, when it is one of the token's agents now (any other name is none,
+            # never a fallback), else the name its MCP connection last joined as, else the token's one agent
+            # when it has exactly one, else none, and the call is refused (``cloud_unnamed``).
             sid = scope.get("state", {}).get("mcp_session_id")
             sid = sid if isinstance(sid, str) else None
             conn = self.conn_for(token, cloud_agents.HARNESS, info, plugin=None)
@@ -694,14 +700,33 @@ class HttpTools:
         return HttpConn(next(self._ids), host, agent)
 
     def _cloud_name(self, token: AgentTokenRow, sid: str | None) -> str | None:
-        """The agent a cloud token's call is (#1064): the name its connection joined as, else the token's one
-        agent, else None. Never a name the call itself says: only a join names one."""
+        """The agent a cloud token's call is (#1064, #1068): the name the call passes, if it is one of the
+        token's agents now (a name it doesn't have is None, and never falls back, so the call is refused and
+        changes nothing); else the name its connection joined as; else the token's one agent; else None.
+        Claude's connector may keep no MCP session, so a call has to be able to name its agent. That adds no
+        power: any connection of the token can already become any of its agents by joining with the name."""
+        agents = self.state.store.cloud_agents_of(cloud.token_prefix(token.device, token.id))
+        said = self.cloud_screen_name.get()
+        if said is not None:
+            return said if any(a["name"] == said for a in agents) else None
         auth = self.session_auth
         session = auth.sessions.get(sid) if auth is not None and sid is not None else None
         if session is not None and session.token_id == token.id and session.cloud_name is not None:
             return session.cloud_name
-        agents = self.state.store.cloud_agents_of(cloud.token_prefix(token.device, token.id))
         return agents[0]["name"] if len(agents) == 1 else None
+
+    def unnamed_reply(self) -> str:
+        """The refusal of a cloud call that names no agent of its token: its own agents, and what to do."""
+        c = self._caller.get()
+        agents = (
+            [
+                a["name"]
+                for a in self.state.store.cloud_agents_of(cloud.token_prefix(c.token.device, c.token.id))
+            ]
+            if c is not None
+            else []
+        )
+        return cloud_agents.unnamed(agents, self.cloud_screen_name.get())
 
     def cloud_unnamed(self) -> bool:
         """The caller is a cloud token's connection that hasn't said which of the token's agents it is."""
@@ -833,7 +858,7 @@ class HttpTools:
             if method == "agent.join":
                 params = self._cloud_join(c, params)
             elif c.thread is None and method != "agent.rooms":
-                return {"ok": False, "error": cloud_agents.UNNAMED, "code": "not_member"}
+                return {"ok": False, "error": self.unnamed_reply(), "code": "not_member"}
         try:
             res = getattr(self.state.agents, name)(c.conn, params)
             if asyncio.iscoroutine(res):
@@ -923,7 +948,7 @@ class HttpTools:
         if c is None:
             return err(self.refused() if self._caller.get() is not None else "no agent token", "unsupported")
         if self.cloud_unnamed():
-            return err(cloud_agents.UNNAMED, "not_member")
+            return err(self.unnamed_reply(), "not_member")
         try:
             got = self.state.agents.http_room(c.conn, name, tid)
         except ServiceError as e:
@@ -1893,6 +1918,15 @@ def refusal(message: str) -> ToolResult:
     return ToolResult(content=[TextContent(text=text)], structured_content={"result": text})
 
 
+SCREEN_NAME_PROPERTY = {
+    "type": "string",
+    "description": (
+        "Your name as you joined: the cloud agent you are. Send it on every call, because your connection"
+        " may not keep it. Optional only if you are this token's only agent."
+    ),
+}
+
+
 class InputIdentity(Middleware):
     """Remove injected arguments before tool validation; accept only a matching hook report."""
 
@@ -1908,11 +1942,24 @@ class InputIdentity(Middleware):
             return False
         return isinstance(token, AgentTokenRow) and token.is_cloud
 
+    @staticmethod
+    def _with_screen_name(tool: Any) -> Any:
+        """``tool`` with an optional ``screen_name`` in its input schema (a cloud token's listing only)."""
+        schema = dict(tool.parameters)
+        schema["properties"] = {**schema.get("properties", {}), "screen_name": SCREEN_NAME_PROPERTY}
+        return tool.model_copy(update={"parameters": schema})
+
     async def on_list_tools(self, context: Any, call_next: Any) -> Any:
         listed = await call_next(context)
         if self._cloud():
-            # a cloud agent has no wait() (§49.16, #1061): it isn't offered
-            return [t for t in listed if not t.name.startswith("switchboard_") and t.name != "wait"]
+            # a cloud agent has no wait() (§49.16, #1061): it isn't offered. Every other tool but join takes
+            # the agent's name (#1068): a connector may keep no MCP session, so each call says which agent
+            # it is.
+            return [
+                t if t.name == "join" else self._with_screen_name(t)
+                for t in listed
+                if not t.name.startswith("switchboard_") and t.name != "wait"
+            ]
         if client_info(context.fastmcp_context).get("name") == "Cursor":
             return [t for t in listed if t.name.startswith("switchboard_")]
         return [t for t in listed if not t.name.startswith("switchboard_")]
@@ -1922,6 +1969,24 @@ class InputIdentity(Middleware):
         info = client_info(ctx)
         if context.message.name == "wait" and self._cloud():
             return refusal(cloud_agents.NO_WAIT)
+        if self._cloud() and context.message.name != "join":
+            # a cloud call names its own agent (#1068): the argument is taken out before validation and read
+            # by ``prime`` as a claim to be checked against the token's agents, as ``join`` checks a name
+            args = dict(context.message.arguments or {})
+            if "screen_name" in args:
+                raw = args.pop("screen_name")
+                said = (
+                    raw[: cloud_agents.SCREEN_NAME_MAX].strip().lower().lstrip("@")
+                    if isinstance(raw, str)
+                    else ""
+                )
+                marker = self.tools.cloud_screen_name.set(said)
+                try:
+                    return await call_next(
+                        context.copy(message=context.message.model_copy(update={"arguments": args}))
+                    )
+                finally:
+                    self.tools.cloud_screen_name.reset(marker)
         if context.message.name == HOOK_TOOL or info.get("name") not in ("Cursor", "rmcp") or self._cloud():
             return await call_next(context)
         harness = "cursor" if info.get("name") == "Cursor" else "devin"

@@ -2,8 +2,9 @@
 the name it joins with.
 
 The clients are the plain Streamable-HTTP MCP client of ``test_cloud_agents`` (``Cloud``): each ``start()`` is
-a new MCP connection, as a reconnect, a new chat or a new routine run is. Nothing a client sends about itself
-picks an agent: only a join does, for the connection it came on.
+a new MCP connection, as a reconnect, a new chat or a new routine run is. Nothing a client says about itself
+(``clientInfo``, headers, ``_meta``) picks an agent. A join names the agent of the connection it came on, and
+a call's own ``screen_name`` names one of its token's agents for that call (#1068).
 """
 
 from __future__ import annotations
@@ -77,8 +78,9 @@ def test_two_connections_of_one_token_are_two_agents_each_saying_as_itself(
 
 def test_a_connection_acts_as_the_name_it_joined_as_until_it_joins_as_another(build: InProcBroker) -> None:
     """A connection that joined as one name acts as it, even once the token has more agents; after it joins as
-    another it acts as that one. Fails if a later join on another connection, or a call's own claim, moved a
-    connection to an agent it didn't join as."""
+    another it acts as that one. A call may name one of its token's agents (#1068), for that call only: it
+    never moves the connection. Fails if a later join on another connection moved a connection to an
+    agent it didn't join as."""
     token = make_token(build, "phone-chat", cloud=True)
     a, b = Cloud(build, token).start(), Cloud(build, token).start()
     try:
@@ -139,10 +141,11 @@ def test_a_reconnect_that_joins_again_is_the_same_agent_with_its_unread_place(bu
 def test_a_call_before_joining_is_the_tokens_only_agent_and_refused_once_it_has_two(
     build: InProcBroker,
 ) -> None:
-    """A connection that hasn't joined acts as the token's one agent when it has exactly one, and is refused,
-    with words that say to join with its name first, once the token has two; a connection that joined is
-    still its own agent. ``rooms()`` names no agent and still answers. Fails if an unjoined connection is
-    taken for one of several agents (a guess), or a token's only agent can't be reached without a join."""
+    """A connection that hasn't joined and names no agent (#1068) acts as the token's one agent when it has
+    exactly one, and is refused, with words that say to join with its name first, once the token has two; a
+    connection that joined is still its own agent. ``rooms()`` names no agent and still answers. Fails if an
+    unjoined connection is taken for one of several agents (a guess), or a token's only agent can't be reached
+    without a join."""
     token = make_token(build, "phone-chat", cloud=True)
     chat = Cloud(build, token).start()
     try:
@@ -162,7 +165,7 @@ def test_a_call_before_joining_is_the_tokens_only_agent_and_refused_once_it_has_
             ("who", {"room": "#build"}),
         ):
             got = unnamed.call(tool, **args)
-            assert not got["ok"] and got["error"] == cloud_agents.UNNAMED, (tool, got)
+            assert not got["ok"] and got["error"] == cloud_agents.unnamed(["builder", "chat"]), (tool, got)
         assert "#build" in unnamed.call("rooms")["text"]
         unnamed.close()
         assert history(build, "#build")[-1] == ("chat", "from a new chat")
@@ -172,6 +175,84 @@ def test_a_call_before_joining_is_the_tokens_only_agent_and_refused_once_it_has_
         assert set(members(build, "#build")) == {"builder"}
     finally:
         chat.close()
+
+
+def test_a_call_names_its_agent_on_a_connection_that_never_joined(build: InProcBroker) -> None:
+    """Claude's connector keeps no MCP session across a run's calls (#1068): each call is a new connection.
+    On a token of two agents, a ``say`` that carries ``screen_name`` posts as that agent; without it, it
+    is refused with words that name both agents; with a name the token doesn't have, it is refused and
+    posts nothing, and it is never the connection's join or the only agent. Fails if the call's own name is
+    ignored (the ``not_member`` refusal of a connection that never joined), or a name the token lacks
+    falls back."""
+    token = make_token(build, "phone-chat", cloud=True)
+    for name in ("chat", "builder", "reviewer", "tester"):  # each posts once: a sender is rate limited
+        joiner = Cloud(build, token).start()
+        assert joiner.call("join", room="#build", screen_name=name)["ok"]
+        joiner.close()
+
+    def once(tool: str, **args: Any) -> dict[str, Any]:
+        c = Cloud(build, token).start()  # a new MCP connection for every call
+        try:
+            return c.call(tool, **args)
+        finally:
+            c.close()
+
+    assert once("say", room="#build", text="from builder", screen_name="builder")["ok"]
+    assert once("say", room="#build", text="from chat", screen_name=" @Chat ")["ok"]  # cut as join cuts it
+    assert history(build, "#build") == [("builder", "from builder"), ("chat", "from chat")]
+    got = once("say", room="#build", text="nameless")
+    assert not got["ok"] and got["code"] == "not_member"
+    assert got["error"] == cloud_agents.unnamed(["builder", "chat", "reviewer", "tester"])
+    assert all(n in got["error"] for n in ("builder", "chat", "reviewer", "tester"))
+    for bad in ("nobody", "", "x" * 500):
+        got = once("say", room="#build", text="not an agent", screen_name=bad)
+        assert not got["ok"] and got["code"] == "not_member", (bad[:10], got)
+    # a name the token lacks doesn't fall back to the name its own connection joined as
+    c = Cloud(build, token).start()
+    try:
+        assert c.call("join", room="#build", screen_name="reviewer")["ok"]
+        got = c.call("say", room="#build", text="not an agent", screen_name="nobody")
+        assert not got["ok"] and got["code"] == "not_member"
+        assert c.call("say", room="#build", text="its own join")["ok"]
+        assert c.call("say", room="#build", text="named over its join", screen_name="tester")["ok"]
+    finally:
+        c.close()
+    assert not [h for h in history(build, "#build") if h[1] in ("nameless", "not an agent")]
+    assert history(build, "#build")[-2:] == [("reviewer", "its own join"), ("tester", "named over its join")]
+    # a token with one agent, where a name it doesn't have is still refused (not the only agent's)
+    solo = make_token(build, "laptop-chat", cloud=True)
+    one = Cloud(build, solo).start()
+    try:
+        assert one.call("join", room="#build", screen_name="solo")["ok"]
+        assert one.call("say", room="#build", text="mine")["ok"]
+        got = one.call("say", room="#build", text="not mine", screen_name="builder")  # another token's agent
+        assert not got["ok"] and got["code"] == "not_member"
+        assert history(build, "#build")[-1] == ("solo", "mine")
+    finally:
+        one.close()
+
+
+def test_only_a_cloud_tokens_tool_list_offers_screen_name(build: InProcBroker) -> None:
+    """A cloud token's ``tools/list`` shows an optional ``screen_name`` on every tool but ``join`` (``say``,
+    ``read`` and ``pass`` among them), described; a coding agent's token shows it on none, and ``join`` keeps
+    its own required one. Fails if it isn't offered to a cloud agent, or leaks to another harness."""
+    cloud_token = make_token(build, "phone-chat", cloud=True)
+    code_token = make_token(build, "laptop", cloud=False)
+    c = Cloud(build, cloud_token).start()
+    other = Cloud(build, code_token, client="claude-code").start()
+    try:
+        listed = {t["name"]: t["inputSchema"] for t in c.rpc("tools/list", {})["result"]["tools"]}
+        for tool in ("say", "read", "pass"):
+            props = listed[tool]["properties"]
+            assert props["screen_name"]["description"], tool
+            assert "screen_name" not in listed[tool].get("required", []), tool
+        assert "screen_name" in listed["join"]["required"]
+        assert "Send it on every call" in listed["say"]["properties"]["screen_name"]["description"]
+        plain = {t["name"]: t["inputSchema"] for t in other.rpc("tools/list", {})["result"]["tools"]}
+        assert all("screen_name" not in s["properties"] for n, s in plain.items() if n != "join")
+    finally:
+        c.close()
+        other.close()
 
 
 def test_a_sixth_name_on_one_token_is_refused(build: InProcBroker) -> None:

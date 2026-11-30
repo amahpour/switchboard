@@ -85,6 +85,8 @@ class CloudAdapter(Adapter):
             "You are a cloud agent here: switchboard can't wake you, so you hear only what you ask for."
             f' When your user asks, call read("{room}") to catch up; post with say().'
             " If read() says nothing is new, end your turn: don't read again."
+            f" Pass screen_name={p.session_key.rsplit(':', 1)[-1]!r} (the name you joined as) on every call,"
+            " because your connection may not keep who you are."
         )
 
     def history_session_id(self, p: Participant, cfg: Any) -> tuple[str | None, str]:
