@@ -534,8 +534,9 @@ class AgentService:
                         "not_found", f"{n} was renamed to {alias.name}: join {alias.name} instead"
                     ) from None
                 if any(self.svc.visible(r, person) for r in self.store.closed_rooms(n)):
+                    closer = envelope.closer_phrase(self.cfg.human_name, has_people=bool(self.store.people()))
                     raise ServiceError(
-                        "not_found", f"{n} was closed by {envelope.closer_phrase(self.cfg.human_name, has_people=bool(self.store.people()))}: ask your user to reopen it"
+                        "not_found", f"{n} was closed by {closer}: ask your user to reopen it"
                     ) from None
                 raise ServiceError("not_found", f"no such room {clean(n)[:40]}: {NO_ROOM_HINT}") from None
             raise
