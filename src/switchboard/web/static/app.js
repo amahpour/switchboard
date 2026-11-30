@@ -5597,7 +5597,79 @@
     if (state.me && state.me.can_set_icons) {
       buildNotConnectedSetting(panel);
       buildCloudAgentsSetting(panel, body);
+      buildConnectorRedirectsSetting(panel);
     }
+  }
+
+  // An admin's list (#1055, §49.10): the https addresses a connector's browser sign-in may send its token to, such
+  // as Claude's connector callback. Empty by default; each one exact; counted only while cloud agents are on, and
+  // a token signed in this way is a cloud agent's. Suggest only fills the field: nothing is allowed until Save.
+  function buildConnectorRedirectsSetting(panel) {
+    panel.append(el('h3', null, 'Connector sign-in'),
+      el('p', 'fine', 'A chat app’s connector, such as Claude on the web, Desktop or a phone, signs in from your'
+        + ' browser and gets its token at its own site. List each address it may send the token to, exactly, one'
+        + ' a line. They count only while cloud agents are on, and the token is a cloud agent’s.'));
+    const label = el('label', 'settings-label', 'Sign-in addresses');
+    label.setAttribute('for', 'settings-connector-redirects');
+    const input = el('textarea', 'rules-textarea');
+    input.id = 'settings-connector-redirects';
+    input.rows = 3;
+    input.maxLength = 1100;
+    input.spellcheck = false;
+    input.setAttribute('autocapitalize', 'none');
+    input.placeholder = 'https://claude.ai/api/mcp/auth_callback';
+    const suggest = btn('btn', 'Suggest Claude’s');
+    suggest.id = 'settings-connector-suggest';
+    suggest.disabled = true;
+    const adds = el('div', 'settings-actions');
+    adds.append(suggest);
+    const status = el('p', 'fine');
+    status.id = 'settings-connector-status';
+    status.setAttribute('role', 'status');
+    const save = btn('btn btn-primary', 'Save');
+    save.id = 'settings-connector-save';
+    panel.append(label, input, adds, status, save);
+    let suggested = [];
+    function lines() {
+      return input.value.split('\n').map(function (x) { return x.trim(); }).filter(function (x) { return x; });
+    }
+    function said(text, bad) {
+      status.textContent = text;
+      status.classList.toggle('bad', !!bad);
+    }
+    input.addEventListener('input', function () { said(''); });
+    api('GET', '/api/settings/connector-redirects').then(function (res) {
+      input.value = (res.redirects || []).join('\n');
+      suggested = res.suggested || [];
+      suggest.disabled = !suggested.length;
+    }, function (e) { said(String(e.message || e), true); });
+    suggest.addEventListener('click', function () {
+      const have = lines();
+      for (const u of suggested) if (have.indexOf(u) < 0) have.push(u);
+      input.value = have.join('\n');
+      said('Claude’s callbacks are in the field. Nothing is allowed until you save.');
+      input.focus();
+    });
+    save.addEventListener('click', async function () {
+      said('');
+      // the plainest mistake is said here; the broker checks every address again, exactly
+      const plain = lines().filter(function (u) { return !/^https:\/\//i.test(u); });
+      if (plain.length) {
+        said(plain[0] + ' is not a plain https address: each one starts with https://', true);
+        input.focus();
+        return;
+      }
+      try {
+        const res = await api('PUT', '/api/settings/connector-redirects', { redirects: lines() });
+        input.value = (res.redirects || []).join('\n');
+        const n = (res.redirects || []).length;
+        said(!n ? 'Saved. No connector may sign in.'
+          : res.on ? 'Saved. ' + plural(n, 'address', 'addresses') + ' may get a cloud agent’s sign-in.'
+            : 'Saved. ' + plural(n, 'address', 'addresses') + ', counted once cloud agents are on.');
+      } catch (e) {
+        said(String(e.message || e), true);
+      }
+    });
   }
 
   // An admin's switch (§49.16, #1054): whether cloud agents may join at all. Off by default; off again ends every
@@ -5811,8 +5883,11 @@
     const main = el('div', 'agent-token-main');
     const used = t.last_used_at ? 'last used ' + ago(t.last_used_at) : 'never used';
     // a browser sign-in (§49.9) says which agent it was; the name is the agent's own claim
-    const how = t.via === 'oauth' ? 'signed in from ' + (t.client || 'an agent') + ' · '
-      : t.cloud === true ? 'cloud agent · ' : '';
+    // a connector's sign-in (#1055) says the host its token went to, which the broker checked, not the name it claims
+    const how = t.via === 'oauth' && t.cloud === true && t.signed_in_from
+      ? 'cloud agent · signed in from ' + t.signed_in_from + ' · '
+      : t.via === 'oauth' ? 'signed in from ' + (t.client || 'an agent') + ' · '
+        : t.cloud === true ? 'cloud agent · ' : '';
     main.append(el('span', 'agent-token-device', t.device),
       el('span', 'agent-token-meta', how + 'made ' + stamp(t.created_at) + ' · ' + used));
     li.append(main);

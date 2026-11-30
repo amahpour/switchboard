@@ -365,20 +365,22 @@ def test_every_old_home_upgrades_to_a_fresh_homes_schema(tmp_path: Path, fixture
         con.close()
 
 
-def test_a_home_at_65_is_stamped_and_schemas_66_and_67_change_only_what_they_add(tmp_path: Path) -> None:
+def test_a_home_at_65_is_stamped_and_schemas_66_to_68_change_only_what_they_add(tmp_path: Path) -> None:
     """A home a release before the baseline left at 65 is stamped, not rebuilt. Schema 66 (Postgres's search
-    index, #1028) changes nothing on SQLite but the version, and schema 67 (cloud agents, §49.16, #1054) only
+    index, #1028) changes nothing on SQLite but the version, schema 67 (cloud agents, §49.16, #1054) only
     adds ``rooms.cloud_agents`` and ``agent_tokens.cloud``, each off for every row there, and ``cloud`` to
-    ``participants.harness``'s CHECK: every other table and row is byte for byte what it was, after a verified
-    ``.v65.bak`` of the home as it was, and a second start does nothing. Fails if a revision touched anything
-    else of SQLite's schema or its FTS5 index, turned a room or a token on, or ran without its backup."""
+    ``participants.harness``'s CHECK, and schema 68 (connector sign-in, #1055) only adds
+    ``agent_tokens.signed_in_from``, NULL for every token: every other table and row is byte for byte what it
+    was, after a verified ``.v65.bak`` of the home as it was, and a second start does nothing. Fails if a
+    revision touched anything else of SQLite's schema or its FTS5 index, turned a room or a token on, or ran
+    without its backup."""
     path = tmp_path / "switchboard.db"
     home_at_65(path)
     before = dump(path)
     con = db.open_db(path)
     try:
         assert recorded(con) == [HEAD]
-        assert db.schema_version(con) == 67
+        assert db.schema_version(con) == 68
         assert [tuple(r) for r in con.execute("SELECT cloud_agents FROM rooms")] == [(0,)]
     finally:
         con.close()
@@ -386,12 +388,13 @@ def test_a_home_at_65_is_stamped_and_schemas_66_and_67_change_only_what_they_add
     version = [line for line in before if "schema_version" in line]
     added = {
         "rooms": " cloud_agents INTEGER NOT NULL DEFAULT 0 CHECK(cloud_agents IN (0, 1))",
-        "agent_tokens": " cloud INTEGER NOT NULL DEFAULT 0 CHECK(cloud IN (0, 1))",
+        "agent_tokens": " cloud INTEGER NOT NULL DEFAULT 0 CHECK(cloud IN (0, 1)),"
+        " signed_in_from TEXT CHECK(signed_in_from IS NULL OR length(signed_in_from) BETWEEN 1 AND 200)",
     }
     want = []
     for line in before:
         if line in version:
-            want.append(line.replace("'65'", "'67'"))
+            want.append(line.replace("'65'", "'68'"))
         elif any(line.startswith(f"CREATE TABLE {t}(") for t in added):
             table = line.split("(", 1)[0].removeprefix("CREATE TABLE ")
             want.append(line.removesuffix(");") + "," + added[table] + ");")

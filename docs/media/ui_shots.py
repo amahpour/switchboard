@@ -53,6 +53,9 @@ oauth-consent-{light,dark,phone-light} (the card an agent that signs in through 
 person to, #386), oauth-confirm-light (the same on a hosted broker whose last check ran out: Confirm
 it's you comes first), oauth-signin-light (a browser that isn't signed in yet) and
 settings-agents-signin-light (the sign-in listed beside a token, with Revoke),
+connector-list-{empty,suggested}-{light,dark,phone-light}, connector-consent-{light,dark,phone-light} and
+connector-token-row-light (Settings → Agents → Connector sign-in, a connector's consent card naming claude.ai,
+and its sign-in listed as a cloud agent's, #1055; ``--only connector``),
 opencode-upload-after-{light,dark} and -{log,members}-phone-light (the same room with an admin's uploaded
 OpenCode images, #518), opencode-upload-settings-{light,dark,phone-light} (OpenCode's card in Agent icons),
 opencode-avatar-{light,dark} (an OpenCode session's own avatar in the log and the Inspector, #518),
@@ -2621,6 +2624,125 @@ def shoot_oauth_consent(browser: Any, out: Path, world: Any, hosted: Any) -> Non
         shot(page, out, "oauth-confirm-light.png")
     finally:
         ctx.close()
+
+
+def shoot_connector(browser: Any, out: Path, world: Any) -> None:
+    """Connector sign-in (#1055): Settings → Agents → Connector sign-in, empty and then with Claude's
+    callbacks suggested (not saved), on a desktop (light, dark) and a phone (light); the consent card a
+    connector at claude.ai sends its person to (light, dark, phone); and the sign-in listed as a cloud agent's,
+    signed in from claude.ai. Claude's callback is a route the page's navigation is answered by, so nothing
+    reaches the internet."""
+    import secrets
+    import urllib.parse
+
+    import httpx
+    from playwright.sync_api import expect
+
+    from switchboard.broker import cloud_agents, connector_redirects, oauth
+
+    callback = connector_redirects.SUGGESTED[0]
+    base = {"timezone_id": "UTC", "locale": "en-US", "reduced_motion": "reduce"}
+    b = world.broker
+    for t in b.on_loop(lambda: b.state.store.agent_tokens_of(None)):
+        b.on_loop(lambda t=t: b.state.store.agent_token_revoke(t.id, None))
+    b.on_loop(cloud_agents.set_enabled, b.state, True, "alice")
+    b.on_loop(connector_redirects.save, b.state.store, [])
+    looks = (
+        ("light", {**DESKTOP, "color_scheme": "light"}),
+        ("dark", {**DESKTOP, "color_scheme": "dark"}),
+        ("phone-light", {**PHONE, "color_scheme": "light"}),
+    )
+    for suffix, ctx_args in looks:
+        ctx = browser.new_context(**base, **ctx_args)
+        ctx.set_default_timeout(WAIT_MS)
+        try:
+            page = ctx.new_page()
+            sign_in(page, b)
+            if not page.locator("#me-settings").is_visible():
+                page.click("#rooms-toggle")  # a phone keeps Settings in the rooms drawer
+            page.click("#me-settings")
+            page.click("#settings-tab-agents" if suffix != "phone-light" else "#settings-row-agents")
+            field = page.locator("#settings-connector-redirects")
+            expect(page.locator("#settings-connector-suggest")).to_be_enabled()
+            field.scroll_into_view_if_needed()
+            shot(page, out, f"connector-list-empty-{suffix}.png")
+            page.click("#settings-connector-suggest")
+            expect(field).to_have_value("\n".join(connector_redirects.SUGGESTED))
+            page.evaluate("document.activeElement && document.activeElement.blur()")
+            page.locator("#settings-connector-save").scroll_into_view_if_needed()
+            shot(page, out, f"connector-list-suggested-{suffix}.png")
+        finally:
+            ctx.close()
+
+    b.on_loop(connector_redirects.save, b.state.store, [callback])
+    origin = b.origin
+    verifier, state = secrets.token_urlsafe(32), secrets.token_urlsafe(12)
+    reg = httpx.post(
+        origin + "/oauth/register",
+        json={"client_name": "Claude", "redirect_uris": [callback], "token_endpoint_auth_method": "none"},
+        timeout=10.0,
+    )
+    reg.raise_for_status()
+    client_id = reg.json()["client_id"]
+    url = f"{origin}/oauth/authorize?" + urllib.parse.urlencode(
+        {
+            "response_type": "code",
+            "client_id": client_id,
+            "code_challenge": oauth.s256(verifier),
+            "code_challenge_method": "S256",
+            "redirect_uri": callback,
+            "state": state,
+            "resource": origin + "/mcp",
+        }
+    )
+    for suffix, ctx_args in looks:
+        ctx = browser.new_context(**base, **ctx_args)
+        ctx.set_default_timeout(WAIT_MS)
+        try:
+            page = ctx.new_page()
+            sign_in(page, b)
+            page.goto(url)
+            expect(page.locator("#consent-grant-cloud")).to_be_visible()
+            page.fill("#consent-device", "phone-chat")
+            page.evaluate("document.activeElement && document.activeElement.blur()")
+            shot(page, out, f"connector-consent-{suffix}.png")
+            if suffix != "light":
+                continue
+            got: list[str] = []
+
+            def handle(route: Any) -> None:
+                got.append(route.request.url)
+                route.fulfill(status=200, content_type="text/html", body="<p>Back in Claude.</p>")
+
+            ctx.route("https://claude.ai/**", handle)
+            page.click("#consent-approve")
+            expect(page).to_have_url(re.compile(re.escape(callback) + r"\?"))
+            code = urllib.parse.parse_qs(urllib.parse.urlsplit(got[0]).query)["code"][0]
+            httpx.post(
+                origin + "/oauth/token",
+                data={
+                    "grant_type": "authorization_code",
+                    "code": code,
+                    "code_verifier": verifier,
+                    "redirect_uri": callback,
+                    "client_id": client_id,
+                },
+                timeout=10.0,
+            ).raise_for_status()
+            app = ctx.new_page()
+            app.goto(origin + "/")
+            connected(app)
+            app.click("#me-settings")
+            app.click("#settings-tab-agents")
+            expect(app.locator("#agent-tokens .agent-token")).to_have_count(1)
+            app.evaluate("document.activeElement && document.activeElement.blur()")
+            shot(app, out, "connector-token-row-light.png")
+        finally:
+            ctx.close()
+    for t in b.on_loop(lambda: b.state.store.agent_tokens_of(None)):
+        b.on_loop(lambda t=t: b.state.store.agent_token_revoke(t.id, None))
+    b.on_loop(connector_redirects.save, b.state.store, [])
+    b.on_loop(cloud_agents.set_enabled, b.state, False, "alice")
 
 
 def shoot_hosted(browser: Any, out: Path, world: Any) -> None:
@@ -5313,6 +5435,7 @@ ONLY: dict[str, Any] = {
     "room_members": shoot_room_members,
     "header_commit": shoot_header_commit,
     "room_filters": shoot_room_filters,
+    "connector": shoot_connector,
 }
 
 

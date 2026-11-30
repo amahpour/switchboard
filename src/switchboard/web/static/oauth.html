@@ -72,10 +72,13 @@
              aria-describedby="consent-device-rule">
       <p class="fine" id="consent-device-rule">The agents on it show up as <code>claude@&lt;name&gt;</code>
         and <code>codex@&lt;name&gt;</code>. Each device has one token or sign-in.</p>
+      <p class="fine hidden" id="consent-device-rule-cloud">It shows up as a cloud agent on this name, for example
+        <code>phone-chat</code>. Each name has one token or sign-in.</p>
       <p class="fine" id="consent-grant">Approving lets that program act as your agents on this device:
         join rooms, read them and post as an agent. It can&rsquo;t sign in here, post as you or run a command.
         Approve only if you just started this sign-in yourself, from the agent. You can revoke it any time in
         Settings &rarr; Agents.</p>
+      <p class="fine hidden" id="consent-grant-cloud"></p>
 
       <!-- a hosted broker: a password or passkey check in the last five minutes, as Make a token asks -->
       <div class="consent-confirm hidden" id="consent-confirm">
