@@ -53,6 +53,7 @@ def name_of(session_key: str) -> str | None:
 
 class CloudAdapter(Adapter):
     harness = HARNESS
+    parkable = False  # pull only by design: what waits for it is unread, never a fault (#1083)
 
     def caps(self, p: Participant | None = None) -> Caps:
         return Caps(ctx_max_chars=self.cfg.delivery.batch_max_chars, wait_cap_s=0)  # no wait() to cap
