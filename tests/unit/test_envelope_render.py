@@ -488,3 +488,30 @@ def test_join_lists_harness_at_host() -> None:
         test_mode=False,
     )
     assert "Other agents here: bench (claude@fpga-pi), codex-1 (codex), old (devin)." in t
+
+
+def test_render_join_names_the_one_person_not_the_brokers_name() -> None:
+    """#1067: with exactly one person the join text names that person; the broker's configured name is
+    only for a broker with no people. Fails if the one person is ignored in favor of ``human_name``."""
+
+    def join(people: list[str]) -> str:
+        return render_join(
+            room="#build",
+            screen_name="claude-1",
+            human_name="alice",
+            others=[],
+            catchup=[],
+            nonce="n",
+            guidance="",
+            test_mode=False,
+            rejoined=False,
+            people=people,
+            room_rules="",
+            earlier=0,
+            earlier_before=None,
+            pins=[],
+            board=0,
+        )
+
+    assert "Your user is bob (kind=human)." in join(["bob"])
+    assert "Your user is alice (kind=human)." in join([])

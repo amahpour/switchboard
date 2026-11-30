@@ -9,6 +9,7 @@ import asyncio
 import copy
 import itertools
 import json
+import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -391,6 +392,93 @@ def test_a_tokens_agents_are_its_persons(hosted: InProcBroker) -> None:
     got = bobs.call("join", THREAD_A, room="#secret", screen_name="codex-b")
     assert not got["ok"] and got["code"] == "not_found", got
     assert mine.call("join", THREAD_B, room="#secret", screen_name="codex-a")["ok"]
+
+
+def test_a_join_names_the_rooms_one_person_as_who_does(hosted: InProcBroker) -> None:
+    """#1067: bob's agent joins a private room whose only person is bob, on a broker whose configured
+    name is the admin's, and a public room of a broker with one person. The join text names the same
+    person as who(). Fails if the join falls back to the broker's configured name when the room has
+    exactly one person."""
+    from test_people import join_as_bob, set_up
+
+    admin = set_up(hosted)
+    bob = join_as_bob(hosted, admin)
+    bob_id = hosted.on_loop(hosted.state.store.person_named, "bob").id
+    configured = hosted.state.cfg.human_name
+    assert configured != "bob"
+    assert bob.post("/api/rooms", {"name": "#secret", "private": True}).status_code == 200
+    bobs = Codex(hosted, make_token(hosted, "bob-box", bob_id))
+    bobs.c = httpx.Client(base_url=f"http://127.0.0.1:{hosted.port}", timeout=30.0, headers={"host": HOSTED})
+    bobs.start()
+    joined = bobs.call("join", THREAD_A, room="#secret", screen_name="codex-b")
+    assert joined["ok"], joined
+    assert "Your user is bob (kind=human)." in joined["text"]
+    assert f"Your user is {configured}" not in joined["text"]
+    assert "bob (your user, kind=human)" in bobs.call("who", THREAD_A, room="#secret")["text"]
+
+
+def test_a_public_room_with_one_person_names_that_person(hosted: InProcBroker) -> None:
+    """#1067: a public room on a hosted broker with only its admin: the join text and who() name the
+    same person, the broker's one person."""
+    from test_people import set_up
+
+    admin = set_up(hosted)
+    assert admin.post("/api/rooms", {"name": "#build"}).status_code == 200
+    (person,) = hosted.state.service.people_names()
+    mine = Codex(hosted, make_token(hosted, "admin-box", None))
+    mine.c = httpx.Client(base_url=f"http://127.0.0.1:{hosted.port}", timeout=30.0, headers={"host": HOSTED})
+    mine.start()
+    joined = mine.call("join", THREAD_A, room="#build", screen_name="codex-a")
+    assert f"Your user is {person} (kind=human)." in joined["text"]
+    assert f"{person} (your user, kind=human)" in mine.call("who", THREAD_A, room="#build")["text"]
+
+
+def test_a_closed_room_is_not_blamed_on_the_configured_name_with_people(hosted: InProcBroker) -> None:
+    """#1067: on a broker with people, the notice who closed a room isn't kept, and the configured name may
+    be another person than the closer: the join error says "your user". A desktop's keeps the name
+    (tests/integration/test_room_close.py). Fails if the error names ``cfg.human_name``."""
+    from test_people import join_as_bob, set_up
+
+    admin = set_up(hosted)
+    bob = join_as_bob(hosted, admin)
+    bob_id = hosted.on_loop(hosted.state.store.person_named, "bob").id
+    assert bob.post("/api/rooms", {"name": "#old"}).status_code == 200
+    assert bob.post("/api/rooms/old/command", {"text": "/close"}).status_code == 200
+    bobs = Codex(hosted, make_token(hosted, "bob-box", bob_id))
+    bobs.c = httpx.Client(base_url=f"http://127.0.0.1:{hosted.port}", timeout=30.0, headers={"host": HOSTED})
+    bobs.start()
+    got = bobs.call("join", THREAD_A, room="#old", screen_name="codex-b")
+    assert got["error"] == "#old was closed by your user: ask your user to reopen it", got
+
+
+def test_a_wait_in_a_closed_room_is_not_blamed_on_the_configured_name_with_people(
+    hosted: InProcBroker,
+) -> None:
+    """#1067: an agent waiting in a room a person closes, on a broker with people, is told "closed by your
+    user", not by ``cfg.human_name``, who may be someone else. A desktop's wait keeps the name
+    (tests/integration/test_room_close.py). Fails if the engine's closed text names the configured name."""
+    from test_people import join_as_bob, set_up
+
+    admin = set_up(hosted)
+    bob = join_as_bob(hosted, admin)
+    bob_id = hosted.on_loop(hosted.state.store.person_named, "bob").id
+    configured = hosted.state.cfg.human_name
+    assert bob.post("/api/rooms", {"name": "#old"}).status_code == 200
+    bobs = Codex(hosted, make_token(hosted, "bob-box", bob_id))
+    bobs.c = httpx.Client(base_url=f"http://127.0.0.1:{hosted.port}", timeout=30.0, headers={"host": HOSTED})
+    bobs.start()
+    assert bobs.call("join", THREAD_A, room="#old", screen_name="codex-b")["ok"]
+    bobs.call("read", THREAD_A, room="#old")
+    with ThreadPoolExecutor(1) as pool:
+        waiting = pool.submit(bobs.call, "wait", THREAD_A, room="#old", timeout_s=30)
+        deadline = time.monotonic() + 5
+        while not hosted.on_loop(lambda: len(hosted.state.engine.sinks.open_sinks())):
+            assert time.monotonic() < deadline, "the wait never opened"
+            time.sleep(0.02)
+        assert bob.post("/api/rooms/old/command", {"text": "/close"}).status_code == 200
+        got = waiting.result(30)
+    assert got["text"] == "[switchboard] #old was closed by your user; you are no longer in it.", got
+    assert configured not in got["text"]
 
 
 def test_removing_a_person_ends_their_agents_over_https(hosted: InProcBroker) -> None:
