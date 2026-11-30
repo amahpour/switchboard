@@ -340,21 +340,76 @@ def test_every_call_checks_the_room_again(build: InProcBroker, web: httpx.Client
         cloud.close()
 
 
-def test_a_cloud_agent_runs_no_command(build: InProcBroker, web: httpx.Client) -> None:
-    """A person can't name a cloud agent the room's coordinator, and its ``command`` tool is refused. Fails if
-    a cloud agent, which reads the web, could be handed a room action."""
+def test_a_cloud_agent_the_person_names_coordinator_runs_a_coordinator_action(
+    build: InProcBroker, web: httpx.Client
+) -> None:
+    """A person names a cloud agent coordinator (#1079); its ``command`` call, with its ``screen_name``, runs
+    a ticked action, is refused before it is named and again after it is un-named. Fails if a cloud agent
+    can't be named, or keeps ``command`` once un-named."""
     admin_switch(build, True)
     room_switch(web, build, "#build", True)
     cloud = Cloud(build, make_token(build, "phone-chat", cloud=True)).start()
     try:
         assert cloud.call("join", room="#build", screen_name="chat-1")["ok"]
+        room = build.on_loop(build.state.store.get_room, "#build")
+
+        def quiet() -> bool:
+            return build.on_loop(build.state.store.get_room, "#build").quiet
+
+        def run(text: str) -> dict[str, Any]:
+            return cloud.call("command", room="#build", text=text, screen_name="chat-1")
+
+        got = run("/room quiet on")
+        assert not got["ok"] and "not the coordinator" in got["error"], got
+        assert not quiet()
+
         body = {"text": "/coordinator chat-1 quiet"}
         r = web.post("/api/rooms/build/command", json=body, headers=build.write_headers())
-        assert r.status_code == 403 and "can't be a coordinator" in r.json()["message"], r.text
+        assert r.status_code == 200, r.text
+        assert build.on_loop(build.state.store.coordinator, room.id).name == "chat-1"
+        got = run("/room quiet on")
+        assert got["ok"], got
+        assert quiet()
+
+        r = web.post(
+            "/api/rooms/build/command", json={"text": "/coordinator off"}, headers=build.write_headers()
+        )
+        assert r.status_code == 200, r.text
+        got = run("/room quiet off")
+        assert not got["ok"] and "not the coordinator" in got["error"], got
+        assert quiet()
+    finally:
+        cloud.close()
+
+
+def test_a_cloud_agent_that_is_coordinator_still_can_not_turn_cloud_agents_on_or_off(
+    build: InProcBroker, web: httpx.Client
+) -> None:
+    """Coordinator or not, a cloud agent's ``command`` runs only what the table of §50.2 allows: not
+    ``/room cloud``, ``/coordinator`` or a command outside it, and the room's switch and its own place stay.
+    Fails if naming it coordinator gave it a setting a person alone holds."""
+    admin_switch(build, True)
+    room_switch(web, build, "#build", True)
+    cloud = Cloud(build, make_token(build, "phone-chat", cloud=True)).start()
+    try:
+        assert cloud.call("join", room="#build", screen_name="chat-1")["ok"]
+        body = {"text": "/coordinator chat-1 quiet,boards,pins,calls,budget"}
+        assert (
+            web.post("/api/rooms/build/command", json=body, headers=build.write_headers()).status_code == 200
+        )
+        for text in (
+            "/room cloud off",
+            "/room cloud on",
+            "/coordinator chat-1 quiet",
+            "/coordinator off",
+            "/close",
+        ):
+            got = cloud.call("command", room="#build", text=text, screen_name="chat-1")
+            assert not got["ok"], (text, got)
         room = build.on_loop(build.state.store.get_room, "#build")
-        assert build.on_loop(build.state.store.coordinator, room.id) is None
-        got = cloud.call("command", room="#build", text="/room quiet on")
-        assert not got["ok"] and "runs no command" in got["error"], got
+        assert room.cloud_agents
+        assert build.on_loop(build.state.store.coordinator, room.id).name == "chat-1"
+        assert members(build, "#build") == {"chat-1": ("cloud", "phone-chat")}
     finally:
         cloud.close()
 
