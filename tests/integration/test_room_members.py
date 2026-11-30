@@ -496,7 +496,7 @@ def test_a_room_with_members_can_still_be_deleted(team: tuple[InProcBroker, Brow
             room.id,
             name=room.name,
             created_at=room.created_at,
-            expect_counts=db.row_counts(store.con, db.TABLES),
+            expect_counts=db.row_counts(store.con, db.HEAD_TABLES),
             event={},
         )
 

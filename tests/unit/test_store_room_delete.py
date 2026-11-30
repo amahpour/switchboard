@@ -22,7 +22,7 @@ def store(tmp_path: Path, clock: FakeClock) -> Store:
 
 
 def snapshot(con: sqlite3.Connection) -> dict[str, set[tuple]]:
-    return {t: {tuple(r) for r in con.execute(f"SELECT * FROM {t}")} for t in db.TABLES}
+    return {t: {tuple(r) for r in con.execute(f"SELECT * FROM {t}")} for t in db.HEAD_TABLES}
 
 
 def rows_of(con: sqlite3.Connection, room_id: int) -> dict[str, set[tuple]]:
@@ -82,7 +82,7 @@ def delete(store: Store, r: Room, **kw: Any) -> dict[str, int]:
     args: dict[str, Any] = {
         "name": r.name,
         "created_at": r.created_at,
-        "expect_counts": db.row_counts(store.con, db.TABLES),
+        "expect_counts": db.row_counts(store.con, db.HEAD_TABLES),
         "event": {"room_id": r.id, "name": r.name, "backup": "y.db.delete-x.bak", "chain": "cli"},
     }
     args.update(kw)
@@ -107,11 +107,11 @@ def test_delete_removes_the_room_and_nothing_else(store: Store, two) -> None:
         "room_people": 0,
     }
     assert list(counts) == list(ROOM_DELETE_TABLES)
-    total = db.row_counts(con, db.TABLES)
+    total = db.row_counts(con, db.HEAD_TABLES)
     removed = delete(store, closed)
     assert removed == counts and list(removed) == list(ROOM_DELETE_TABLES)
-    after = db.row_counts(con, db.TABLES)
-    assert after == {t: total[t] - removed.get(t, 0) + (t == "events") for t in db.TABLES}
+    after = db.row_counts(con, db.HEAD_TABLES)
+    assert after == {t: total[t] - removed.get(t, 0) + (t == "events") for t in db.HEAD_TABLES}
     assert rows_of(con, b.id) == b_before  # the other room: every row as it was
     assert con.execute("PRAGMA foreign_key_check").fetchall() == []
     assert store.room_delete_counts(a.id) == dict.fromkeys(ROOM_DELETE_TABLES, 0)
@@ -193,7 +193,7 @@ def test_refused_for_another_room_under_the_same_id_and_name(store: Store) -> No
 
 def test_refused_when_the_counts_moved_since_the_backup(store: Store, two) -> None:
     a, _, _, _ = two
-    counts = db.row_counts(store.con, db.TABLES)
+    counts = db.row_counts(store.con, db.HEAD_TABLES)
     store.add_event("late", room_id=None)  # a write after the backup
     before = snapshot(store.con)
     with pytest.raises(Conflict, match="the database changed while its backup was made"):

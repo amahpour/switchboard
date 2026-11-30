@@ -110,6 +110,9 @@ class Engine:
         self.key = key or secrets.token_bytes(32)
         self.test_mode = test_mode
         self.attachments: Any = None  # files a room holds (files.py, §53); set once the broker is up
+        # whether a session has a working routine wake (§49.17, #1060): its fire takes the place of the
+        # parked notice. Set once the broker is up; nothing has one before
+        self.routine_wakes: Callable[[int], bool] = lambda participant_id: False
         # whether a room's live call is speaking agents' @call lines (§52); set once the broker is up.
         # None, as in the engine tests, means voice is off everywhere.
         self.voice_on: Callable[[int], bool] | None = None
@@ -2082,6 +2085,8 @@ class Engine:
             parked_room = self.store.room_by_id(m.room_id) if m is not None else None
             if m is None or parked_room is None or not m.active or parked_room.paused or m.held:
                 continue
+            if self.routine_wakes(m.participant_id):
+                continue  # a cloud agent its routine wakes: the fire is its poke (§49.17)
             due = rules.parked_escalation(
                 self.store.pending_items(mid), parked_since=since, now=now, watchdog_s=d.watchdog_s
             )

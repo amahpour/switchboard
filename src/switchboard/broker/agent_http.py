@@ -583,7 +583,11 @@ class HttpTools:
         c = self._caller.get()
         if c is not None and c.harness == cloud_agents.HARNESS:
             # a cloud agent (§49.16): served only while the admin switch is on, checked on every call
-            return c if cloud_agents.enabled(self.state.store) else None
+            if not cloud_agents.enabled(self.state.store):
+                return None
+            if (waker := getattr(self.state, "waker", None)) is not None:
+                waker.called(c.token.id)  # a run its routine started is still working (§49.17)
+            return c
         served = {*CLIENTS.values(), *CLIENT_PREFIXES.values(), "test"}
         return c if c is not None and c.harness in served else None
 

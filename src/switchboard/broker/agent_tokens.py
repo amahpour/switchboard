@@ -26,7 +26,7 @@ import re
 import secrets
 from typing import TYPE_CHECKING, Any
 
-from switchboard.broker import cloud_agents
+from switchboard.broker import cloud_agents, routine_wake
 from switchboard.broker.auth import sha256_hex
 from switchboard.broker.service import ServiceError
 from switchboard.models import AgentTokenRow, valid_host
@@ -64,10 +64,15 @@ def summary(row: AgentTokenRow) -> dict[str, Any]:
 
 
 def listing(state: "BrokerState", person_id: int | None) -> dict[str, Any]:
-    return {
-        "tokens": [summary(t) for t in state.store.agent_tokens_of(person_id)],
-        "max": MAX_PER_PERSON,
-    }
+    """The person's live tokens; a cloud agent's says whether it has a routine wake (§49.17), never
+    its token."""
+    tokens = []
+    for t in state.store.agent_tokens_of(person_id):
+        row = summary(t)
+        if t.is_cloud:
+            row["wake"] = routine_wake.listing_of(state, t.id)
+        tokens.append(row)
+    return {"tokens": tokens, "max": MAX_PER_PERSON}
 
 
 def device_name(value: Any) -> str:

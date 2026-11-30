@@ -51,6 +51,7 @@ MEMBER_KEYS = {
     "held",
     "listen",  # opt-in to call chatter (#697), a boolean, never transcript text
     "quiet",  # wake only for what is addressed (#548); false until a person sets it
+    "routine",  # a cloud agent its Claude routine wakes (#1060): its last fire; None for every other member
     "coordinator",  # the room's coordinator's ticked actions (#976, §50.2); null for every other member
     "queued",
     "inflight",

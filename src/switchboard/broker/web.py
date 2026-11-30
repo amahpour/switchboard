@@ -77,6 +77,7 @@ from switchboard.broker import (
     oidc,
     people,
     room_filters,
+    routine_wake,
     usage,
     webhook,
 )
@@ -1409,6 +1410,39 @@ def install(app: FastAPI, state: "BrokerState") -> None:
             return _ok(agent_tokens.revoke(state, w.person_id, n, w.name))
         except ServiceError as e:
             return _svc_err(e)
+
+    # A cloud token's wake through a Claude routine (§49.17, #1060): its person's own, from here only. Saving
+    # it lets switchboard start that routine, so a hosted broker wants a check in the last five minutes, as
+    # making the token does. Removing it only takes that away.
+    def _token_id(tid: str) -> int:
+        return int(tid) if ROOM_ID_RE.fullmatch(tid) and int(tid) <= MAX_ROOM_ID else 0
+
+    @app.put("/api/agent-tokens/{tid}/wake")
+    async def agent_token_wake_save(request: Request, tid: str) -> Response:
+        w = who(request)
+        if w is None or w.must_reset:
+            return unauthorized()
+        if state.hosted and not state.fresh_check(w.h):
+            return _err(403, "reauth", "confirm it's you first")
+        try:
+            body = await _json_body(request)
+            return _ok(routine_wake.save(state, w.person_id, _token_id(tid), body, w.name))
+        except ServiceError as e:
+            return _svc_err(e)
+        except ValueError as e:
+            return _err(400, "bad_wake", str(e))
+        except LookupError:
+            return _err(404, "not_found", "no such cloud agent token")
+
+    @app.delete("/api/agent-tokens/{tid}/wake")
+    async def agent_token_wake_remove(request: Request, tid: str) -> Response:
+        w = who(request)
+        if w is None or w.must_reset:
+            return unauthorized()
+        try:
+            return _ok(routine_wake.remove(state, w.person_id, _token_id(tid), w.name))
+        except LookupError:
+            return _err(404, "not_found", "no such cloud agent token")
 
     # ------------------------------------- browser sign-in for agents (#386, DESIGN.md §49.9)
     # The two documents an agent reads first (RFC 9728, RFC 8414): public, the same for everyone.

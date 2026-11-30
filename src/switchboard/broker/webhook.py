@@ -97,8 +97,8 @@ class _Deadline:
     """The time left of one send's deadline. ``left`` raises ``TimeoutError`` once it is spent, so a step
     never starts with no time, and is never given more than what remains (#927)."""
 
-    def __init__(self) -> None:
-        self._end = monotonic() + TIMEOUT_S
+    def __init__(self, timeout_s: float | None = None) -> None:
+        self._end = monotonic() + (TIMEOUT_S if timeout_s is None else timeout_s)
 
     def left(self) -> float:
         t = self._end - monotonic()

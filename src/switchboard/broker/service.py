@@ -209,6 +209,8 @@ def member_dict(m: Member) -> dict[str, Any]:
         "voice": voices.effective(m.call_voice, m.name),
         "voice_pinned": m.call_voice is not None,
         "quiet": m.quiet,  # wake only for what is addressed (#548, §50)
+        # a cloud agent its Claude routine wakes (§49.17): the last fire's time and result; None for the rest
+        "routine": None if m.routine is None else dict(m.routine),
         # the room's coordinator (§50.2): the actions ticked for it (empty: none yet); None for the rest
         "coordinator": None if m.coordinator is None else list(m.coordinator),
         "queued": m.queued,
@@ -313,6 +315,8 @@ class RoomService:
         self.on_room_changed: list[Callable[[Room, str], None]] = []
         # The delivery side (AgentService); None in unit tests of the human side.
         self.delivery: DeliveryHooks | None = None
+        # what a cloud agent's routine wake says for Members (§49.17, #1060): set once the broker is up
+        self.routine_status: Callable[[int], dict[str, Any] | None] = lambda participant_id: None
         self.boards: Any = None  # the review boards (broker/reviews.py Boards), for /review (§37.8)
         self.meetings: Any = None  # the call bridge (meeting/bridge.py), for /meeting (§52)
         self.hosted_calls: Any = None  # the calls hosted on people's machines (meeting/hosted.py, §54)
@@ -793,6 +797,7 @@ class RoomService:
                     m,
                     claims=tuple(by_member.get(m.membership_id, ())),
                     owner=owners[m.host],
+                    routine=self.routine_status(m.participant_id) if m.harness == "cloud" else None,
                     **self.plugin_fields(m.participant_id, m.harness),
                 )
             )
@@ -1262,7 +1267,7 @@ class RoomService:
             return plan
         try:
             dest, counts = db.backup_verified(
-                self.store.con, backup, tables=db.TABLES, what="pre-delete backup"
+                self.store.con, backup, tables=db.HEAD_TABLES, what="pre-delete backup"
             )
         except (db.SchemaError, OSError, sqlite3.Error) as e:
             raise ServiceError("internal", f"the backup failed ({e}); nothing was deleted") from None

@@ -535,6 +535,34 @@ AGENT_TOKENS = sa.Table(
 )
 sa.Index("agent_tokens_device", AGENT_TOKENS.c.device, unique=True, **where("revoked_at IS NULL"))
 
+# A cloud agent's wake through a Claude routine (§49.17, #1060, schema 69): one row a cloud token, its
+# person's own. ``secret`` is the routine's token, which is sent to Anthropic's fire URL and nowhere else; the
+# URL is rebuilt from ``routine_id``. ``fired_through``: the newest message a fire was sent for.
+ROUTINE_WAKES = sa.Table(
+    "routine_wakes",
+    METADATA,
+    sa.Column(
+        "token_id",
+        INT,
+        sa.ForeignKey("agent_tokens.id", ondelete="CASCADE"),
+        primary_key=True,
+        autoincrement=False,
+    ),
+    sa.Column("routine_id", TEXT, nullable=False),
+    sa.Column("secret", TEXT, nullable=False),
+    sa.Column("saved_at", REAL, nullable=False),
+    sa.Column("fired_through", INT, nullable=False, server_default=sa.text("0")),
+    sa.Column("fired_at", REAL),
+    sa.Column("last_at", REAL),
+    sa.Column("last_result", TEXT),
+    sa.Column("broken", TEXT),
+    check("length(routine_id) BETWEEN 6 AND 69 AND substr(routine_id, 1, 5) = 'trig_'"),
+    check("length(secret) BETWEEN 8 AND 512"),
+    check("fired_through >= 0"),
+    check("last_result IS NULL OR last_result IN ('ok', 'unknown', 'rate', 'retry', 'broken')"),
+    check("broken IS NULL OR length(broken) BETWEEN 1 AND 20"),
+)
+
 OAUTH_CLIENTS = sa.Table(
     "oauth_clients",
     METADATA,

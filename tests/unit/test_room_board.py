@@ -294,7 +294,7 @@ def test_a_change_records_who_and_when_and_a_room_delete_takes_the_board(
     assert changes[1]["actor"] == "carol" and changes[1]["at"] == clock.t and changes[1]["ids"] == ["n3"]
     seq, els = store.board_load(room.id)
     assert seq == 3 and [e["id"] for e in els] == ["n1", "n2", "n3"]
-    counts = db.row_counts(store.con, db.TABLES)
+    counts = db.row_counts(store.con, db.HEAD_TABLES)
     store.delete_room(
         room.id, name=room.name, created_at=room.created_at, expect_counts=counts, event={"by": "alice"}
     )

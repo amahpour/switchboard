@@ -924,12 +924,23 @@
   };
 
   function tierHow(m) {
+    if (m.tier === 'cloud' && m.routine) return routineHow(m.routine);
     return TIER_HOW[m.tier] || 'switchboard is still working out how to wake it';
+  }
+
+  // a cloud agent its Claude routine wakes (§49.17): what wakes it, and how the last fire went
+  function routineHow(r) {
+    const head = 'A cloud agent its Claude routine wakes: switchboard starts the routine when a message is addressed to it.';
+    if (r.broken) return head + ' The wake has stopped: its person saves it again in Settings, Agents.';
+    if (!r.at) return head + ' Not fired yet.';
+    return head + ' Last fire ' + ago(r.at) + ': ' + (r.result || 'unknown') + '.';
   }
 
   // the tier and its note, as in /who (models.tier_label)
   function tierChip(m) {
-    const t = (m.tier || 'no tier yet') + (m.tier_note ? ' (' + m.tier_note + ')' : '');
+    const note = m.tier === 'cloud' && m.routine ? (m.routine.broken ? 'routine wake stopped' : 'wakes through a routine')
+      : m.tier_note;
+    const t = (m.tier || 'no tier yet') + (note ? ' (' + note + ')' : '');
     const c = el('code', 'tier', t);
     c.title = 'How switchboard wakes it: ' + tierHow(m);
     return c;
@@ -5893,6 +5904,7 @@
         : t.cloud === true ? 'cloud agent · ' : '';
     main.append(el('span', 'agent-token-device', t.device),
       el('span', 'agent-token-meta', how + 'made ' + stamp(t.created_at) + ' · ' + used));
+    if (t.cloud === true && t.wake) main.append(routineWakeBox(t));
     li.append(main);
     const busy = state.agentTokenBusy === t.id;
     if (state.agentTokenArmed === t.id) {
@@ -5927,6 +5939,196 @@
       li.append(ask);
     }
     return li;
+  }
+
+  // A cloud token's wake through a Claude routine (§49.17, #1060): its fire URL and token, its person's own. The token
+  // is never shown back: once saved, the row says only that it is set, the routine id, why it stopped and how the
+  // last fire went. Save is the one primary button, on the right; Remove asks on the row like Revoke.
+  function routineWakeBox(t) {
+    const wake = t.wake || { set: false };
+    const box = el('div', 'agent-wake');
+    box.id = 'agent-wake-' + t.id;
+    const busy = state.wakeBusy === t.id;
+    const msg = state.wakeMsg && state.wakeMsg.id === t.id ? state.wakeMsg : null;
+    if (state.wakeOpen === t.id) {
+      const form = el('form', 'passkey-add agent-wake-form');
+      form.id = 'agent-wake-form-' + t.id;
+      form.setAttribute('autocomplete', 'off');
+      form.append(el('p', 'fine', 'switchboard starts this routine when a message is addressed to ' + t.device
+        + ' in a room that lets cloud agents in, one run at a time and at most 10 an hour. The run reads the room'
+        + ' through its switchboard connector. Give the routine only that connector, and end its prompt with pass().'));
+      const urlLabel = el('label', null, 'Fire URL');
+      urlLabel.htmlFor = 'agent-wake-url-' + t.id;
+      const url = el('input');
+      url.type = 'url';
+      url.id = 'agent-wake-url-' + t.id;
+      url.dataset.focus = 'agent-wake-url:' + t.id;
+      url.spellcheck = false;
+      url.setAttribute('autocapitalize', 'none');
+      url.maxLength = 200;
+      url.placeholder = 'https://api.anthropic.com/v1/claude_code/routines/trig_…/fire';
+      const draft = state.wakeDraft && state.wakeDraft.id === t.id ? state.wakeDraft : { id: t.id, url: '', token: '' };
+      state.wakeDraft = draft;
+      url.value = draft.url;
+      url.addEventListener('input', function () { draft.url = url.value; });
+      const tokLabel = el('label', null, 'Token');
+      tokLabel.htmlFor = 'agent-wake-token-' + t.id;
+      const tok = el('input');
+      tok.type = 'password';
+      tok.id = 'agent-wake-token-' + t.id;
+      tok.dataset.focus = 'agent-wake-token:' + t.id;
+      tok.maxLength = 512;
+      tok.setAttribute('autocomplete', 'off');
+      tok.placeholder = 'sk-ant-oat01-…';
+      tok.value = draft.token;
+      tok.addEventListener('input', function () { draft.token = tok.value; });
+      const hint = el('p', 'fine', 'Both are shown once, when you add an API trigger to the routine at claude.ai/code/routines.'
+        + ' The token is kept here as a secret and never shown again.');
+      const actions = el('div', 'agent-wake-actions');
+      const cancel = btn('btn', 'Cancel');
+      cancel.type = 'button';
+      cancel.id = 'agent-wake-cancel-' + t.id;
+      cancel.dataset.focus = 'agent-wake-cancel:' + t.id;
+      cancel.disabled = busy;
+      cancel.addEventListener('click', function () {
+        state.wakeOpen = null;
+        state.wakeMsg = null;
+        state.wakeDraft = null;
+        state.focusAfter = 'agent-wake-open:' + t.id;
+        renderSettingsAgents();
+      });
+      const save = btn('btn btn-primary', busy ? 'Saving…' : 'Save');
+      save.type = 'submit';
+      save.id = 'agent-wake-save-' + t.id;
+      save.dataset.focus = 'agent-wake-save:' + t.id;
+      save.disabled = busy;
+      actions.append(cancel, save);
+      form.append(urlLabel, url, tokLabel, tok, hint, actions);
+      form.addEventListener('submit', function (ev) {
+        ev.preventDefault();
+        saveRoutineWake(t, url.value.trim(), tok.value);
+      });
+      box.append(form);
+    } else if (wake.set) {
+      box.append(el('span', 'agent-token-meta agent-wake-line', 'Wakes through a Claude routine · ' + wake.routine));
+      if (wake.broken) {
+        const why = el('span', 'agent-token-meta agent-wake-line bad', 'Stopped: ' + wake.broken);
+        why.id = 'agent-wake-broken-' + t.id;
+        box.append(why);
+      } else if (wake.last) {
+        box.append(el('span', 'agent-token-meta agent-wake-line', 'Last fire ' + ago(wake.last.at) + ': ' + wake.last.result));
+      } else {
+        box.append(el('span', 'agent-token-meta agent-wake-line', 'Not fired yet'));
+      }
+      const actions = el('div', 'agent-wake-actions');
+      if (state.wakeArmed === t.id) {
+        const sure = btn('btn btn-danger', busy ? 'Removing…' : 'Remove');
+        sure.id = 'agent-wake-remove-' + t.id;
+        sure.dataset.focus = 'agent-wake-remove:' + t.id;
+        sure.disabled = busy;
+        sure.setAttribute('aria-label', 'Remove the routine wake of ' + t.device + ': it is never woken again');
+        sure.addEventListener('click', function () { removeRoutineWake(t); });
+        const keep = btn('btn', 'Keep');
+        keep.id = 'agent-wake-keep-' + t.id;
+        keep.dataset.focus = 'agent-wake-keep:' + t.id;
+        keep.disabled = busy;
+        keep.addEventListener('click', function () {
+          state.wakeArmed = null;
+          state.focusAfter = 'agent-wake-ask:' + t.id;
+          renderSettingsAgents();
+        });
+        actions.append(keep, sure);
+      } else {
+        const ask = btn('btn btn-danger-ghost', 'Remove');
+        ask.id = 'agent-wake-ask-' + t.id;
+        ask.dataset.focus = 'agent-wake-ask:' + t.id;
+        ask.setAttribute('aria-label', 'Remove the routine wake of ' + t.device);
+        ask.addEventListener('click', function () {
+          state.wakeArmed = t.id;
+          state.focusAfter = 'agent-wake-keep:' + t.id;
+          renderSettingsAgents();
+        });
+        const change = btn('btn', wake.broken ? 'Save again' : 'Change');
+        change.id = 'agent-wake-open-' + t.id;
+        change.dataset.focus = 'agent-wake-open:' + t.id;
+        change.addEventListener('click', function () { openRoutineWake(t); });
+        actions.append(ask, change);
+      }
+      box.append(actions);
+    } else {
+      const open = btn('btn', 'Wake through a Claude routine');
+      open.id = 'agent-wake-open-' + t.id;
+      open.dataset.focus = 'agent-wake-open:' + t.id;
+      open.addEventListener('click', function () { openRoutineWake(t); });
+      const actions = el('div', 'agent-wake-actions agent-wake-start');
+      actions.append(open);
+      box.append(actions);
+    }
+    if (msg) {
+      const out = el('p', 'fine' + (msg.bad ? ' bad' : ''), msg.text);
+      out.id = 'agent-wake-status-' + t.id;
+      out.setAttribute('role', 'status');
+      box.append(out);
+    }
+    return box;
+  }
+
+  function openRoutineWake(t) {
+    state.wakeOpen = t.id;
+    state.wakeArmed = null;
+    state.wakeMsg = null;
+    state.focusAfter = 'agent-wake-url:' + t.id;
+    renderSettingsAgents();
+  }
+
+  // the same shapes the broker checks (routine_wake.py), so a near miss is told here before it is sent
+  const FIRE_URL_RE = /^https:\/\/api\.anthropic\.com\/v1\/claude_code\/routines\/trig_[A-Za-z0-9]{1,64}\/fire$/;
+  const FIRE_TOKEN_RE = /^[\x21-\x7e]{8,512}$/;
+
+  async function saveRoutineWake(t, url, token) {
+    const why = !FIRE_URL_RE.test(url)
+      ? 'Give the routine\'s fire URL: https://api.anthropic.com/v1/claude_code/routines/trig_…/fire.'
+      : !FIRE_TOKEN_RE.test(token)
+        ? 'Give the routine\'s token: 8 to 512 printable characters with no spaces (Anthropic\'s start with sk-ant-oat01-).'
+        : null;
+    if (why) {
+      state.wakeMsg = { id: t.id, text: why, bad: true };
+      state.focusAfter = (FIRE_URL_RE.test(url) ? 'agent-wake-token:' : 'agent-wake-url:') + t.id;
+      renderSettingsAgents();
+      return;
+    }
+    state.wakeBusy = t.id;
+    renderSettingsAgents();
+    const call = function () { return api('PUT', '/api/agent-tokens/' + t.id + '/wake', { url: url, token: token }); };
+    try {
+      const res = await ((state.me || {}).hosted ? withFreshCheck(call) : call());
+      t.wake = res;
+      state.wakeOpen = null;
+      state.wakeDraft = null;  // the token is not kept on the page once it is saved
+      state.wakeMsg = { id: t.id, text: 'Saved. ' + t.device + ' is woken through its routine when a message is addressed to it.', bad: false };
+      state.focusAfter = 'agent-wake-open:' + t.id;
+    } catch (e) {
+      state.wakeMsg = e.message === 'cancelled' ? null : { id: t.id, text: String(e.message || e), bad: true };
+    } finally {
+      state.wakeBusy = null;
+    }
+    await loadAgentTokens();
+  }
+
+  async function removeRoutineWake(t) {
+    state.wakeBusy = t.id;
+    renderSettingsAgents();
+    try {
+      await api('DELETE', '/api/agent-tokens/' + t.id + '/wake');
+      state.wakeArmed = null;
+      state.wakeMsg = { id: t.id, text: 'Removed. ' + t.device + ' is not woken any more.', bad: false };
+      state.focusAfter = 'agent-wake-open:' + t.id;
+    } catch (e) {
+      state.wakeMsg = { id: t.id, text: String(e.message || e), bad: true };
+    } finally {
+      state.wakeBusy = null;
+    }
+    await loadAgentTokens();
   }
 
   // the token just made, this once: copy it now, and the steps that connect an agent with it

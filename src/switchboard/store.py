@@ -964,6 +964,34 @@ AGENT_TOKEN_LIVE = text("SELECT 1 FROM agent_tokens WHERE id=:id AND revoked_at 
 
 # ---- MCP sessions a restart reopens (§49.2)
 MCP_SESSIONS_DELETE_TOKEN = text("DELETE FROM mcp_sessions WHERE token_id=:token")
+# a cloud agent's routine wake (§49.17, #1060): one row a live cloud token, gone with the token
+ROUTINE_WAKE_DELETE_TOKEN = text("DELETE FROM routine_wakes WHERE token_id=:token")
+ROUTINE_WAKES_DELETE_OF = text(
+    "DELETE FROM routine_wakes WHERE token_id IN (SELECT id FROM agent_tokens WHERE person_id=:person)"
+)
+ROUTINE_WAKE_GET = text("SELECT * FROM routine_wakes WHERE token_id=:token")
+ROUTINE_WAKES_LIVE = text(
+    "SELECT w.*, t.device AS device FROM routine_wakes w JOIN agent_tokens t ON t.id=w.token_id"
+    " WHERE t.revoked_at IS NULL AND t.cloud=1 ORDER BY w.token_id"
+)
+ROUTINE_WAKE_TOKEN_OF = text(
+    "SELECT 1 FROM agent_tokens WHERE id=:token AND revoked_at IS NULL AND cloud=1 AND person_id=:person"
+)
+ROUTINE_WAKE_TOKEN_OF_OWNER = text(
+    "SELECT 1 FROM agent_tokens WHERE id=:token AND revoked_at IS NULL AND cloud=1 AND person_id IS NULL"
+)
+ROUTINE_WAKE_UPSERT = text(
+    "INSERT INTO routine_wakes(token_id, routine_id, secret, saved_at)"
+    " VALUES(:token, :routine, :secret, :now)"
+    " ON CONFLICT(token_id) DO UPDATE SET routine_id=excluded.routine_id, secret=excluded.secret,"
+    " saved_at=excluded.saved_at, broken=NULL, last_at=NULL, last_result=NULL"
+)
+ROUTINE_WAKE_TRIED = text(
+    "UPDATE routine_wakes SET last_at=:now, last_result=:result, broken=:broken,"
+    " fired_at=CASE WHEN :fired=1 THEN :now ELSE fired_at END,"
+    " fired_through=CASE WHEN :fired=1 AND :message>fired_through THEN :message ELSE fired_through END"
+    " WHERE token_id=:token AND routine_id=:routine AND secret=:secret"
+)
 MCP_SESSIONS_DELETE_IDLE = text("DELETE FROM mcp_sessions WHERE opened_at < :before")
 # all but the token's newest ``keep``: SQLite's LIMIT -1 is Postgres's LIMIT ALL
 MCP_SESSIONS_DELETE_OLDEST = PerEngine(
@@ -2161,7 +2189,7 @@ class Store:
             members = self.room_memberships(room_id)
             if members:
                 raise Conflict(f"{name} has {len(members)} agent(s)")
-            before = db.row_counts(self.con, db.TABLES)
+            before = db.row_counts(self.con, db.HEAD_TABLES)
             if before != expect_counts:
                 raise Conflict("the database changed while its backup was made")
             removed: dict[str, int] = {}
@@ -2169,8 +2197,8 @@ class Store:
                 removed[t] = self.con.execute(f"DELETE FROM {where}", (room_id,) * n).rowcount
             if self.con.execute("PRAGMA foreign_key_check").fetchall():
                 raise StoreError(f"deleting {name} would leave rows that point at it")
-            after = db.row_counts(self.con, db.TABLES)
-            want = {t: before[t] - removed.get(t, 0) for t in db.TABLES}
+            after = db.row_counts(self.con, db.HEAD_TABLES)
+            want = {t: before[t] - removed.get(t, 0) for t in db.HEAD_TABLES}
             if after != want:
                 raise StoreError(f"deleting {name} changed other rows ({after} != {want})")
             removed = {t: removed[t] for t in ROOM_DELETE_TABLES}
@@ -3711,6 +3739,7 @@ class Store:
             self.sql.run(PASSKEYS_DELETE_OF, {"person": person_id})
             self.sql.run(AGENT_TOKENS_REVOKE_OF, {"now": now, "person": person_id})
             self.sql.run(MCP_SESSIONS_DELETE_OF, {"person": person_id})
+            self.sql.run(ROUTINE_WAKES_DELETE_OF, {"person": person_id})  # their routine wakes go too (#1060)
             return self.web_session_delete_person(person_id)
 
     def person_set_admin(self, person_id: int, admin: bool) -> bool:
@@ -3795,6 +3824,7 @@ class Store:
                 return None
             # a revoked token opens nothing again: what its MCP sessions were goes with it (#823)
             self.sql.run(MCP_SESSIONS_DELETE_TOKEN, {"token": token_id})
+            self.sql.run(ROUTINE_WAKE_DELETE_TOKEN, {"token": token_id})  # and its routine wake (#1060)
             r = self.sql.all(AGENT_TOKEN_BY_ID, {"id": token_id})[0]
         return AgentTokenRow.from_row(r)
 
@@ -3806,6 +3836,7 @@ class Store:
                 return None
             # a revoked token opens nothing again: what its MCP sessions were goes with it (#823)
             self.sql.run(MCP_SESSIONS_DELETE_TOKEN, {"token": token_id})
+            self.sql.run(ROUTINE_WAKE_DELETE_TOKEN, {"token": token_id})  # and its routine wake (#1060)
             r = self.sql.all(AGENT_TOKEN_BY_ID, {"id": token_id})[0]
         return AgentTokenRow.from_row(r)
 
@@ -3813,6 +3844,71 @@ class Store:
         """An agent used this token now (the list shows when it was last used)."""
         with self.sql.tx():
             self.sql.run(AGENT_TOKEN_USED, {"now": self.clock.now(), "id": token_id})
+
+    # ------------------------------------------- a cloud agent's routine wake (#1060, §49.17)
+    def routine_wake_get(self, token_id: int) -> dict[str, Any] | None:
+        """The ``routine_wakes`` row of a token as a dict, or None."""
+        row = self.sql.one(ROUTINE_WAKE_GET, {"token": token_id})
+        return None if row is None else {k: row[k] for k in row.keys()}
+
+    def routine_wakes_live(self) -> list[dict[str, Any]]:
+        """Every routine wake whose token is a live cloud agent's, with the token's ``device``."""
+        return [{k: r[k] for k in r.keys()} for r in self.sql.all(ROUTINE_WAKES_LIVE)]
+
+    def routine_wake_set(self, token_id: int, person_id: int | None, routine_id: str, secret: str) -> bool:
+        """Save a routine wake on ``person_id``'s own live cloud token: a new save clears a broken wake and
+        its last result. False (nothing written) when the token is not theirs, not live or not a cloud
+        agent's."""
+        with self.sql.tx():
+            if not self._routine_wake_token_of(token_id, person_id):
+                return False
+            self.sql.run(
+                ROUTINE_WAKE_UPSERT,
+                {"token": token_id, "routine": routine_id, "secret": secret, "now": self.clock.now()},
+            )
+        return True
+
+    def _routine_wake_token_of(self, token_id: int, person_id: int | None) -> bool:
+        if person_id is None:
+            return self.sql.one(ROUTINE_WAKE_TOKEN_OF_OWNER, {"token": token_id}) is not None
+        return self.sql.one(ROUTINE_WAKE_TOKEN_OF, {"token": token_id, "person": person_id}) is not None
+
+    def routine_wake_remove(self, token_id: int, person_id: int | None) -> bool:
+        """Remove the routine wake of ``person_id``'s own live cloud token. False when the token isn't
+        theirs."""
+        with self.sql.tx():
+            if not self._routine_wake_token_of(token_id, person_id):
+                return False
+            self.sql.run(ROUTINE_WAKE_DELETE_TOKEN, {"token": token_id})
+        return True
+
+    def routine_wake_tried(
+        self,
+        token_id: int,
+        routine_id: str,
+        secret: str,
+        *,
+        result: str,
+        broken: str | None,
+        fired: bool,
+        message_id: int,
+    ) -> None:
+        """Record a try of the wake that was ``routine_id`` and ``secret`` when it was sent: a wake saved
+        again or removed meanwhile is left as it is now."""
+        with self.sql.tx():
+            self.sql.run(
+                ROUTINE_WAKE_TRIED,
+                {
+                    "token": token_id,
+                    "routine": routine_id,
+                    "secret": secret,
+                    "now": self.clock.now(),
+                    "result": result,
+                    "broken": broken,
+                    "fired": 1 if fired else 0,
+                    "message": message_id,
+                },
+            )
 
     # ------------------------------------------- MCP sessions a restart reopens (#823, §49.2)
     # Only the sha256 of a session's ID is kept: the ID is the client's handle, and nothing it opens.
