@@ -573,8 +573,14 @@
 
   // The avatar a member or message shows (#1072): the slot the broker names for a cloud agent whose connector
   // sign-in was Claude's, else its harness. Only the picture: every other use of the harness is unchanged.
-  function avatarOf(o) { return o && o.avatar && Object.hasOwn(HARNESS, o.avatar) ? o.avatar : o && o.harness; }
+  function avatarOf(o) {
+    if (o && o.avatar && Object.hasOwn(HARNESS, o.avatar)) return o.avatar;
+    return o && o.shown_as === 'claude' ? 'claude' : o && o.harness;
+  }
   function harnessOf(h) { return HARNESS[h] || HARNESS.unknown; }
+  // a member's label (#1083): a cloud connection whose client name is Claude Code's shows as Claude Code. Label and
+  // tile only: its tier stays cloud, pull only
+  function labelOf(m) { return harnessOf(m && m.shown_as === 'claude' ? 'claude' : m && m.harness)[1]; }
 
   function mq(q) {
     try { return typeof window.matchMedia === 'function' && window.matchMedia(q).matches; } catch (e) { return false; }
@@ -1889,8 +1895,9 @@
     nameLine.append(b);
     const flag = approvalsFlag(m, true);
     if (flag) nameLine.append(flag);
-    let st = statusWord(m) + (notConnected(m) ? ' since ' + seenAt(m.not_connected_since) : '') + ' · ' + harnessOf(m.harness)[1];
-    if (m.queued) st += ' · ' + m.queued + ' queued';
+    let st = statusWord(m) + (notConnected(m) ? ' since ' + seenAt(m.not_connected_since) : '') + ' · ' + labelOf(m);
+    if (m.unread_note) st += ' · ' + m.unread_note;
+    else if (m.queued) st += ' · ' + m.queued + ' queued';
     // the hold on agents' chatter (#137): when those messages wake it, unless you wake it first
     if (m.wakes_at) st += ' · wakes at ' + hhmm(m.wakes_at);
     if (m.inflight) st += ' · ' + m.inflight + ' in flight';
@@ -1924,6 +1931,9 @@
       main.append(entry);
     }
     if (m.away) main.append(el('span', 'm-away', 'Away: ' + m.away));
+    if (m.tier === 'cloud' && m.routine && m.routine.broken) {
+      main.append(el('span', 'm-warn', 'Routine wake stopped: its person saves it again in Settings, Agents'));
+    }
     if (m.parked) {
       const p = el('span', 'm-parked');
       p.append(icon('hourglass'), el('strong', null, 'Parked — needs a poke.'), m.parked_reason ? ' ' + m.parked_reason : '');
@@ -3010,7 +3020,7 @@
       chips.append(v);
     }
     const idText = el('div');
-    idText.append(nameH, el('p', 'insp-status', statusWord(m) + since + ' · ' + harnessOf(m.harness)[1]));
+    idText.append(nameH, el('p', 'insp-status', statusWord(m) + since + ' · ' + labelOf(m)));
     const owner = ownerLine(m, true);
     if (owner) {
       owner.id = 'insp-owner';
@@ -3041,6 +3051,9 @@
       notes.push(note('amber', 'info', 'Not connected', [' It has no wait open and has not been heard from since '
         + seenAt(m.not_connected_since) + ', so it is probably gone (a closed terminal, a sleeping laptop). It does not count for @here or @everyone,'
         + ' and a message to it is kept for if it comes back. It clears by itself on its next call. Remove it to take it out of the room.']));
+    }
+    if (m.tier === 'cloud' && m.routine && m.routine.broken) {
+      notes.push(note('amber', 'warn', 'Routine wake stopped', [' Nothing starts its routine now. Its person saves the wake again in Settings, Agents.']));
     }
     if (m.parked) {
       const pokeCmd = 'read ' + r.name + ' and go back to wait()';
@@ -3110,6 +3123,8 @@
     fact(dl, 'Joined', has(dm.joined_at) ? dayTime(dm.joined_at) : '—');
     const what = dm.last_seen_what === 'seen' ? 'status' : dm.last_seen_what;
     fact(dl, 'Last seen', has(dm.last_seen) ? seenAt(dm.last_seen) + (what ? ' · ' + what : '') : '—');
+    // what a cloud connection said its client is (#1083): a claim, shown so a person can see it
+    if (m.client_name) fact(dl, 'Client', m.client_name + (m.client_version ? ' ' + m.client_version : ''));
     const queued = m.queued || 0;
     const queueList = el('ol', 'insp-queue' + (ui.queueOpen && queued ? '' : ' hidden'));
     queueList.id = 'insp-queue';
@@ -4006,7 +4021,7 @@
         if (m.host) nl.append(hostChip(m, false));
         const flag = approvalsFlag(m);
         if (flag) nl.append(flag);
-        nl.append(el('span', 'm-status', statusWord(m) + ' · ' + harnessOf(m.harness)[1]));
+        nl.append(el('span', 'm-status', statusWord(m) + ' · ' + labelOf(m)));
         main.append(nl);
         if (m.approval_mode === 'bypass') main.append(el('span', 'm-warn', 'Approvals off: acts without asking'));
         if (m.parked) main.append(el('span', 'm-warn', 'Parked — needs a poke'));

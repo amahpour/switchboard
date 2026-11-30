@@ -471,10 +471,10 @@ def agent_mentions_helper(w: World) -> int:
 
 
 @pytest.mark.parametrize("with_wake", [False, True])
-def test_a_fire_takes_the_place_of_the_parked_notice(world: World, with_wake: bool) -> None:
-    """A cloud agent parked on an agent's @mention gets the watchdog's "needs a poke" notice without a wake;
-    with one, the fire is its poke and no notice is posted. Fails if a woken agent still asks a person to poke
-    it, or one without a wake loses the notice."""
+def test_a_cloud_agent_is_never_parked_with_or_without_a_wake(world: World, with_wake: bool) -> None:
+    """A cloud agent with an agent's @mention waiting is pull only by design (§8.5, §49.16): its member is not
+    parked and the watchdog posts no "needs a poke" notice, whether or not it has a routine wake (#1083).
+    Fails if a cloud agent is parked again, or the notice comes back."""
     w = world
     if with_wake:
         w.save()
@@ -488,5 +488,10 @@ def test_a_fire_takes_the_place_of_the_parked_notice(world: World, with_wake: bo
     w.clock.advance(w.b.state.cfg.delivery.watchdog_s + 1)
     w.b.on_loop(tick_engine)
     texts = [m["text"] for m in w.b.call("room.history", {"room": "#build"})["messages"]]
-    pokes = [t for t in texts if "needs a poke" in t and "helper" in t]
-    assert len(pokes) == (0 if with_wake else 1), texts
+    assert not [t for t in texts if "poke" in t or "parked" in t], texts
+    got = w.web.get("/api/rooms/build/members").json()
+    rows = got["members"] if isinstance(got, dict) else got
+    helper = next(m for m in rows if m["name"] == "helper")
+    assert helper["parked"] is False and helper["queued"] == 1
+    want = "1 unread: its routine wakes it" if with_wake else "1 unread: it reads when you ask it to"
+    assert helper["unread_note"] == want

@@ -378,6 +378,13 @@ class Member:
     # the avatar a cloud agent shows in place of the cloud tile (#1072): a harness's slot, from where its
     # token's connector sign-in answered; None for every other member. A picture only
     avatar: str | None = None
+    # a cloud agent's waiting messages as a neutral line (§8.5, §49.16), and what its connection said it is
+    # (a claim, cut to 80): ``shown_as`` is the harness a Claude Code client name shows it as, label and tile
+    # only (the tier stays cloud). None for every other member
+    unread_note: str | None = None
+    client_name: str | None = None
+    client_version: str | None = None
+    shown_as: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

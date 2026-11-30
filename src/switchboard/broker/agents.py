@@ -444,6 +444,7 @@ class AgentService:
         if credential_error is not None:
             raise ServiceError("unauthorized", credential_error)
         self.svc.note_plugin(p, conn.agent.plugin_header)
+        self.svc.note_client(p, conn.agent.client_info)
         self.run(self.engine.touch(p))  # any call is proof it is there (#814, §49.14)
         if next_call:
             self.run(self.engine.before_call(p))
@@ -619,6 +620,7 @@ class AgentService:
         nonce = secrets.token_hex(8)
         p = self.store.upsert_participant(h, key, **fields)
         self.svc.note_plugin(p, mc.plugin_header)
+        self.svc.note_client(p, mc.client_info)
         if mc.ack_mode is not None:
             self.engine.ack_modes[p.id] = mc.ack_mode
         rejoined = cur is not None

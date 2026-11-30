@@ -780,6 +780,31 @@ const SCENARIOS = {
     });
   },
 
+  // Cloud agents (#1083, §49.16): waiting messages are a neutral line, never "Parked", and a connection whose
+  // client is Claude Code's shows as Claude Code (label and tile only: the tier stays cloud).
+  async cloud_members() {
+    const cloud = { harness: 'cloud', status: 'idle', tier: 'cloud', tier_note: 'pull only', away: null,
+      approval_mode: 'unknown', held: false, inflight: 0, parked: false, parked_reason: null, host: 'phone' };
+    const members = [
+      { ...cloud, name: 'pull-1', queued: 2, unread_note: '2 unread: it reads when you ask it to' },
+      { ...cloud, name: 'wake-1', queued: 1, unread_note: '1 unread: its routine wakes it',
+        routine: { at: TS, ok: true, result: 'started', broken: null } },
+      { ...cloud, name: 'broken-1', queued: 1, unread_note: '1 unread: its routine wake stopped',
+        routine: { at: TS, ok: false, result: 'failed', broken: 'the routine was removed' } },
+      { ...cloud, name: 'cc-1', queued: 0, client_name: 'claude-code', client_version: '2.1.0', shown_as: 'claude' },
+    ];
+    const { w, ws } = await buildRoom(members);
+    const rows = {};
+    const lis = findAll(w.$('buddy-list'), function (n) { return n.tag === 'li'; });
+    for (const m of members) rows[m.name] = lis.filter(function (n) { return n.textContent.indexOf(m.name) > -1; }).map(function (n) { return n.textContent; }).join('|');
+    const avatars = findAll(w.$('buddy-list'), function (n) { return n.classList && n.classList.contains('avatar'); })
+      .map(function (n) { return n.textContent + ':' + [...n.classList.s].filter(function (c) { return c.indexOf('h-') === 0; }).join(''); });
+    click(memberButton(w, 'cc-1'));
+    await settle();
+    return report(w, ws, { rows: rows, avatars: avatars, buddies: w.$('buddy-list').textContent, inspector: w.$('insp-body').textContent,
+      alert: w.$('buddy-alert').textContent });
+  },
+
   // Header chips: Paused, and the loop guard off.
   async status_chips() {
     const { w, ws } = await buildRoom(MEMBERS);

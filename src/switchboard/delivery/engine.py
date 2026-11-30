@@ -36,6 +36,7 @@ from typing import Any
 from switchboard import envelope
 from switchboard.adapters import adapter_for
 from switchboard.adapters.base import Adapter
+from switchboard.broker import cloud_agents
 from switchboard.clock import Clock
 from switchboard.config import Config
 from switchboard.delivery import rules
@@ -494,6 +495,9 @@ class Engine:
         route = adapter.route(p, rel, sink, self.now())
         if route.kind == "sink" and sink is not None:
             out += self._fill_sink(p, m, room, rel, sink, pending)
+            out += unparked()
+        elif route.kind == "none" and p.harness == cloud_agents.HARNESS:
+            # a cloud agent is pull only by design (§8.5, §49.16): what waits for it is unread, never parked
             out += unparked()
         elif route.kind == "none":
             reason = route.reason or "no wake path"

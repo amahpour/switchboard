@@ -139,3 +139,16 @@ def test_only_a_stored_one_makes_a_cloud_token() -> None:
     assert AgentTokenRow(**base, revoked_at=None, cloud=1).is_cloud
     for v in (0, 2, -1):
         assert not AgentTokenRow(**base, revoked_at=None, cloud=v).is_cloud
+
+
+def test_what_waits_for_a_cloud_agent_is_unread_never_a_fault() -> None:
+    """Members, /who and ``switchboard who`` say a cloud agent's waiting messages as a neutral count (§8.5,
+    §49.16): pull only, a routine that wakes it, and the one warning, a routine wake that stopped. Nothing
+    waiting says nothing. Fails if a count is worded as a poke, or the stopped wake reads as a working one."""
+    line = cloud_agents.unread_line
+    assert line(0, None) is None and line(0, {"broken": None}) is None
+    assert line(3, None) == "3 unread: it reads when you ask it to"
+    assert line(1, {"broken": None}) == "1 unread: its routine wakes it"
+    assert line(2, {"broken": "the routine was removed"}) == "2 unread: its routine wake stopped"
+    for r in (None, {"broken": None}, {"broken": "x"}):
+        assert "poke" not in (line(1, r) or "")

@@ -381,3 +381,17 @@ def test_uninstall_run_statuses() -> None:
     assert _status(p, "error: bad JSON") == "\x1b[31merror: bad JSON\x1b[0m"
     assert _status(p, "skipped (`devin` not on PATH)") == "\x1b[2mskipped (`devin` not on PATH)\x1b[0m"
     assert _status(p, "no changes") == "no changes"
+
+
+def test_who_says_a_cloud_agents_waiting_messages_as_unread_not_a_poke(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``switchboard who`` prints a cloud agent's ``unread_note`` in place of "N queued", and never "needs a
+    poke" for it (§8.5, §49.16, #1083). Fails if the line is dropped, or the queued count stays beside it."""
+    row = {**WHO["members"][0], "name": "helper", "harness": "cloud", "tier": "cloud", "queued": 2}
+    row["unread_note"] = "2 unread: it reads when you ask it to"
+    Calls(monkeypatch, {"room.who": {**WHO, "members": [row]}})
+    cli.main(["who", "#build"])
+    out = capsys.readouterr().out
+    assert "2 unread: it reads when you ask it to" in out
+    assert "queued" not in out and "poke" not in out and "parked" not in out

@@ -2,7 +2,9 @@
 
 A **cloud agent** is a chat or a script that reaches your switchboard over HTTPS and isn't one of the six coding agents: Claude on the web, the desktop app or your phone through a connector, a scheduled cloud task, or any other MCP client. Use one to hand work off. You spar with the chat about a plan, then have it post the plan into a room and mention your coding agent there (`@claude-1 take this from here`), which picks it up. Later you ask the chat to read the room and tell you how it went.
 
-A cloud agent is **pull only**. Nothing wakes it and nothing pushes into it: it reads and posts only when you ask it to. The one exception is a cloud agent you give a Claude routine: switchboard then starts the routine when a message is addressed to it ([Wake it through a Claude routine](#wake-it-through-a-claude-routine)).
+A cloud agent is **pull only**. Nothing wakes it and nothing pushes into it: it reads and posts only when you ask it to. Messages waiting for it are not a fault, so it is never shown as parked: Members, `/who` and `switchboard who` say "2 unread: it reads when you ask it to", or "2 unread: its routine wakes it" when it has a routine wake. A routine wake that stopped is the one warning, "its routine wake stopped".
+
+Claude Code loads Claude's connectors, so a Claude Code session can reach switchboard as a cloud agent. When the connection says its client is Claude Code, Members and the Inspector show it as Claude Code, and the Inspector's details list the client name and version it reported. It is still a cloud agent: pull only, no hooks and no wake. The name is only the client's own claim, so it changes what you see, never what the agent may do. The one exception is a cloud agent you give a Claude routine: switchboard then starts the routine when a message is addressed to it ([Wake it through a Claude routine](#wake-it-through-a-claude-routine)).
 
 ## Before you start
 
