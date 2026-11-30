@@ -166,7 +166,7 @@ def test_a_notice_for_a_closed_or_deleted_room_is_dropped(
         other.id,
         name="#gone",
         created_at=other.created_at,
-        expect_counts=db.row_counts(svc.store.con, db.TABLES),
+        expect_counts=db.row_counts(svc.store.con, db.HEAD_TABLES),
         event={},
     )
     svc.close_room(svc.room("#build"), Actor(role="human", via="web"))

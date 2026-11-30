@@ -21,7 +21,7 @@ from fastapi import FastAPI
 from switchboard import db, store_open
 from switchboard.adapters import build_adapters
 from switchboard.adapters.base import waits_over_client_limit
-from switchboard.broker import agent_http, call_http, listener_keys, oauth, oidc, web, webhook
+from switchboard.broker import agent_http, call_http, listener_keys, oauth, oidc, routine_wake, web, webhook
 from switchboard.broker.agents import AgentService
 from switchboard.broker.auth import HostOriginGuard, LoginTokens, SecurityHeaders, Sessions, WebOrigin
 from switchboard.broker.backups import Backups
@@ -92,6 +92,7 @@ class BrokerState:
     engine: Engine = None  # type: ignore[assignment]
     runner: Runner = None  # type: ignore[assignment]
     notifier: Any = None  # people's webhooks (broker/webhook.py, §62); None until the lifespan wires it
+    waker: Any = None  # cloud agents' routine wakes (broker/routine_wake.py, §49.17); None until wired
     agents: AgentService = None  # type: ignore[assignment]
     boards: Boards = None  # type: ignore[assignment]
     room_board: Any = None  # the whiteboard (broker/room_board.py, §56)
@@ -425,6 +426,10 @@ def create_app(
             state.tasks.append(asyncio.create_task(state.hosted_calls.run()))
             state.notifier = webhook.Notifier(state)
             state.tasks.append(asyncio.create_task(state.notifier.run()))
+            state.waker = routine_wake.Waker(state)
+            state.engine.routine_wakes = state.waker.wakes  # a fire takes the parked notice's place (§49.17)
+            state.service.routine_status = state.waker.status_of
+            state.tasks.append(asyncio.create_task(state.waker.run()))
             stack.callback(_close_room_board, state)  # posts an open burst's notice, stops its timers
             # agents over HTTPS (§49.2): the MCP session manager, once everything it calls is up. Its open
             # streams end before the services they call; then the SessionEnds a DELETE left running finish

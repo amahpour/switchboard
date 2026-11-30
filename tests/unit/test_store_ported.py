@@ -86,6 +86,9 @@ PORTED = {
     "_icon_row", "agent_icon_set", "agent_icon", "agent_icons", "agent_icon_reset",
     # broker settings
     "setting_get", "setting_set", "setting_delete", "settings_with_prefix", "settings_replace_prefix",
+    # a cloud agent's routine wake (#1060)
+    "routine_wake_get", "routine_wakes_live", "routine_wake_set", "routine_wake_remove", "routine_wake_tried",
+    "_routine_wake_token_of",
     # webhooks
     "webhook_get", "webhook_people", "webhook_ids", "webhook_set", "_webhook_lane", "webhook_status_set",
     "webhook_sent_keys", "webhook_keep_sent", "webhook_remove",

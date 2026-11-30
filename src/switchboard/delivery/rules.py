@@ -19,13 +19,16 @@ Issue #542 adds which of a member's open deliveries are still owed, and which of
 its own messages an addressee has not handled: the same open states, rendered as
 ids, names and ages. Issue #548 adds ``addressed_only``: a quiet membership, for
 which unaddressed chatter never starts a turn (§50). Issue #543 adds whether a SessionStart
-reminder carries the standing guidance in full or a one-line pointer (§8.6).
+reminder carries the standing guidance in full or a one-line pointer (§8.6). Issue #1060 adds when a cloud
+agent's Claude routine is fired (``RoutineWake``, §49.17).
 """
 
 from __future__ import annotations
 
 import re
+from collections import deque
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field
 
 from switchboard import envelope
 from switchboard.models import Answer, Item, Release, Room
@@ -878,3 +881,93 @@ def reminder_is_full(harness: str, source: str | None, *, given_in_full: bool, r
         and given_in_full
         and not rules_behind
     )
+
+
+# ------------------------------------------------- a cloud agent's routine wake (#1060, §49.17)
+ROUTINE_QUIET_S = 1200.0  # a run that has not called for 20 minutes is over
+ROUTINE_RUN_MAX_S = 5400.0  # and any run is over 90 minutes after its fire
+ROUTINE_MAX_PER_HOUR = 10  # fires (every try) an agent gets in any hour; Anthropic allows 30 a routine
+ROUTINE_HOUR_S = 3600.0
+ROUTINE_BACKOFF_S = 60.0  # the first wait after a 500 or 503, doubled each time
+ROUTINE_BACKOFF_MAX_S = 1800.0
+ROUTINE_RETRY_AFTER_MAX_S = 3600.0  # a 429's Retry-After is held to this; none given is the first back-off
+
+
+def addressed_to(item: Item, name: str) -> bool:
+    """Whether ``item`` addresses the member called ``name``: an @mention of that name in its own text, or a
+    reply to one of its messages. ``@here`` and ``@everyone`` are not (they set ``mentioned`` for everyone,
+    so ``mentioned`` alone can't tell them apart), nor is a claim's watcher (#541)."""
+    return item.reply_to_me or name.lower() in parse_mentions(item.text, [name])
+
+
+@dataclass
+class RoutineWake:
+    """When one cloud agent's routine is fired (§49.17). Pure: the time is an argument, so every rule is
+    tested with a ``FakeClock``; the broker side (``broker/routine_wake.py``) tells it what happened.
+
+    - **One run at a time.** A run is in flight from a fire (``fired_at``) until the agent calls ``pass()``
+      after it, or ``ROUTINE_QUIET_S`` pass with no call from it, or ``ROUTINE_RUN_MAX_S`` pass since the
+      fire, whichever comes first. A fire whose answer was lost (``unknown``) counts: it may have started one.
+    - **At most ``ROUTINE_MAX_PER_HOUR`` tries an hour**, whatever their answer: a 429 or a 500 retried stays
+      inside it.
+    - **A 429** waits for its ``Retry-After`` (capped); **a 500 or 503** for a back-off that doubles.
+    - **Broken** (a 4xx, a redirect) stops it until the person saves it again, which makes a new one.
+    """
+
+    fired_at: float | None = None
+    last_call: float | None = None
+    passed_at: float | None = None
+    retry_at: float = 0.0
+    backoff_s: float = 0.0
+    broken: bool = False
+    tries: deque[float] = field(default_factory=deque)
+
+    def in_flight(self, now: float) -> bool:
+        f = self.fired_at
+        if f is None:
+            return False
+        if self.passed_at is not None and self.passed_at >= f:
+            return False
+        heard = max(f, self.last_call if self.last_call is not None else f)
+        return now - heard < ROUTINE_QUIET_S and now - f < ROUTINE_RUN_MAX_S
+
+    def _trim(self, now: float) -> None:
+        while self.tries and now - self.tries[0] >= ROUTINE_HOUR_S:
+            self.tries.popleft()
+
+    def capped(self, now: float) -> bool:
+        self._trim(now)
+        return len(self.tries) >= ROUTINE_MAX_PER_HOUR
+
+    def due(self, now: float, waiting: bool) -> bool:
+        """Whether to fire now: something addressed waits (``waiting``), the wake is not broken, no run is in
+        flight, no back-off holds it, and the hourly cap has room."""
+        if not waiting or self.broken or self.in_flight(now) or now < self.retry_at:
+            return False
+        return not self.capped(now)
+
+    def called(self, now: float) -> None:
+        """A tool call from the agent: a run in flight is still working."""
+        self.last_call = now if self.last_call is None else max(self.last_call, now)
+
+    def passed(self, now: float) -> None:
+        """The agent called ``pass()``: the run it was in is done."""
+        self.passed_at = now
+        self.called(now)
+
+    def tried(self, now: float, outcome: str, retry_after: float | None = None) -> None:
+        """Record a try and its outcome (``routine_wake.OUTCOMES``). Anything this does not know is broken."""
+        self._trim(now)
+        self.tries.append(now)
+        if outcome in ("ok", "unknown"):
+            self.fired_at, self.backoff_s, self.retry_at = now, 0.0, 0.0
+        elif outcome == "rate":
+            wait = retry_after if retry_after is not None and retry_after > 0 else ROUTINE_BACKOFF_S
+            self.retry_at = now + min(wait, ROUTINE_RETRY_AFTER_MAX_S)
+        elif outcome == "retry":
+            self.backoff_s = (
+                ROUTINE_BACKOFF_S if self.backoff_s <= 0 else min(self.backoff_s * 2, ROUTINE_BACKOFF_MAX_S)
+            )
+            self.retry_at = now + self.backoff_s
+        else:
+            self.broken = True

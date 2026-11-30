@@ -1392,6 +1392,8 @@ class AgentService:
             data={"handled": n, "note_len": len(note) if isinstance(note, str) else 0},
         )
         self.run(self.engine.evaluate(m.id) + [Snapshot(room.id)])
+        if p.harness == cloud_agents.HARNESS and (waker := getattr(self.state, "waker", None)) is not None:
+            waker.passed(p.id)  # the run its routine started is done (§49.17)
         return {"room": room.name, "passed": True, "handled": n, "text": "[switchboard] logged, not posted."}
 
     def away(self, conn: "HttpConn", params: dict[str, Any]) -> dict[str, Any]:

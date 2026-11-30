@@ -2543,6 +2543,12 @@ body.login {
 .agent-token-device { font: 600 calc(13px * var(--text-scale)) var(--mono); overflow-wrap: anywhere; }
 .agent-token-meta { font-size: calc(11.5px * var(--text-scale)); color: var(--muted-2); }
 .agent-token .btn { flex-shrink: 0; }
+.agent-wake { display: flex; flex-direction: column; gap: var(--sp-1); margin-top: var(--sp-1); }
+.agent-wake-line { overflow-wrap: anywhere; }
+.agent-wake-line.bad { color: var(--danger); }
+.agent-wake-form input { width: 100%; min-width: 0; }
+.agent-wake-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--sp-2); }
+.agent-wake-start { justify-content: flex-start; }
 .agent-token-new { border-color: var(--accent); }
 .agent-token-show { display: flex; align-items: center; gap: 8px; }
 .agent-token-value {

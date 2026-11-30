@@ -372,6 +372,9 @@ class Member:
     # been quiet too long, the time it was last heard from (#814, §49.14); None: connected, or nothing known
     heard_at: float | None = None
     not_connected_since: float | None = None
+    # a cloud agent its Claude routine wakes (§49.17, #1060): ``{at, ok, result, broken}`` of its last fire
+    # (``at`` None before the first); None for every other member
+    routine: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
