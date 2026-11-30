@@ -22,7 +22,7 @@ OTHERS = (
     " 'room_coordinators', 'sqlite_autoindex_room_coordinators_1',"  # 65's table (#976) is not this step's
     " 'alembic_version', 'sqlite_autoindex_alembic_version_1',"  # nor the stamp at the baseline (#1025)
     " 'agent_tokens',"  # nor 67's column on it (#1054)
-    " 'routine_wakes')"  # nor 69's table (#1060)
+    " 'routine_wakes', 'sqlite_autoindex_routine_wakes_1')"  # nor 69's table (#1060), keyed by agent at 70
     " ORDER BY type, name"
 )
 INSERT = "INSERT INTO participants(harness,session_key,created_at) VALUES(?,?,1.0)"
@@ -56,7 +56,7 @@ def test_a_schema_60_database_admits_grok_and_nothing_else_changes(tmp_path: Pat
     backup = db.connect(db.backup_path_for(path, 60), readonly=True)
     fresh = db.open_db(tmp_path / "fresh.db")
     try:
-        assert db.schema_version(con) == db.SCHEMA_VERSION == 69
+        assert db.schema_version(con) == db.SCHEMA_VERSION == 70
         assert db.schema_version(backup) == 60
         assert "'grok'" not in backup.execute(PARTICIPANTS).fetchone()[0]
         # the same table, spaced as each was written: SQLite keeps a table's text as it was given

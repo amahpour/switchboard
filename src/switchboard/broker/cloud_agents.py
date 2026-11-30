@@ -5,8 +5,11 @@ Three things must all say yes before one is let in, and each is off unless it sa
 
 - **the admin switch**, a ``broker_settings`` row (``KEY``): only the value ``"on"`` is on, so a missing or
   unknown value is off;
-- **the token**, made in Settings as a cloud agent's (``agent_tokens.cloud``, only a stored 1): its identity.
-  One token is one agent, since a client's MCP session id changes when it reconnects. A cloud token is only
+- **the token**, made in Settings as a cloud agent's (``agent_tokens.cloud``, only a stored 1): its identity,
+  with the name it joins as (#1064). One token may be up to five named agents; a client's MCP session id
+  changes when it reconnects, so a new connection joins again with its name, and only a join names which
+  agent a connection is (``agent_http.HttpTools.prime``). The name is a label: it changes who the agent is in
+  a room, never what it may do. A cloud token is only
   ever a cloud agent: on ``/mcp`` it is classified ``cloud`` whatever its client says it is, and no hook
   route, listener key or hosted call takes it;
 - **the room**, which a person opted in (``rooms.cloud_agents``): to a cloud agent, any other room reads as
@@ -37,6 +40,12 @@ OFF = "cloud agents are off on this switchboard: an admin turns them on in Setti
 NO_WAIT = (
     "a cloud agent has no wait(): it hears with read(), when its person asks it to or a routine wakes it."
     " End your turn."
+)
+# what a call of a cloud token's connection that hasn't joined is answered with, when the token is several
+# agents or none (#1064): only a join names which agent a connection is
+UNNAMED = (
+    "this connection hasn't said which cloud agent it is: call join(room, screen_name) with your name first."
+    " A cloud agent's token may be several agents, each joining with its own name"
 )
 NOT_CLOUD = (
     "this token is a coding agent's, not a cloud agent's: a person makes a cloud agent's token in Settings,"

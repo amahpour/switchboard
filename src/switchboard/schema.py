@@ -535,9 +535,10 @@ AGENT_TOKENS = sa.Table(
 )
 sa.Index("agent_tokens_device", AGENT_TOKENS.c.device, unique=True, **where("revoked_at IS NULL"))
 
-# A cloud agent's wake through a Claude routine (§49.17, #1060, schema 69): one row a cloud token, its
-# person's own. ``secret`` is the routine's token, which is sent to Anthropic's fire URL and nowhere else; the
-# URL is rebuilt from ``routine_id``. ``fired_through``: the newest message a fire was sent for.
+# A cloud agent's wake through a Claude routine (§49.17, #1060, schema 69): one row a cloud token's named
+# agent (``name``, #1064, schema 70), its person's own. ``secret`` is the routine's token, which is sent to
+# Anthropic's fire URL and nowhere else; the URL is rebuilt from ``routine_id``. ``fired_through``: the newest
+# message a fire was sent for.
 ROUTINE_WAKES = sa.Table(
     "routine_wakes",
     METADATA,
@@ -548,6 +549,7 @@ ROUTINE_WAKES = sa.Table(
         primary_key=True,
         autoincrement=False,
     ),
+    sa.Column("name", TEXT, primary_key=True),
     sa.Column("routine_id", TEXT, nullable=False),
     sa.Column("secret", TEXT, nullable=False),
     sa.Column("saved_at", REAL, nullable=False),
@@ -556,6 +558,7 @@ ROUTINE_WAKES = sa.Table(
     sa.Column("last_at", REAL),
     sa.Column("last_result", TEXT),
     sa.Column("broken", TEXT),
+    check("length(name) BETWEEN 1 AND 24"),
     check("length(routine_id) BETWEEN 6 AND 69 AND substr(routine_id, 1, 5) = 'trig_'"),
     check("length(secret) BETWEEN 8 AND 512"),
     check("fired_through >= 0"),

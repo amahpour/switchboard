@@ -63,6 +63,7 @@ from mcp.types import TextContent, ToolAnnotations
 from starlette.routing import Route
 
 from switchboard import plugin_versions, store_engine
+from switchboard.adapters import cloud
 from switchboard.adapters.https import DEVIN_TOOL_PREFIX
 from switchboard.broker import agent_tokens, cloud_agents, listener_keys
 from switchboard.broker.agents import AgentConn
@@ -265,6 +266,7 @@ class Caller:
     thread: str | None
     conn: HttpConn
     key: str | None = None  # the sha256 of the listener key its connection carries, if it does (§49.11)
+    mcp_session: str | None = None  # a cloud agent's: the MCP session ID its connection is (#1064)
 
 
 @dataclass
@@ -277,6 +279,10 @@ class McpSession:
     # the MCP library's ID for it, when that isn't the one its client sends: a session opened again after a
     # restart (#823), whose client keeps the ID it had
     inner: str | None = None
+    # a cloud token's connection (#1064): the name it last joined as, which its calls act as until it joins as
+    # another. In memory only: a restart forgets it, and the connection joins again or is its token's one
+    # agent
+    cloud_name: str | None = None
 
 
 def client_info(ctx: Context | None) -> dict[str, str]:
@@ -585,8 +591,9 @@ class HttpTools:
             # a cloud agent (§49.16): served only while the admin switch is on, checked on every call
             if not cloud_agents.enabled(self.state.store):
                 return None
-            if (waker := getattr(self.state, "waker", None)) is not None:
-                waker.called(c.token.id)  # a run its routine started is still working (§49.17)
+            name = cloud.name_of_thread(c.thread)
+            if name is not None and (waker := getattr(self.state, "waker", None)) is not None:
+                waker.called(c.token.id, name)  # a run its routine started is still working (§49.17)
             return c
         served = {*CLIENTS.values(), *CLIENT_PREFIXES.values(), "test"}
         return c if c is not None and c.harness in served else None
@@ -614,11 +621,16 @@ class HttpTools:
         info = client_info(ctx)
         test: dict[str, str] | None = None
         if token.is_cloud:
-            # A cloud agent's token is only ever a cloud agent, whatever its client says it is (§49.16): its
-            # session is the token itself, never an MCP session id or anything the call names, and no header
-            # or key it sends is read.
+            # A cloud agent's token is only ever a cloud agent, whatever its client says it is (§49.16), and
+            # no header or key it sends is read. Which of the token's agents the call is (#1064): the name its
+            # MCP connection last joined as, else the token's one agent when it has exactly one, else none,
+            # and the call is refused until it joins with its name (``cloud_unnamed``).
+            sid = scope.get("state", {}).get("mcp_session_id")
+            sid = sid if isinstance(sid, str) else None
             conn = self.conn_for(token, cloud_agents.HARNESS, info, plugin=None)
-            self._caller.set(Caller(token, cloud_agents.HARNESS, f"token-{token.id}", conn))
+            name = self._cloud_name(token, sid)
+            thread = cloud.thread(token.id, name) if name is not None else None
+            self._caller.set(Caller(token, cloud_agents.HARNESS, thread, conn, mcp_session=sid))
             return
         if self.state.test_mode and info.get("name") == TEST_CLIENT:
             harness = "test"
@@ -680,6 +692,43 @@ class HttpTools:
             plugin_header=plugin,
         )
         return HttpConn(next(self._ids), host, agent)
+
+    def _cloud_name(self, token: AgentTokenRow, sid: str | None) -> str | None:
+        """The agent a cloud token's call is (#1064): the name its connection joined as, else the token's one
+        agent, else None. Never a name the call itself says: only a join names one."""
+        auth = self.session_auth
+        session = auth.sessions.get(sid) if auth is not None and sid is not None else None
+        if session is not None and session.token_id == token.id and session.cloud_name is not None:
+            return session.cloud_name
+        agents = self.state.store.cloud_agents_of(cloud.token_prefix(token.device, token.id))
+        return agents[0]["name"] if len(agents) == 1 else None
+
+    def cloud_unnamed(self) -> bool:
+        """The caller is a cloud token's connection that hasn't said which of the token's agents it is."""
+        c = self._caller.get()
+        return c is not None and c.harness == cloud_agents.HARNESS and c.thread is None
+
+    def _cloud_join(self, c: Caller, params: dict[str, Any]) -> dict[str, Any]:
+        """A cloud agent's join names the agent (#1064): its session is the token and the screen name it
+        joins as. A name that isn't one is left to ``join`` to refuse."""
+        raw = params.get("screen_name")
+        name = raw.strip().lower().lstrip("@") if isinstance(raw, str) else ""
+        out = {k: v for k, v in params.items() if k != "thread_id"}
+        try:
+            out["thread_id"] = cloud.thread(c.token.id, name)
+        except ValueError:
+            pass
+        return out
+
+    def _cloud_joined(self, c: Caller, res: dict[str, Any]) -> None:
+        """This connection is the agent it joined as now, until it joins as another (#1064)."""
+        name = res.get("screen_name")
+        auth = self.session_auth
+        if not isinstance(name, str) or c.mcp_session is None or auth is None:
+            return
+        session = auth.sessions.get(c.mcp_session)
+        if session is not None and session.token_id == c.token.id:
+            session.cloud_name = name
 
     async def on_hook(self, fields: dict[str, Any]) -> str:
         """A harness's hook, by its token (``prime`` ran): Claude Code's PreToolUse names the
@@ -780,6 +829,11 @@ class HttpTools:
         name = METHODS.get(method)
         if name is None:
             return {"ok": False, "error": f"unknown method {method}", "code": "bad_request"}
+        if c.harness == cloud_agents.HARNESS:
+            if method == "agent.join":
+                params = self._cloud_join(c, params)
+            elif c.thread is None and method != "agent.rooms":
+                return {"ok": False, "error": cloud_agents.UNNAMED, "code": "not_member"}
         try:
             res = getattr(self.state.agents, name)(c.conn, params)
             if asyncio.iscoroutine(res):
@@ -800,6 +854,8 @@ class HttpTools:
                 "error": RESTART_MESSAGE,
                 "retry_after_s": RETRY_AFTER_S,
             }
+        if method == "agent.join" and c.harness == cloud_agents.HARNESS:
+            self._cloud_joined(c, res)
         return {"ok": True, **res}
 
     @staticmethod
@@ -866,6 +922,8 @@ class HttpTools:
         c = self._served()
         if c is None:
             return err(self.refused() if self._caller.get() is not None else "no agent token", "unsupported")
+        if self.cloud_unnamed():
+            return err(cloud_agents.UNNAMED, "not_member")
         try:
             got = self.state.agents.http_room(c.conn, name, tid)
         except ServiceError as e:

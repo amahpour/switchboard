@@ -1,8 +1,9 @@
 """A cloud agent's wake through a Claude routine: the broker's side (DESIGN.md §49.17, #1060).
 
 ``routine_wake.py`` says what may be saved and what a fire says; ``delivery.rules.RoutineWake`` decides when
-to fire, and is pure. This module is everything with I/O: the token's setting (its ``routine_wakes`` row, its
-person's own, set only from Settings), finding what is addressed to the agent, and the one outbound request.
+to fire, and is pure. This module is everything with I/O: the agent's setting (its ``routine_wakes`` row, one
+a cloud token's named agent, #1064, its person's own, set only from Settings), finding what is addressed to
+the agent, and the one outbound request.
 
 **The guard.** switchboard never launches an agent (§11); a fire starts a cloud run. The maintainer's yes of
 2026-11-30 ("Just do it all.", #1060) is for exactly this: switchboard starts only a routine its own person
@@ -34,9 +35,13 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from switchboard import routine_wake
+from switchboard.adapters import cloud
 from switchboard.broker import cloud_agents, webhook
 from switchboard.delivery import rules
 from switchboard.models import session_key
+
+# a wake's key: the token and the name of its agent (#1064)
+Agent = tuple[int, str]
 
 if TYPE_CHECKING:  # pragma: no cover
     from switchboard.broker.app import BrokerState
@@ -167,8 +172,9 @@ class Waiting:
 
 
 class Waker:
-    """Ticks every ``TICK_S``: for each live cloud token with a wake, while the admin's switch is on, whether
-    something addressed to it waits in a room that lets cloud agents in, and the policy's answer.
+    """Ticks every ``TICK_S``: for each named agent of a live cloud token with a wake (#1064), while the
+    admin's switch is on, whether something addressed to it waits in a room that lets cloud agents in, and the
+    policy's answer. Each agent's wake is its own: a token's chat and its builder are woken apart.
 
     A policy belongs to one saved wake (its routine and token): saving again or removing it makes a new one,
     so a broken wake fires again only after it is saved again. What the agent's calls and its ``pass()``
@@ -187,20 +193,20 @@ class Waker:
         self.context = context
         self.port = port
         self.allow_private = allow_private
-        self._policy: dict[int, rules.RoutineWake] = {}  # by token id
-        self._key: dict[int, tuple[str, str]] = {}  # the (routine, secret) each policy belongs to
-        self._token_of: dict[int, int] = {}  # participant id -> token id, of the sessions seen
+        self._policy: dict[Agent, rules.RoutineWake] = {}  # by token id and agent name
+        self._key: dict[Agent, tuple[str, str]] = {}  # the (routine, secret) each policy belongs to
+        self._agent_of: dict[int, Agent] = {}  # participant id -> its token and name, of the sessions seen
         self._status: dict[int, dict[str, Any]] = {}  # participant id -> what Members says of its wake
         self.fire: Callable[..., Fired] = fire_blocking
 
     # ------------------------------------------------ what the agent does, in memory
-    def called(self, token_id: int) -> None:
-        if (pol := self._policy.get(token_id)) is not None:
+    def called(self, token_id: int, name: str) -> None:
+        if (pol := self._policy.get((token_id, name))) is not None:
             pol.called(self.state.clock.now())
 
     def passed(self, participant_id: int) -> None:
-        tid = self._token_of.get(participant_id)
-        if tid is not None and (pol := self._policy.get(tid)) is not None:
+        agent = self._agent_of.get(participant_id)
+        if agent is not None and (pol := self._policy.get(agent)) is not None:
             pol.passed(self.state.clock.now())
 
     def wakes(self, participant_id: int) -> bool:
@@ -213,18 +219,27 @@ class Waker:
         when it has none."""
         return self._status.get(participant_id)
 
-    def forget(self, token_id: int) -> None:
-        """The wake was saved again or removed: its policy goes, and the next tick starts a new one."""
-        self._policy.pop(token_id, None)
-        self._key.pop(token_id, None)
+    def forget(self, token_id: int, name: str) -> None:
+        """The agent's wake was saved again or removed: its policy goes, and the next tick starts a new
+        one."""
+        self._policy.pop((token_id, name), None)
+        self._key.pop((token_id, name), None)
         self.refresh()
 
     # ------------------------------------------------ reading the store
+    @staticmethod
+    def _agent(row: dict[str, Any]) -> Agent:
+        return int(row["token_id"]), str(row["name"])
+
     def _participant(self, row: dict[str, Any]) -> Any:
-        key = session_key(cloud_agents.HARNESS, str(row["device"]), f"token-{int(row['token_id'])}")
+        tid, name = self._agent(row)
+        try:
+            key = session_key(cloud_agents.HARNESS, str(row["device"]), cloud.thread(tid, name))
+        except ValueError:
+            return None
         p = self.state.store.find_participant(cloud_agents.HARNESS, key)
         if p is not None:
-            self._token_of[p.id] = int(row["token_id"])
+            self._agent_of[p.id] = (tid, name)
         return p
 
     def refresh(self, rows: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
@@ -244,14 +259,14 @@ class Waker:
                 "broken": pub["broken"] is not None,
             }
         self._status = status
-        live = {int(r["token_id"]) for r in rows}
-        for tid in [t for t in self._policy if t not in live]:
-            del self._policy[tid]
-            self._key.pop(tid, None)
+        live = {self._agent(r) for r in rows}
+        for agent in [a for a in self._policy if a not in live]:
+            del self._policy[agent]
+            self._key.pop(agent, None)
         return rows
 
     def _policy_of(self, row: dict[str, Any]) -> rules.RoutineWake:
-        tid = int(row["token_id"])
+        tid = self._agent(row)
         key = (str(row["routine_id"]), str(row["secret"]))
         if self._key.get(tid) != key:
             pol = rules.RoutineWake(broken=row.get("broken") is not None)
@@ -296,7 +311,7 @@ class Waker:
             except Exception:
                 log.warning(
                     "a routine wake failed for token %s", row.get("token_id")
-                )  # nothing of the secret
+                )  # nothing of the secret, nor the agent's name
         self.refresh()
 
     async def _one(self, row: dict[str, Any]) -> None:
@@ -311,7 +326,7 @@ class Waker:
         if not pol.due(now, got is not None):
             return
         assert got is not None
-        tid, routine, secret = int(row["token_id"]), str(row["routine_id"]), str(row["secret"])
+        (tid, name), routine, secret = self._agent(row), str(row["routine_id"]), str(row["secret"])
         try:
             res = await asyncio.to_thread(
                 self.fire,
@@ -326,12 +341,13 @@ class Waker:
         except Exception:
             log.warning("a routine fire failed unexpectedly for token %s", tid)
             res = Fired("unknown")  # it may have gone out: never sent again
-        if self._key.get(tid) != (routine, secret):
+        if self._key.get((tid, name)) != (routine, secret):
             return  # saved again or removed while it was out: what it says belongs to nobody now
         pol.tried(now, res.outcome, res.retry_after)
         fired = res.outcome in ("ok", "unknown")
         st.store.routine_wake_tried(
             tid,
+            name,
             routine,
             secret,
             result=res.outcome,
@@ -341,7 +357,13 @@ class Waker:
         )
         st.store.add_event(
             "routine_wake",
-            data={"token": tid, "routine": routine, "result": res.outcome, "message": got.message_id},
+            data={
+                "token": tid,
+                "agent": name,
+                "routine": routine,
+                "result": res.outcome,
+                "message": got.message_id,
+            },
         )
 
     async def run(self) -> None:
@@ -352,28 +374,59 @@ class Waker:
 
 
 # ---------------------------------------------------------------- the routes' side
-def listing_of(state: "BrokerState", token_id: int) -> dict[str, Any]:
-    return public(state.store.routine_wake_get(token_id))
+def agents_of(state: "BrokerState", token: Any) -> list[dict[str, Any]]:
+    """What a cloud token's row in Settings lists of its agents (#1064): each agent's name, the rooms it is in
+    and its wake, by name. Never a wake's token."""
+    wakes = {str(w["name"]): w for w in state.store.routine_wakes_of(token.id)}
+    return [
+        {"name": a["name"], "rooms": a["rooms"], "wake": public(wakes.get(a["name"]))}
+        for a in state.store.cloud_agents_of(cloud.token_prefix(token.device, token.id))
+    ]
 
 
-def save(state: "BrokerState", person_id: int | None, token_id: int, body: Any, by: str) -> dict[str, Any]:
-    """Save a wake on one of ``person_id``'s own live cloud tokens. ``ValueError`` for a body that does not
-    pass; ``LookupError`` for a token that isn't theirs, live and a cloud agent's."""
+def _agent_of(state: "BrokerState", person_id: int | None, token_id: int, name: Any) -> str:
+    """The name of one of the agents of ``person_id``'s own live cloud token, or ``LookupError``: a wake is
+    set only on an agent the token is now, never on a name nothing has joined as."""
+    token = next((t for t in state.store.agent_tokens_of(person_id) if t.id == token_id and t.is_cloud), None)
+    if token is None or not isinstance(name, str):
+        raise LookupError
+    names = {a["name"] for a in state.store.cloud_agents_of(cloud.token_prefix(token.device, token.id))}
+    if name not in names:
+        raise LookupError
+    return name
+
+
+def listing_of(state: "BrokerState", token_id: int, name: str) -> dict[str, Any]:
+    return public(state.store.routine_wake_get(token_id, name))
+
+
+def save(
+    state: "BrokerState", person_id: int | None, token_id: int, name: Any, body: Any, by: str
+) -> dict[str, Any]:
+    """Save a wake on an agent of one of ``person_id``'s own live cloud tokens. ``ValueError`` for a body that
+    does not pass; ``LookupError`` for a token that isn't theirs, live and a cloud agent's, or a name that
+    isn't one of its agents."""
+    agent = _agent_of(state, person_id, token_id, name)
     routine, secret = check_save(body)
-    if not state.store.routine_wake_set(token_id, person_id, routine, secret):
+    if not state.store.routine_wake_set(token_id, agent, person_id, routine, secret):
         raise LookupError
     state.store.add_event(
-        "routine_wake", data={"token": token_id, "routine": routine, "what": "save", "by": by}
+        "routine_wake",
+        data={"token": token_id, "agent": agent, "routine": routine, "what": "save", "by": by},
     )
     if (w := getattr(state, "waker", None)) is not None:
-        w.forget(token_id)
-    return listing_of(state, token_id)
+        w.forget(token_id, agent)
+    return listing_of(state, token_id, agent)
 
 
-def remove(state: "BrokerState", person_id: int | None, token_id: int, by: str) -> dict[str, Any]:
-    if not state.store.routine_wake_remove(token_id, person_id):
+def remove(state: "BrokerState", person_id: int | None, token_id: int, name: Any, by: str) -> dict[str, Any]:
+    """Remove an agent's wake. Its name need not be one the token is now: a wake outlives its agent's
+    rooms."""
+    if not isinstance(name, str) or not cloud.TOKEN_SESSION_RE.fullmatch(f"token-1:{name}"):
         raise LookupError
-    state.store.add_event("routine_wake", data={"token": token_id, "what": "remove", "by": by})
+    if not state.store.routine_wake_remove(token_id, name, person_id):
+        raise LookupError
+    state.store.add_event("routine_wake", data={"token": token_id, "agent": name, "what": "remove", "by": by})
     if (w := getattr(state, "waker", None)) is not None:
-        w.forget(token_id)
-    return listing_of(state, token_id)
+        w.forget(token_id, name)
+    return listing_of(state, token_id, name)

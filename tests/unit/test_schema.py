@@ -365,22 +365,24 @@ def test_every_old_home_upgrades_to_a_fresh_homes_schema(tmp_path: Path, fixture
         con.close()
 
 
-def test_a_home_at_65_is_stamped_and_schemas_66_to_69_change_only_what_they_add(tmp_path: Path) -> None:
+def test_a_home_at_65_is_stamped_and_schemas_66_to_70_change_only_what_they_add(tmp_path: Path) -> None:
     """A home a release before the baseline left at 65 is stamped, not rebuilt. Schema 66 (Postgres's search
     index, #1028) changes nothing on SQLite but the version, schema 67 (cloud agents, §49.16, #1054) only
     adds ``rooms.cloud_agents`` and ``agent_tokens.cloud``, each off for every row there, and ``cloud`` to
     ``participants.harness``'s CHECK, and schema 68 (connector sign-in, #1055) only adds
     ``agent_tokens.signed_in_from``, NULL for every token, and schema 69 (a routine wake, #1060) only adds the
-    empty table ``routine_wakes``: every other table and row is byte for byte what it was, after a verified
-    ``.v65.bak`` of the home as it was, and a second start does nothing. Fails if a revision touched anything
-    else of SQLite's schema or its FTS5 index, turned a room or a token on, or ran without its backup."""
+    empty table ``routine_wakes`` (keyed by a token's named agent, schema 70, #1064, which renames no session
+    here, since the home has no cloud agent): every other table and row is byte for byte what it was, after a
+    verified ``.v65.bak`` of the home as it was, and a second start does nothing. Fails if a revision touched
+    anything else of SQLite's schema or its FTS5 index, turned a room or a token on, or ran without its
+    backup."""
     path = tmp_path / "switchboard.db"
     home_at_65(path)
     before = dump(path)
     con = db.open_db(path)
     try:
         assert recorded(con) == [HEAD]
-        assert db.schema_version(con) == 69
+        assert db.schema_version(con) == 70
         assert [tuple(r) for r in con.execute("SELECT cloud_agents FROM rooms")] == [(0,)]
         assert con.execute("SELECT count(*) FROM routine_wakes").fetchone()[0] == 0
     finally:
@@ -398,7 +400,7 @@ def test_a_home_at_65_is_stamped_and_schemas_66_to_69_change_only_what_they_add(
     want = []
     for line in before:
         if line in version:
-            want.append(line.replace("'65'", "'69'"))
+            want.append(line.replace("'65'", "'70'"))
         elif any(line.startswith(f"CREATE TABLE {t}(") for t in added):
             table = line.split("(", 1)[0].removeprefix("CREATE TABLE ")
             want.append(line.removesuffix(");") + "," + added[table] + ");")
@@ -612,3 +614,116 @@ def test_postgres_checks_what_sqlite_checks(postgres_engine: sa.Engine) -> None:
     assert not _insert(postgres_engine, schema.PEOPLE, name="bob", handle=b"h2", created_at=1)
     with postgres_engine.connect() as c:
         assert c.execute(sa.text("SELECT count(*) FROM people WHERE name = 'BOB'")).scalar() == 1
+
+
+# ---------------------------------------------------------------- schema 70: a cloud token's named agents
+# schema 69's routine_wakes, as #1060 made it: one row a token
+V69_ROUTINE_WAKES = (
+    "CREATE TABLE routine_wakes (token_id INTEGER NOT NULL, routine_id TEXT NOT NULL, secret TEXT NOT NULL,"
+    " saved_at REAL NOT NULL, fired_through INTEGER DEFAULT 0 NOT NULL, fired_at REAL, last_at REAL,"
+    " last_result TEXT, broken TEXT, PRIMARY KEY (token_id),"
+    " FOREIGN KEY(token_id) REFERENCES agent_tokens (id) ON DELETE CASCADE)"
+)
+V69_ROUTINE_WAKES_PG = V69_ROUTINE_WAKES.replace("INTEGER", "BIGINT").replace("REAL", "DOUBLE PRECISION")
+WAKE_ROW = (
+    "INSERT INTO routine_wakes(token_id, routine_id, secret, saved_at, fired_through)"
+    " VALUES(:token, :routine, 'sk-ant-oat01-example', 5, 7)"
+)
+KEYS = "SELECT id, session_key FROM participants WHERE harness='cloud'"
+NAMES = "SELECT screen_name FROM memberships WHERE participant_id=:p"
+WAKES = "SELECT token_id, name, routine_id, secret, saved_at, fired_through FROM routine_wakes"
+
+
+def plant_cloud_agents(store: Any) -> dict[str, int]:
+    """What #1060's schema 69 had for cloud agents: a cloud token ``phone`` that is one agent, its session key
+    the token's alone, in #build as ``helper`` (and earlier in #ops as ``old``, since left); a cloud token
+    ``tablet`` with no agent ever in a room; and a cloud session that never joined. The wakes are the
+    caller's, in schema 69's table."""
+    phone = store.agent_token_add(None, "phone", "a" * 64, cloud=True)
+    tablet = store.agent_token_add(None, "tablet", "b" * 64, cloud=True)
+    idle = store.agent_token_add(None, "idle", "c" * 64, cloud=True)
+    assert phone is not None and tablet is not None and idle is not None
+    build, ops = (store.create_room(n, "alice", 0, 20) for n in ("#build", "#ops"))
+    p = store.upsert_participant("cloud", f"cloud@phone:token-{phone.id}", host="phone", status="idle")
+    left = store.create_membership(ops.id, p.id, "old")
+    store.end_membership(left.id, "left")
+    store.create_membership(build.id, p.id, "helper")
+    store.upsert_participant("cloud", f"cloud@idle:token-{idle.id}", host="idle", status="idle")
+    return {"phone": phone.id, "tablet": tablet.id, "idle": idle.id, "p": p.id}
+
+
+def back_to_69(run: Any, ids: dict[str, int], table: str) -> None:
+    """Schema 69's ``routine_wakes`` again, a wake on each of ``phone`` and ``tablet``, and the version 69."""
+    run("DROP TABLE routine_wakes", {})
+    run(table, {})
+    for tid, routine in ((ids["phone"], "trig_01Phone"), (ids["tablet"], "trig_01Tablet")):
+        run(WAKE_ROW, {"token": tid, "routine": routine})
+    run("UPDATE meta SET value='69' WHERE key='schema_version'", {})
+    run("UPDATE alembic_version SET version_num='schema_69'", {})
+
+
+def assert_named(keys: dict[int, str], names: set[str], wakes: list[tuple], ids: dict[str, int]) -> None:
+    """After schema 70: phone's agent is ``helper``, with both its memberships; the idle session's key is as
+    it was; phone's wake is helper's, with everything it had, and tablet's is gone."""
+    assert keys[ids["p"]] == f"cloud@phone:token-{ids['phone']}:helper"
+    assert f"cloud@idle:token-{ids['idle']}" in keys.values()
+    assert names == {"helper", "old"}
+    assert wakes == [(ids["phone"], "helper", "trig_01Phone", "sk-ant-oat01-example", 5, 7)]
+
+
+def test_schema_70_names_a_cloud_tokens_one_agent_and_moves_its_wake_to_it(tmp_path: Path) -> None:
+    """A home at 69 meets schema 70 (#1064): the cloud session keyed by its token alone gets the name it is in
+    a room as (its membership in a room now, not an older one it left), with its memberships still its own;
+    its token's wake moves to that agent with everything it had; a wake whose token never had an agent in a
+    room goes; a session that never joined keeps its key. Afterwards the table is the fresh home's, after a
+    backup. Fails if an existing cloud agent loses its identity or its wake, or the table keeps one row a
+    token."""
+    from conftest import FakeClock
+
+    from switchboard.store import Store
+
+    path = tmp_path / "switchboard.db"
+    con = db.open_db(path)
+    ids = plant_cloud_agents(Store(con, FakeClock()))
+    back_to_69(con.execute, ids, V69_ROUTINE_WAKES)
+    con.commit()
+    con.close()
+    con = db.open_db(path)
+    try:
+        assert db.schema_version(con) == 70 and recorded(con) == [HEAD]
+        keys = dict(con.execute(KEYS).fetchall())
+        names = {r[0] for r in con.execute(NAMES, {"p": ids["p"]})}
+        assert_named(keys, names, [tuple(r) for r in con.execute(WAKES)], ids)
+    finally:
+        con.close()
+    fresh = tmp_path / "fresh.db"
+    db.open_db(fresh).close()
+    assert [x for x in dump(path) if x.startswith("CREATE TABLE routine_wakes")] == [
+        x for x in dump(fresh) if x.startswith("CREATE TABLE routine_wakes")
+    ]
+    assert (tmp_path / "switchboard.db.v69.bak").exists()
+
+
+@pytest.mark.postgres
+def test_schema_70_names_a_cloud_tokens_one_agent_on_postgres(postgres_engine: sa.Engine) -> None:
+    """The same upgrade from 69 on Postgres: the one agent named, its wake moved, the other gone, and the
+    database at 70 the MetaData's shape. Fails if the revision runs only on SQLite."""
+    from conftest import FakeClock
+
+    from switchboard import store_engine
+    from switchboard.store import Store
+
+    schema_revisions.upgrade_postgres(postgres_engine)
+    sql = store_engine.PostgresStatements(postgres_engine)
+    try:
+        ids = plant_cloud_agents(Store.on_postgres(sql, FakeClock()))
+    finally:
+        sql.close()
+    with postgres_engine.begin() as c:
+        back_to_69(lambda q, p: c.execute(sa.text(q), p), ids, V69_ROUTINE_WAKES_PG)
+    assert schema_revisions.upgrade_postgres(postgres_engine) == 70
+    with postgres_engine.connect() as c:
+        keys = {r[0]: r[1] for r in c.execute(sa.text(KEYS))}
+        names = {r[0] for r in c.execute(sa.text(NAMES), {"p": ids["p"]})}
+        assert_named(keys, names, [tuple(r) for r in c.execute(sa.text(WAKES))], ids)
+    assert_same(reflected_shape(postgres_engine), metadata_shape(postgres_engine.dialect))
