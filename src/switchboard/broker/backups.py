@@ -38,6 +38,7 @@ class Refused(ServiceError):
         "not_ready": 409,
         "expired": 410,
         "insufficient_storage": 507,
+        "unsupported": 409,  # a Postgres store (§4.4): switchboard archives only its SQLite file
     }
 
 
@@ -84,6 +85,10 @@ class Backups:
     def start(self, who: people.Who) -> Job:
         if self.closing:
             raise Refused("unavailable", "the broker is shutting down")
+        try:  # before an event, a job or a note in a room: a Postgres store is never archived (§4.4)
+            backup.refuse_postgres(self.state.cfg.store_url, self.state.paths, "a backup")
+        except backup.BackupError as e:
+            raise Refused("unsupported", str(e)) from None
         if self.task is not None and not self.task.done():
             raise Refused("backup_running", "a backup is already running")
         now = self.state.clock.now()
@@ -148,7 +153,7 @@ class Backups:
             old.unlink()
         part = root / f"backup-{job.id}.part"
         try:
-            backup.create(self.state.paths, part)
+            backup.create(self.state.paths, part, store_url=self.state.cfg.store_url)
             size = part.stat().st_size
             # A hard link publishes the completed file without ever overwriting a name.
             os.link(part, self._path(job.id), follow_symlinks=False)

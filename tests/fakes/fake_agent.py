@@ -26,13 +26,17 @@ import mcp.types as mt
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
-from switchboard import db
+try:
+    from pg_suite import home_store
+except (
+    ImportError
+):  # imported as tests.fakes.fake_agent, from the repository's root (scripts/bench_broker.py)
+    from tests.pg_suite import home_store
+
 from switchboard.broker import agent_tokens
 from switchboard.broker.agent_http import PATH, TEST_ACK_HEADER, TEST_CLIENT, TEST_SESSION_HEADER
-from switchboard.clock import SystemClock
 from switchboard.mcp.client import call_sync
 from switchboard.paths import Paths
-from switchboard.store import Store
 
 _TOKENS: dict[tuple[str, int | None], str] = {}  # (a home, a person) -> the token FakeAgent made for them
 
@@ -49,26 +53,19 @@ def endpoint(home: str | Path, person_id: int | None = None) -> tuple[str, str, 
     host = urlparse(status["url"]).netloc
     if key not in _TOKENS or not _live(paths, _TOKENS[key]):
         token = agent_tokens.new_token()
-        con = db.connect(paths.db)
-        try:
-            store = Store(con, SystemClock())
+        with home_store(paths.db) as store:  # the home's own store, on either engine (tests/pg_suite.py)
             device = f"test-{secrets.token_hex(3)}"
             if (
                 store.agent_token_add(person_id, device, agent_tokens.token_hash(token)) is None
             ):  # pragma: no cover
                 raise RuntimeError("could not make an agent token for the test agent")
-        finally:
-            con.close()
         _TOKENS[key] = token
     return url, _TOKENS[key], host
 
 
 def _live(paths: Paths, token: str) -> bool:
-    con = db.connect(paths.db, readonly=True)
-    try:
-        return Store(con, SystemClock()).agent_token_by_hash(agent_tokens.token_hash(token)) is not None
-    finally:
-        con.close()
+    with home_store(paths.db, readonly=True) as store:
+        return store.agent_token_by_hash(agent_tokens.token_hash(token)) is not None
 
 
 class FakeAgent:

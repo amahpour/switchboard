@@ -46,6 +46,9 @@ def value_of(paths: Paths) -> str | None:
 
 
 # ------------------------------------------------------------ prepare (§3.3)
+@pytest.mark.sqlite_only(
+    "a host's restore applies an archive of SQLite's file (§57.4); a Postgres store refuses it"
+)
 def test_prepare_without_applying_leaves_the_archive_and_the_home(tmp_home: Path, tmp_path: Path) -> None:
     """``apply_restore=False`` names the queued archive in ``pending`` and leaves it in ``restore/``, the
     home's data as it was; the next default prepare applies it. Before #1043 prepare always applied it,
@@ -73,6 +76,9 @@ def test_prepare_without_applying_still_refuses_an_interrupted_restore(tmp_home:
     homelock.HomeLock.acquire(paths).release()  # the lock was given back
 
 
+@pytest.mark.sqlite_only(
+    "a host's restore applies an archive of SQLite's file (§57.4); a Postgres store refuses it"
+)
 def test_a_strict_prepare_refuses_an_archive_with_no_id(tmp_home: Path, tmp_path: Path) -> None:
     """``require_instance_id`` reaches the restore at prepare: an archive from before ids is refused, left
     queued, and the home keeps its data and its lock free. The default prepare accepts it (#1021)."""

@@ -90,12 +90,15 @@ def prepare(
     from_another_server: bool = False,
     require_instance_id: bool = False,
     apply_restore: bool = True,
+    store_url: str = "",
 ) -> PreparedHome:
     """Take the home's lock and get the home ready, in the daemon's order: ``paths.ensure``,
     ``before_lock``, the lock (``HomeBusy`` when held), ``after_lock``, a pending restore
     (``on_restored`` is told), then the database created or migrated (after a verified backup,
-    §27.6) and given its instance id. ``db.SchemaError`` and ``backup.BackupError`` propagate with
-    the lock already released. ``hostname`` is the one the broker will answer to (a restore warns
+    §27.6) and given its instance id; or, when ``store_url`` (the home's ``Config.store_url``) names
+    Postgres, a pending restore refused and the Postgres database reached and brought to the schema's
+    head (§4.4). ``db.SchemaError``, ``backup.BackupError`` and ``store_engine.StoreURLError`` propagate
+    with the lock already released. ``hostname`` is the one the broker will answer to (a restore warns
     when the archive's passkeys belong to another). ``from_another_server`` and
     ``require_instance_id`` are the restore's own (§57.3, §57.4). With ``apply_restore=False`` a
     queued archive is not applied: it stays in ``restore/`` and is named in ``pending``; an
@@ -115,6 +118,7 @@ def prepare(
                 hostname,
                 from_another_server=from_another_server,
                 require_instance_id=require_instance_id,
+                store_url=store_url,
             )
             if restored and on_restored is not None:
                 on_restored(restored)
@@ -122,11 +126,16 @@ def prepare(
             if backup.interrupted_restore(paths):
                 raise backup.BackupError(backup.INTERRUPTED)
             pending = backup.pending_archive(paths)
-        con = db.open_db(paths.db)
-        try:
-            db.ensure_instance_id(con)  # the home's immutable id, made once (§57.3)
-        finally:
-            con.close()
+        from switchboard import store_engine, store_open
+
+        if store_engine.check_start(store_url, paths.db).backend == store_engine.SQLITE:
+            con = db.open_db(paths.db)
+            try:
+                db.ensure_instance_id(con)  # the home's immutable id, made once (§57.3)
+            finally:
+                con.close()
+        else:  # the id names an archive's home, and only SQLite's is archived (§4.4)
+            store_open.prepare(store_url, paths.db)
     except BaseException:
         lock.release()
         raise

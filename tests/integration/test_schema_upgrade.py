@@ -7,10 +7,13 @@ import os
 import sqlite3
 from pathlib import Path
 
+import pytest
 from conftest import SubprocBroker
 
 from switchboard.mcp.client import call_sync
 from switchboard.paths import Paths
+
+pytestmark = pytest.mark.sqlite_only("the upgrade of an old SQLite home's file at start (§27.6)")
 
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "db" / "v0_2_0.sql"
 

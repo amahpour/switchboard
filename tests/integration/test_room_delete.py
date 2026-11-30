@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import json
 import os
-import sqlite3
 import stat
 import time
 from pathlib import Path
@@ -14,11 +13,16 @@ from typing import Any
 import pytest
 from conftest import InProcBroker, cookie_of, ws_connect
 from fakes.fake_agent import FakeAgent
+from pg_suite import raw, raw_db
 
 from switchboard import db
 from switchboard.cli import main
 from switchboard.config import Config
 from switchboard.mcp.client import RpcError
+
+pytestmark = pytest.mark.sqlite_only(
+    "deleting a room takes a verified backup of SQLite's file (§28.6); a Postgres store refuses it"
+)
 
 FAST = Config(human_name="alice").with_delivery(quiet_s=0.0, max_hold_s=0.0)
 TABLES = ("rooms", "messages", "memberships", "deliveries", "batches", "events", "files", "room_people")
@@ -63,7 +67,7 @@ def pin(plan: dict[str, Any]) -> dict[str, Any]:
 
 
 def q(path: Path, sql: str, *args: Any) -> list[tuple[Any, ...]]:
-    con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
+    con = raw_db(path, readonly=True)
     try:
         return con.execute(sql, args).fetchall()
     finally:
@@ -90,7 +94,7 @@ def add_offline_member(b: InProcBroker, room_id: int, name: str) -> None:
     """A member whose agent is offline: still a member, so the delete is refused."""
 
     def go() -> None:
-        con = b.state.store.con
+        con = raw(b.state.store)
         with db.tx(con):
             cur = con.execute(
                 "INSERT INTO participants(harness, session_key, status, created_at)"

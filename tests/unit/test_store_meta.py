@@ -43,11 +43,11 @@ def test_meta_writes_in_one_transaction_roll_back_together(store_on: Store) -> N
     assert (store_on.meta_get("kept"), store_on.meta_get("new")) == ("3", "1")
 
 
-def test_an_unported_call_fails_by_name_on_postgres(store_on: Store) -> None:
-    """On Postgres a call that is SQLite's alone (SQLITE_ONLY) refuses with the issue's number; on SQLite it
-    works."""
+def test_a_sqlite_only_call_fails_by_name_on_postgres(store_on: Store) -> None:
+    """On Postgres a call that is SQLite's alone (SQLITE_ONLY) refuses with the issue's number if anything
+    reaches it past its guard; on SQLite it works."""
     if store_on.sql.backend == "sqlite":
-        assert store_on.ping() is None
+        assert store_on._ping_sqlite() is None
         return
-    with pytest.raises(NotImplementedError, match=r"#1018"):
-        store_on.ping()  # SQLite's own health probe, never ported (#1027)
+    with pytest.raises(NotImplementedError, match=r"#1030"):
+        store_on._ping_sqlite()  # SQLite's own health probe; ``ping`` reads Postgres itself (#1030)

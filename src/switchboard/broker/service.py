@@ -17,7 +17,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from switchboard import __version__, build_info, db, plugin_versions
+from switchboard import __version__, build_info, db, plugin_versions, store_engine
 from switchboard.broker import catchup
 from switchboard.broker import commands as cmds
 from switchboard.broker.commands import Actor, CommandError
@@ -56,7 +56,7 @@ from switchboard.models import (
 )
 from switchboard.redact import redact
 from switchboard.report import _safe
-from switchboard.store import Ambiguous, Conflict, NotFound, Store, StoreError
+from switchboard.store import NO_ROOM_DELETE_ON_POSTGRES, Ambiguous, Conflict, NotFound, Store, StoreError
 
 log = logging.getLogger("switchboard.service")
 MAX_MESSAGE_ID = 2**63 - 1  # SQLite INTEGER; larger Python ints raise OverflowError at the query
@@ -496,7 +496,7 @@ class RoomService:
         if room.private:
             return False
         one = self.one_person()
-        with db.tx(self.store.con):
+        with self.store.tx():
             if not self.store.room_person_add(room.id, key, key, None if one else agent[:64]):
                 return False
             self.store.add_event(
@@ -528,7 +528,7 @@ class RoomService:
         by_name = self.person_name(by) or "someone"
         # the row, its event, the notice and the seen mark are one transaction: a member who joined without
         # their mark moving would see old questions, and trying again would only say "you're in already"
-        with db.tx(self.store.con):
+        with self.store.tx():
             people = self.store.room_people(room.id)
             if add:
                 if key != by and by not in people:
@@ -970,7 +970,7 @@ class RoomService:
             raise ServiceError("bad_request", str(e)) from None
         if new_name == room.name:
             raise ServiceError("conflict", f"{new_name} already exists")
-        with db.tx(self.store.con):
+        with self.store.tx():
             try:
                 renamed = self.store.rename_open_room(room.id, new_name, expect=room.name)
             except Conflict:
@@ -1090,7 +1090,7 @@ class RoomService:
         human = self.cfg.human_name
         audit = self._audit_suffix(actor)
         posted: list[Message] = []
-        with db.tx(self.store.con):
+        with self.store.tx():
             for m in members:
                 self.store.end_membership(m.membership_id, "closed")
                 posted.append(
@@ -1156,7 +1156,7 @@ class RoomService:
         """A closed room gets its name back (DESIGN.md §28.4). Nobody is re-added: former
         members join() again, and kicked ones are still refused."""
         human = self.cfg.human_name
-        with db.tx(self.store.con):
+        with self.store.tx():
             before = self.store.room_by_id(room_id)
             try:
                 room = self.store.reopen_room(room_id)
@@ -1208,7 +1208,10 @@ class RoomService:
         database and then the delete in one transaction. The id alone is not enough: a
         reopen keeps it (only the name changes), and a room re-created after a delete can
         reuse it (only ``created_at`` differs). Refused while the room has members.
-        Synchronous: nothing runs between the backup and the delete."""
+        Synchronous: nothing runs between the backup and the delete. Refused on a Postgres store, which
+        switchboard can't back up yet (§4.4, #1030), before anything is read or written."""
+        if self.store.backend != store_engine.SQLITE:
+            raise ServiceError("conflict", NO_ROOM_DELETE_ON_POSTGRES)
         try:
             room = self.store.resolve_room(ref)
         except InvalidName as e:
@@ -1280,7 +1283,9 @@ class RoomService:
             )
         except Conflict as e:
             raise ServiceError("conflict", f"{e}; nothing was deleted (backup: {dest.name})") from None
-        except (StoreError, sqlite3.Error) as e:
+        except StoreError as e:
+            raise ServiceError("internal", f"{e}; nothing was deleted (backup: {dest.name})") from None
+        except store_engine.DB_ERRORS as e:
             raise ServiceError("internal", f"{e}; nothing was deleted (backup: {dest.name})") from None
         if self.attachments is not None:
             self.attachments.delete_bytes(file_ids)
@@ -1316,7 +1321,7 @@ class RoomService:
         ``switchboard:file/<id>`` in the text is bound the same way (§53). ``quiet_member``: the
         broker's one person posted, and the room is recorded as theirs (``Store.room_person_used``,
         §63). What is stored is one transaction, and the frame goes out after it commits."""
-        with db.tx(self.store.con):
+        with self.store.tx():
             msg = self.store.insert_message(room.id, **kw)
             if file_ids:
                 self.store.bind_files(room.id, msg.id, file_ids)

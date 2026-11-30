@@ -17,6 +17,7 @@ from typing import Any
 import httpx
 import pytest
 from conftest import InProcBroker
+from pg_suite import raw
 from test_agents_http import Codex, make_token
 from test_agents_http_cursor import POST as CURSOR_JOIN_POST
 from test_agents_http_cursor import SID_A, SID_B, invoke, run_hook
@@ -50,7 +51,7 @@ def deliveries(b: InProcBroker, name: str) -> list[dict[str, Any]]:
 def table_counts(b: InProcBroker) -> list[int]:
     return b.on_loop(
         lambda: [
-            b.state.store.con.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
+            raw(b.state.store).execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
             for t in ("participants", "memberships", "events", "batches", "deliveries")
         ]
     )

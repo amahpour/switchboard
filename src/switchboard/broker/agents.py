@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from switchboard import claims, db, envelope, search
+from switchboard import claims, envelope, search
 from switchboard.broker import cloud_agents
 from switchboard.broker import commands as cmds
 from switchboard.broker.restarts import RESTART_MESSAGE
@@ -633,7 +633,7 @@ class AgentService:
         else:
             # the membership and its person's (§63) in one transaction: committed apart, a failure between
             # them leaves the agent in the room and its person out, and the session's retry is a rejoin
-            with db.tx(self.store.con):
+            with self.store.tx():
                 # quiet (§50): a restart that takes the name back keeps its flag either way (#974), so a
                 # person's /unquiet of one agent in a quiet room survives it; a fresh join takes the room's
                 # setting (§50.1)

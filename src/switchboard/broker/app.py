@@ -18,7 +18,7 @@ from typing import Any
 
 from fastapi import FastAPI
 
-from switchboard import db, store_engine
+from switchboard import db, store_open
 from switchboard.adapters import build_adapters
 from switchboard.adapters.base import waits_over_client_limit
 from switchboard.broker import agent_http, call_http, listener_keys, oauth, oidc, web, webhook
@@ -83,6 +83,8 @@ class BrokerState:
     # where browsers reach the web UI (DESIGN.md §30): switchboard.localhost:<port>, or --public-url
     web_origin: WebOrigin = None  # type: ignore[assignment]
     store: Store = None  # type: ignore[assignment]
+    # the store as opened (store_open.py, §4.4): its engine, a reader for a worker thread, and its close
+    opened: store_open.Opened = None  # type: ignore[assignment]
     sessions: Sessions = None  # type: ignore[assignment]
     hub: Hub = None  # type: ignore[assignment]
     service: RoomService = None  # type: ignore[assignment]
@@ -341,11 +343,13 @@ def create_app(
         # releases what it had (the database, the socket, the tasks) and one that ran tears down in the
         # reverse order: the calls and the MCP streams first, the store last.
         async with contextlib.AsyncExitStack() as stack:
-            store_engine.check_start(cfg.store_url, paths.db)  # SQLite only, until #1018 is done (§4.1)
-            con = db.open_db(paths.db)  # a version-1 database is migrated here, after a backup (§27.6)
-            db.ensure_instance_id(con)  # the home's immutable id, made once (§57.3)
-            state.store = Store(con, clock)
+            # SQLite's file (a version-1 database is migrated here, after a backup, §27.6), or Postgres (§4.4)
+            opened = store_open.open_store(cfg.store_url, paths.db, clock)
+            state.opened = opened
+            state.store = opened.store
             stack.callback(_close_store, state)
+            if opened.engine is None:  # the id names an archive's home, and only SQLite's is archived (§4.4)
+                db.ensure_instance_id(opened.store.con)  # the home's immutable id, made once (§57.3)
             state.host.calls.register(state, state.store.count_open_meetings)
             stack.callback(state.host.calls.unregister, state)
             state.store.meta_set("passkey_rp_id", web_origin.hostname)
@@ -494,11 +498,9 @@ async def _close_hub(hub: Hub) -> None:
 
 
 def _close_store(state: BrokerState) -> None:
-    """Last: checkpoint and close the database; nothing uses the store after this."""
-    con = state.store.con
-    with contextlib.suppress(Exception):
-        db.checkpoint(con, "TRUNCATE")
-    con.close()
+    """Last: close the store (SQLite's WAL truncated first, or Postgres's pool closed); nothing uses the
+    store after this."""
+    state.opened.close()
     for f in (state.paths.test_login_token, state.paths.test_claim_link):
         with contextlib.suppress(FileNotFoundError):
             f.unlink()
@@ -601,7 +603,7 @@ async def _maintenance(state: BrokerState) -> None:
     while True:
         await asyncio.sleep(MAINTENANCE_S)
         try:
-            db.checkpoint(state.store.con)
+            state.store.checkpoint()  # SQLite's WAL; nothing on Postgres
             state.store.web_session_purge()
             state.store.say_key_purge()
             state.login_tokens.purge()

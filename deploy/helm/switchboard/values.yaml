@@ -28,6 +28,16 @@ publicUrl: ""
 # `me` and renames in Settings; while it is set, Settings can't change it.
 humanName: ""
 
+# Where the data lives (#1018, docs/DEPLOY.md, "A Postgres store"). Empty: the SQLite file on the volume,
+# the default. Or name a Secret of yours whose key `secretKey` holds a Postgres store URL,
+# postgresql+psycopg://<user>:<password>@<host>:5432/<database>; the broker reads it as
+# SWITCHBOARD_STORE_URL and brings the database's schema up at start. The password stays in the Secret,
+# never in values or the pod spec. Backups, restore and deleting a room are SQLite's alone for now, and
+# Litestream replicates only SQLite's file, so the chart refuses it beside a Postgres store.
+store:
+  existingSecret: ""
+  secretKey: url
+
 persistence:
   size: 20Gi             # a room's files sit on the same volume as the database
   storageClass: ""       # empty is the cluster's default class (EKS, GKE and AKS: block storage)

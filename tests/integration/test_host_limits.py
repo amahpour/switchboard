@@ -23,6 +23,7 @@ import tmp_homes
 from conftest import InProcBroker, cookie_of, make_tmp_home
 from fakes import pictures
 from fakes.fake_agent import FakeAgent
+from pg_suite import raw
 from test_embed_seams import ORIGIN, build, running, two_homes  # noqa: F401 (a fixture)
 from test_meeting_hosted import KEY, Host, host
 
@@ -140,7 +141,7 @@ async def test_hosted_calls_off_refuses_every_route_the_command_and_leaves_them_
         got = await host(claude)
         assert (got["ok"], got.get("status"), got.get("code")) == (False, 403, "hosted_calls_off"), got
         assert (
-            b.on_loop(lambda: b.state.store.con.execute("SELECT COUNT(*) FROM meetings").fetchone()[0]) == 0
+            b.on_loop(lambda: raw(b.state.store).execute("SELECT COUNT(*) FROM meetings").fetchone()[0]) == 0
         )
         with httpx.Client(base_url=b.base, timeout=10.0) as relay:
             for path in (
@@ -218,7 +219,7 @@ def _left_on_disk(b: InProcBroker) -> list[str]:
 
 
 def _file_rows(b: InProcBroker) -> int:
-    return b.on_loop(lambda: b.state.store.con.execute("SELECT COUNT(*) FROM files").fetchone()[0])
+    return b.on_loop(lambda: raw(b.state.store).execute("SELECT COUNT(*) FROM files").fetchone()[0])
 
 
 def test_a_full_disk_refuses_a_persons_upload_before_a_byte_is_written(
@@ -287,6 +288,7 @@ def test_a_full_disk_refuses_an_avatar(disk: tuple[InProcBroker, Disk]) -> None:
     assert b.web.put("/api/agent-icons/codex/light", content=png, headers=headers).status_code == 200
 
 
+@pytest.mark.sqlite_only("the admin's backups archive SQLite's file (§57); a Postgres store refuses them")
 def test_a_full_disk_refuses_a_backup_before_it_starts(disk: tuple[InProcBroker, Disk]) -> None:
     """An admin's background backup asks first, with about what it will write (the database's copy and
     the archive): a no is 507, with no job, no event, no archive and no five-minute wait, so a yes right

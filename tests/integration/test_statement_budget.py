@@ -13,10 +13,8 @@ check and the MCP session included: on SQLite the statements (a transaction's ``
 in-process, and not counted); on Postgres the round trips, each statement plus the ``BEGIN`` and ``COMMIT``
 of each real transaction (a lone statement in autocommit has neither). The broker's background loops (the
 engine's tick, maintenance, the webhook notifier) are stopped once the room is set up, so nothing else runs
-on the loop during a count. On Postgres the broker runs through the bypass of the spike (``tests/perf`` on
-``spike/1029-loop-stall``): the app's ``Store`` is one on ``PostgresStatements``, since the broker still
-refuses a Postgres URL at start until #1018 is done; its SQLite file stays for the few service paths that
-still open ``db.tx`` on it (join), none of them counted here.
+on the loop during a count. On Postgres the broker starts on a store URL of its own (``postgres_store_url``,
+#1030), and its engine's statements are the ones counted.
 """
 
 from __future__ import annotations
@@ -29,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import InProcBroker, _need_postgres, _postgres_schema
+from conftest import InProcBroker
 from fakes import fake_agent
 from fakes.fake_agent import FakeAgent
 
@@ -97,6 +95,8 @@ def counted(
         }
     )
     if request.param == "sqlite":
+        # named, so the Postgres run (tests/pg_suite.py, which moves only the default) counts SQLite here too
+        cfg = cfg.replace(store_url=f"sqlite:///{tmp_home / 'switchboard.db'}")
         broker = InProcBroker(tmp_home, cfg).start()
         try:
             count.thread = broker.on_loop(threading.get_ident)
@@ -105,16 +105,14 @@ def counted(
         finally:
             broker.stop()
         return
-    _need_postgres()
     import sqlalchemy as sa
 
-    import switchboard.broker.app as app_mod
-    from switchboard import schema_revisions, store_engine
-    from switchboard.store import Store
-
-    with _postgres_schema() as engine:
-        schema_revisions.upgrade_postgres(engine)
-        sql = store_engine.PostgresStatements(engine)
+    # the broker's own start on a Postgres store (#1030): its engine is the one counted
+    url = request.getfixturevalue("postgres_store_url")
+    broker = InProcBroker(tmp_home, cfg.replace(store_url=url)).start()
+    try:
+        assert broker.state.store.sql.backend == "postgresql"
+        engine = broker.state.opened.engine
 
         def statement(*_: Any) -> None:
             if count.mine():
@@ -127,27 +125,17 @@ def counted(
 
         sa.event.listen(engine, "before_cursor_execute", statement)
         sa.event.listen(engine, "begin", begin)
-
-        class PgStore(Store):
-            def __init__(self, con: Any, clock: Any = None, **_: Any) -> None:
-                super().__init__(con, clock, sql=sql)
-
-        monkeypatch.setattr(app_mod, "Store", PgStore)
-        broker = InProcBroker(tmp_home, cfg).start()
-        try:
-            assert broker.state.store.sql.backend == "postgresql"  # the bypass took
-            count.thread = broker.on_loop(threading.get_ident)
-            # the agents' token lives in the broker's store, Postgres here: FakeAgent is handed it
-            token = agent_tokens.new_token()
-            broker.on_loop(
-                lambda: broker.state.store.agent_token_add(None, "budget", agent_tokens.token_hash(token))
-            )
-            monkeypatch.setitem(fake_agent._TOKENS, (str(broker.paths.home), None), token)
-            monkeypatch.setattr(fake_agent, "_live", lambda paths, token: True)
-            yield "postgres", broker, count
-        finally:
-            broker.stop()
-            sql.close()
+        count.thread = broker.on_loop(threading.get_ident)
+        # the agents' token lives in the broker's store, this test's own schema: FakeAgent is handed it
+        token = agent_tokens.new_token()
+        broker.on_loop(
+            lambda: broker.state.store.agent_token_add(None, "budget", agent_tokens.token_hash(token))
+        )
+        monkeypatch.setitem(fake_agent._TOKENS, (str(broker.paths.home), None), token)
+        monkeypatch.setattr(fake_agent, "_live", lambda paths, token: True)
+        yield "postgres", broker, count
+    finally:
+        broker.stop()
 
 
 async def _idle(broker: InProcBroker, names: set[str]) -> None:

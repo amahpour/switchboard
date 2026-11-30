@@ -7,10 +7,10 @@ import base64
 import json
 import logging
 import secrets
-import sqlite3
 from typing import Any
 
 import pytest
+from pg_suite import stored_text
 from test_meeting_hosted import LKEY, Host, World, enroll, host
 from test_meeting_hosted import world as world
 
@@ -30,8 +30,7 @@ def claim(a: Host, room: str = "#build", **params: Any) -> Any:
 
 def assert_private(w: World, logs: str = "") -> None:
     """Scan all SQLite tables, including events/delivery batches, plus public responses and logs."""
-    with sqlite3.connect(w.b.paths.db) as con:
-        dump = "\n".join(con.iterdump())
+    dump = stored_text(w.b.paths.db)  # every table, on either engine
     public = json.dumps([w.messages(), w.settings(), w.notices()]) + dump + logs
     assert LINK not in public
     assert base64.b64encode(LINK.encode()).decode() not in public

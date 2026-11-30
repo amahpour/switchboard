@@ -742,6 +742,46 @@ def test_persistence_image_and_name_values_reach_the_pod(render: Callable[..., R
 
 
 @needs_helm
+def test_a_postgres_store_comes_from_the_operators_secret(render: Callable[..., Rendered]) -> None:
+    """``store.existingSecret`` gives the broker ``SWITCHBOARD_STORE_URL`` by a reference to the Secret's key
+    (#1030, DEPLOY.md, "A Postgres store"): the URL and its password never appear in the rendered pod.
+    Fails if the value is inlined, read from another key, or set when no Secret is named."""
+    chart = render(*SET_BASE, "store.existingSecret=switchboard-store", "store.secretKey=dsn")
+    assert chart.returncode == 0, chart.stderr
+    (env,) = [e for e in chart.container("switchboard")["env"] if e["name"] == "SWITCHBOARD_STORE_URL"]
+    assert env == {
+        "name": "SWITCHBOARD_STORE_URL",
+        "valueFrom": {"secretKeyRef": {"name": "switchboard-store", "key": "dsn"}},
+    }
+    assert _yaml(CHART / "values.yaml")["store"] == {"existingSecret": "", "secretKey": "url"}
+    default = render(*SET_BASE)
+    assert "SWITCHBOARD_STORE_URL" not in json.dumps(default.docs)
+
+
+@needs_helm
+@pytest.mark.parametrize(
+    "setting",
+    [
+        "store.existingSecret=Not_A_Name",
+        "store.secretKey=",
+        "store.url=postgresql+psycopg://alice:password@db.example.com/sb",
+        "backup.litestream.enabled=true",
+    ],
+)
+def test_a_store_value_the_chart_cannot_use_is_refused(render: Callable[..., Rendered], setting: str) -> None:
+    """A Secret that isn't a Kubernetes name, an empty key, a URL written into values (where its password
+    would live in the release), and Litestream beside a Postgres store (it replicates SQLite's file, which
+    such a broker never writes) all fail at render, before anything is deployed."""
+    chart = render(
+        *SET_BASE,
+        "store.existingSecret=switchboard-store",
+        "backup.litestream.replicaUrl=s3://switchboard-backups/broker",
+        setting,
+    )
+    assert chart.returncode != 0
+
+
+@needs_helm
 def test_the_notes_say_where_the_one_time_password_is() -> None:
     """After an install the notes name the pod (``<release>-0``), the command that prints the admin's
     one-time password (DEPLOY.md, "Signing in"), and, with the bot on, the container to read it from.

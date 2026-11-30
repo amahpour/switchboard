@@ -22,6 +22,7 @@ import pytest
 from conftest import FakeClock, InProcBroker
 from engine_world import World
 from fakes.fake_agent import FakeAgent
+from pg_suite import raw_db
 
 from switchboard.broker.service import _last_seen
 from switchboard.config import Config
@@ -93,7 +94,7 @@ def web_cmd(b: InProcBroker, text: str) -> httpx.Response:
 
 
 def q(b: InProcBroker, sql: str, *args: Any) -> list[sqlite3.Row]:
-    con = sqlite3.connect(f"file:{b.paths.db}?mode=ro", uri=True, timeout=5)
+    con = raw_db(b.paths.db, readonly=True)
     con.row_factory = sqlite3.Row
     try:
         return con.execute(sql, args).fetchall()

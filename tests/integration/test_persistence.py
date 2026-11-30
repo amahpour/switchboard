@@ -2,32 +2,34 @@
 
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 
 from conftest import InProcBroker
-
-from switchboard import db
+from pg_suite import raw_db
 
 
 def seed_agents(dbpath: Path, room_name: str) -> dict[str, int]:
     """Stand-in for M2's join path: two sessions over HTTPS, which are tied to no process (§49.3)."""
-    con = db.connect(dbpath)
+    con = raw_db(dbpath)  # the stopped broker's database, on either engine (tests/pg_suite.py)
     ids: dict[str, int] = {}
-    with db.tx(con):
+    try:
         room_id = con.execute("SELECT id FROM rooms WHERE name=?", (room_name,)).fetchone()[0]
         last = con.execute("SELECT COALESCE(MAX(id),0) FROM messages").fetchone()[0]
         for name in ("live-1", "quiet-1"):
             p = con.execute(
                 "INSERT INTO participants(harness, session_key, host, status, created_at)"
-                " VALUES('test', ?, 'laptop', 'busy', 0)",
+                " VALUES('test', ?, 'laptop', 'busy', 0) RETURNING id",
                 (f"test@laptop:{name}",),
-            ).lastrowid
+            ).fetchone()[0]
             ids[name] = con.execute(
                 "INSERT INTO memberships(room_id, participant_id, screen_name, joined_at, join_msg_id)"
-                " VALUES(?,?,?,0,?)",
+                " VALUES(?,?,?,0,?) RETURNING id",
                 (room_id, p, name, last),
-            ).lastrowid
-    con.close()
+            ).fetchone()[0]
+        con.commit()
+    finally:
+        con.close()
     return ids
 
 
@@ -46,16 +48,17 @@ def test_history_pending_and_offers_survive_restart(broker: InProcBroker) -> Non
     broker.stop()
 
     # simulate an in-flight offer of m1 to live-1 at the moment the broker died
-    con = db.connect(broker.paths.db)
-    with db.tx(con):
-        bid = con.execute(
-            "INSERT INTO batches(membership_id, path, kind, created_at) VALUES(?, 'wait', 'wake', 0)",
-            (ids["live-1"],),
-        ).lastrowid
-        con.execute(
-            "UPDATE deliveries SET state='offered', batch_id=? WHERE membership_id=? AND message_id=?",
-            (bid, ids["live-1"], m1),
-        )
+    con = raw_db(broker.paths.db)
+    bid = con.execute(
+        "INSERT INTO batches(membership_id, path, kind, created_at)"
+        " VALUES(?, 'wait', 'wake', 0) RETURNING id",
+        (ids["live-1"],),
+    ).fetchone()[0]
+    con.execute(
+        "UPDATE deliveries SET state='offered', batch_id=? WHERE membership_id=? AND message_id=?",
+        (bid, ids["live-1"], m1),
+    )
+    con.commit()
     con.close()
 
     broker.start()
@@ -68,7 +71,8 @@ def test_history_pending_and_offers_survive_restart(broker: InProcBroker) -> Non
     live = next(m for m in members if m["name"] == "live-1")
     assert live["status"] == "offline" and live["queued"] == 2 and live["inflight"] == 0
 
-    ro = db.connect(broker.paths.db, readonly=True)
+    ro = raw_db(broker.paths.db, readonly=True)
+    ro.row_factory = sqlite3.Row if isinstance(ro, sqlite3.Connection) else None
     b = ro.execute("SELECT state, expire_reason FROM batches WHERE id=?", (bid,)).fetchone()
     assert tuple(b) == ("expired", "restart")
     rows = {

@@ -12,6 +12,7 @@ import pytest
 from conftest import InProcBroker
 from fakes.fake_agent import FakeAgent
 from fakes.fake_joinly import FakeJoinly
+from pg_suite import raw
 from test_meeting_hosted import Host, Relay, host
 from test_meetings import ZOOM, broker, command, joinly, meeting_lines, seg, wait_until  # noqa: F401
 
@@ -64,9 +65,11 @@ async def test_both_sources_check_and_store_the_line_through_the_same_ingest(
             assert room is not None
             row = broker.state.store.open_meeting(room.id)
             lines = [m for m in broker.state.store.history(room.id) if m.sender_kind == "meeting"]
-            meeting_id = broker.state.store.con.execute(
-                "SELECT meeting_id FROM messages WHERE id=?", (lines[0].id,)
-            ).fetchone()[0]
+            meeting_id = (
+                raw(broker.state.store)
+                .execute("SELECT meeting_id FROM messages WHERE id=?", (lines[0].id,))
+                .fetchone()[0]
+            )
             return (row, meeting_id), lines[0]
 
         (row, meeting_id), line = broker.on_loop(stored)

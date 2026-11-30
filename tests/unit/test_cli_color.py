@@ -229,6 +229,8 @@ def spec_report(mp: pytest.MonkeyPatch, tmp: Path, clock: FakeClock) -> tuple[li
     w = World(home, clock)
     w.store.con.close()
     (home / "y.db").rename(home / "switchboard.db")
+    # the file this world wrote, named: the Postgres run (tests/pg_suite.py) moves only the default
+    mp.setenv("SWITCHBOARD_STORE_URL", f"sqlite:///{home / 'switchboard.db'}")
     return ["report", "--home", str(home), "--room", "#build"], True
 
 

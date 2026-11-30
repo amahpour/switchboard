@@ -845,6 +845,7 @@ def test_unknown_room_is_an_error(w: World) -> None:
 
 
 # ------------------------------------------------------------------ the CLI
+@pytest.mark.sqlite_only("the CLI reads the SQLite file this test writes by hand")
 def test_cli_writes_markdown_and_json_read_only(
     tmp_path: Path, clock: FakeClock, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -999,6 +1000,7 @@ def test_an_open_room_wins_over_a_closed_one(w: World, clock: FakeClock) -> None
         report.build(w.store.con, "#build~closed-99")
 
 
+@pytest.mark.sqlite_only("the CLI reads the SQLite file this test writes by hand")
 def test_cli_reports_a_closed_room(
     tmp_path: Path, clock: FakeClock, capsys: pytest.CaptureFixture[str]
 ) -> None:

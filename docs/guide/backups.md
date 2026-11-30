@@ -3,6 +3,11 @@
 Save the broker's rooms, people and stored attachments in one archive. A backup runs while
 rooms and agents keep working. Restoring needs the broker stopped or restarted.
 
+This is for the default store, the SQLite file in the broker's home. A broker set to a
+[Postgres store](../DEPLOY.md#a-postgres-store) has no **Backups** group, and `switchboard backup`
+and `switchboard restore` refuse there: back up the database with its own tools, and the home's
+`files/` beside it.
+
 <video controls preload="metadata" width="100%" src="https://github.com/user-attachments/assets/03f70571-1395-4782-a634-94f7b392c054"></video>
 
 ## Back up from the web UI

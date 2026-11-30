@@ -1556,7 +1556,10 @@
     const r = activeRoom();
     const show = !!r && r.members.length === 0 && !r.msgs.some(function (m) { return m.kind === 'chat'; });
     $('room-empty').classList.toggle('hidden', !show);
-    if (r) $('join-line').textContent = 'join switchboard room ' + r.name;
+    // only when it changes: writing the same text again replaces its node, and a person's selection of it
+    // (a refused copy selects it for them, #224) went with every members or settings frame
+    const line = r ? 'join switchboard room ' + r.name : null;
+    if (line !== null && $('join-line').textContent !== line) $('join-line').textContent = line;
   }
 
   // Build every row for r's current history from scratch. Shared by renderLog (a room switch)

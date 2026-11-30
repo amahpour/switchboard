@@ -24,6 +24,7 @@ import httpx
 import pytest
 from conftest import InProcBroker, make_tmp_home, sanitize_env
 from fakes import pictures
+from pg_suite import raw
 from playwright.sync_api import Browser, Locator, Page, expect
 from test_agent_icons_ui import PIXEL, choose, open_icons
 from test_private_rooms_ui import person_cookie
@@ -588,8 +589,7 @@ def test_an_admin_the_owner_made_may_end_a_call_that_is_not_theirs(ui: UI, team:
     bob_id = b.state.store.person_named("bob").id
 
     def make_admin(on: bool) -> None:
-        with b.state.store.con:
-            b.state.store.con.execute("UPDATE people SET admin=? WHERE id=?", (int(on), bob_id))
+        raw(b.state.store).execute("UPDATE people SET admin=? WHERE id=?", (int(on), bob_id))
 
     b.on_loop(make_admin, True)
     try:

@@ -21,6 +21,7 @@ import httpx
 import pytest
 from conftest import InProcBroker, make_tmp_home, sanitize_env
 from fakes import pictures
+from pg_suite import raw
 from playwright.sync_api import Browser, Locator, Page, expect
 from test_private_rooms_ui import person_cookie
 from test_web_ui import (
@@ -34,7 +35,6 @@ from test_web_ui import (
 )
 from ui_world import UIWorld, wait_js
 
-from switchboard import db
 from switchboard.broker.auth import WebOrigin
 
 pytestmark = pytest.mark.e2e
@@ -139,9 +139,9 @@ def add_cursor_agent(world: UIWorld, room: str) -> None:
     def rewrite() -> None:
         s = b.state.store
         member = s.find_member(s.get_room(f"#{room}").id, "cursor-1")
-        with db.tx(s.con):
-            s.con.execute("UPDATE participants SET harness='cursor' WHERE id=?", (member.participant_id,))
-            s.con.execute(
+        with s.tx():
+            raw(s).execute("UPDATE participants SET harness='cursor' WHERE id=?", (member.participant_id,))
+            raw(s).execute(
                 "UPDATE messages SET sender_harness='cursor' WHERE sender_membership_id=?",
                 (member.membership_id,),
             )

@@ -13,6 +13,7 @@ from typing import Any
 import httpx
 import pytest
 from conftest import InProcBroker
+from pg_suite import raw
 from test_agents_http import THREAD_B, Codex, make_token
 from test_passkeys import HOST, Browser, hosted_broker, stop
 from test_people import join_as_bob, set_up
@@ -402,6 +403,7 @@ def test_what_the_one_person_used_stays_theirs_when_a_second_arrives() -> None:
 OLD_DB = Path(__file__).resolve().parents[1] / "fixtures/db/v0_37_2.sql"
 
 
+@pytest.mark.sqlite_only("an old SQLite home's file, upgraded at start (§63)")
 def test_an_upgraded_broker_fills_the_members_once_at_its_start(tmp_home: Path) -> None:
     """Day one is the broker's own start: a broker started on the 0.37.2 database (schema 28), with a post
     of bob's added in #bench, migrates it and makes each person a member of the public rooms they used:
@@ -474,6 +476,7 @@ def test_the_one_persons_post_and_its_quiet_row_commit_together(monkeypatch: pyt
         stop(b)
 
 
+@pytest.mark.sqlite_only("deleting a room takes a verified backup of SQLite's file first (§28.6)")
 def test_a_room_with_members_can_still_be_deleted(team: tuple[InProcBroker, Browser, Browser]) -> None:
     """Deleting a room removes its members' rows with it (§28.6), and says so: the plan, the result and
     the ``room_delete`` record count them, as they count its agents' memberships. A room id is reused, and
@@ -500,7 +503,9 @@ def test_a_room_with_members_can_still_be_deleted(team: tuple[InProcBroker, Brow
     plan, removed = b.on_loop(delete)
     assert plan["room_people"] == removed["room_people"] == 2
     assert b.state.store.room_people(room.id) == []
-    record = b.state.store.con.execute(
-        "SELECT data FROM events WHERE kind='room_delete' ORDER BY id DESC LIMIT 1"
-    ).fetchone()
+    record = (
+        raw(b.state.store)
+        .execute("SELECT data FROM events WHERE kind='room_delete' ORDER BY id DESC LIMIT 1")
+        .fetchone()
+    )
     assert '"room_people": 2' in record[0]

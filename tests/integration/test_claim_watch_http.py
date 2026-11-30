@@ -12,13 +12,13 @@ wake asserted is the one an awaited ``wait()`` returned.
 
 from __future__ import annotations
 
-import sqlite3
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 from conftest import InProcBroker
 from fakes.fake_agent import FakeAgent, ids_in
+from pg_suite import raw_db
 
 from switchboard.config import Config
 
@@ -42,7 +42,7 @@ def broker(tmp_home: Path) -> Iterator[InProcBroker]:
 
 def classified(b: InProcBroker, name: str, message: int) -> tuple[int, int] | None:
     """(prio, mentioned) of the delivery row ``name`` got for ``message``; None when it got no row."""
-    con = sqlite3.connect(f"file:{b.paths.db}?mode=ro", uri=True, timeout=5)
+    con = raw_db(b.paths.db, readonly=True)
     try:
         r = con.execute(
             "SELECT d.prio, d.mentioned FROM deliveries d JOIN memberships m ON m.id=d.membership_id"

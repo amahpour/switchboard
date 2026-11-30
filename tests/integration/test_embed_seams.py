@@ -19,8 +19,9 @@ import httpx
 import pytest
 import tmp_homes
 from conftest import make_tmp_home
+from pg_suite import raw_db
 
-from switchboard import db, homelock
+from switchboard import db, homelock, store_engine
 from switchboard.broker import web
 from switchboard.broker.app import create_app
 from switchboard.broker.auth import WebOrigin
@@ -67,7 +68,9 @@ def test_a_second_prepare_of_a_home_is_refused_until_the_first_is_released(tmp_h
     paths = Paths.from_home(tmp_home)
     first = homelock.prepare(paths, "localhost")
     try:
-        assert first.lock.held and paths.db.exists()
+        assert first.lock.held
+        if store_engine.resolve("", paths.db).backend == store_engine.SQLITE:
+            assert paths.db.exists()  # on Postgres the store is the home's schema, and there is no file
         with pytest.raises(homelock.HomeBusy):
             homelock.prepare(paths, "localhost")
     finally:
@@ -77,6 +80,9 @@ def test_a_second_prepare_of_a_home_is_refused_until_the_first_is_released(tmp_h
     homelock.prepare(paths, "localhost").release()
 
 
+@pytest.mark.sqlite_only(
+    "a restore applies an archive of SQLite's file (§57); a Postgres store refuses it first"
+)
 def test_a_restore_is_refused_while_a_prepared_home_is_held(tmp_home: Path) -> None:
     """Backup's restore and ``prepare`` take the one lock: a held home refuses a restore with the
     same words as before, and the lock is free after ``release()``."""
@@ -106,9 +112,7 @@ def test_prepare_releases_the_lock_when_the_database_is_refused(tmp_home: Path) 
     """A refused database (a newer schema) leaves the lock free, so the next try isn't ``HomeBusy``."""
     paths = Paths.from_home(tmp_home)
     homelock.prepare(paths, "localhost").release()
-    import sqlite3
-
-    con = sqlite3.connect(paths.db)
+    con = raw_db(paths.db)  # the home's database, on either engine (tests/pg_suite.py)
     con.execute(f"UPDATE meta SET value='{db.SCHEMA_VERSION + 5}' WHERE key='schema_version'")
     con.commit()
     con.close()

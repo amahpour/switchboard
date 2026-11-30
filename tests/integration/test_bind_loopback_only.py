@@ -10,6 +10,8 @@ import subprocess
 import pytest
 from conftest import InProcBroker, SubprocBroker
 
+from switchboard import store_engine
+
 
 @pytest.mark.skipif(shutil.which("lsof") is None, reason="lsof not installed")
 def test_lsof_shows_exactly_one_loopback_listener(subproc_broker: SubprocBroker) -> None:
@@ -38,7 +40,9 @@ def test_socket_modes(subproc_broker: SubprocBroker) -> None:
     assert st.st_uid == os.getuid()
     for d in (p.home, p.run_dir, p.logs_dir):
         assert stat.S_IMODE(os.stat(d).st_mode) == 0o700, d
-    for f in (p.db, p.log):
+    # the database is a file only on SQLite (the whole suite on Postgres, #1030, keeps none in the home)
+    on_sqlite = store_engine.resolve("", p.db).backend == store_engine.SQLITE
+    for f in (p.db, p.log) if on_sqlite else (p.log,):
         assert stat.S_IMODE(os.stat(f).st_mode) == 0o600, f
 
 

@@ -11,7 +11,6 @@ from __future__ import annotations
 import json
 import logging
 import re
-import sqlite3
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -20,6 +19,7 @@ import pytest
 from conftest import FakeClock, InProcBroker
 from fakes.fake_agent import FakeAgent
 from fakes.fake_joinly import FakeJoinly
+from pg_suite import raw_db, stored_bytes
 from test_meetings import SECRET, ZOOM, command, history, meeting_lines, notices, seg, wait_until
 
 from switchboard.config import Config, FilesCfg, MeetingCfg
@@ -101,7 +101,7 @@ def refused(b: InProcBroker, text: str) -> Any:
 
 
 def files(b: InProcBroker) -> list[tuple[str, str, str, str]]:
-    con = sqlite3.connect(b.paths.db)
+    con = raw_db(b.paths.db)
     rows = con.execute(
         "SELECT name, uploader_kind, uploader_name, state FROM files ORDER BY created_at"
     ).fetchall()
@@ -544,10 +544,7 @@ async def test_the_passcode_is_still_nowhere_after_speaking_and_snapshots(
         await wait_until(lambda: len(cards(broker)) == 1)
         command(broker, "/meeting leave")
         await wait_until(lambda: call_state(broker) is None)
-    blob = Path(broker.paths.db).read_bytes()
-    wal = Path(str(broker.paths.db) + "-wal")
-    if wal.exists():
-        blob += wal.read_bytes()
+    blob = stored_bytes(broker.paths.db)
     assert SECRET.encode() not in blob
     assert SECRET not in notices(broker)
     assert SECRET not in caplog.text

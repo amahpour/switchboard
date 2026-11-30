@@ -66,7 +66,7 @@ from fastapi.responses import (
 from fastapi.staticfiles import StaticFiles
 from starlette.websockets import WebSocketDisconnect, WebSocketState
 
-from switchboard import __version__, board, build_info, db, notify, ref_links
+from switchboard import __version__, board, build_info, notify, ref_links, store_engine
 from switchboard.broker import (
     agent_icons,
     agent_tokens,
@@ -432,7 +432,7 @@ def install(app: FastAPI, state: "BrokerState") -> None:
             if state.store is None:  # startup, a migration, a restore at start (§57)
                 raise sqlite3.OperationalError("store not open")
             state.store.ping()
-        except sqlite3.Error:
+        except store_engine.DB_ERRORS:
             if ready["ok"]:
                 ready["ok"] = False
                 log.error("/readyz: the database can't be read; answering 503 until it can")
@@ -667,7 +667,7 @@ def install(app: FastAPI, state: "BrokerState") -> None:
         why = password_problem(body.get("password"), state.cfg.human_name)
         if why is not None:
             return _err(400, "bad_password", why)
-        with db.tx(state.store.con):  # the owner, their email and their password, or none of them
+        with state.store.tx():  # the owner, their email and their password, or none of them
             state.store.claim_owner(bytes.fromhex(cer["handle"]))
             state.store.set_owner_password(hash_password(body["password"]))
             if email is not None:
@@ -715,7 +715,7 @@ def install(app: FastAPI, state: "BrokerState") -> None:
             failed("bad_claim")
             return _err(400, "bad_credential", f"the passkey could not be verified: {e}")
         name = clean_name(body.get("name"))
-        with db.tx(state.store.con):  # the owner, their email and the first passkey, or none of them
+        with state.store.tx():  # the owner, their email and the first passkey, or none of them
             state.store.claim_owner(bytes.fromhex(cer["handle"]))
             state.store.passkey_add(reg.credential_id, reg.public_key, name, reg.aaguid, reg.sign_count)
             if email is not None:
@@ -879,7 +879,7 @@ def install(app: FastAPI, state: "BrokerState") -> None:
         if state.store.passkey(reg.credential_id) is not None:
             return _err(409, "conflict", "that passkey is registered already")
         name = clean_name(body.get("name"))
-        with db.tx(state.store.con):
+        with state.store.tx():
             state.store.passkey_add(
                 reg.credential_id, reg.public_key, name, reg.aaguid, reg.sign_count, person_id=w.person_id
             )
@@ -1593,7 +1593,8 @@ def install(app: FastAPI, state: "BrokerState") -> None:
                 # may this person upload the agents' avatars (§29.11)? Any admin: on a desktop
                 # broker the one person signed in, on a hosted one an admin (§51)
                 "can_set_icons": w.is_admin,
-                "can_backup": w.is_admin,
+                # backups archive SQLite's file: a Postgres store has none to offer (§4.4, §57)
+                "can_backup": w.is_admin and state.store.backend == store_engine.SQLITE,
                 # calls hosted on a person's machine (§54): a host may turn them off, and then the
                 # palette offers no `/meeting <link> mine` (#1051)
                 "hosted_calls": state.hosted_calls_on is True,
@@ -2096,9 +2097,7 @@ def install(app: FastAPI, state: "BrokerState") -> None:
             return unauthorized()
         # the counts scan a window of history; they run on their own connection, off this loop
         rooms = state.service.visible_rooms(viewer(request))
-        page = await asyncio.to_thread(
-            usage.counts, state.paths.db, state.clock, rooms, request.query_params.get("offset")
-        )
+        page = await asyncio.to_thread(usage.counts, state.opened, rooms, request.query_params.get("offset"))
         return _ok(page)
 
     @app.post("/api/home/seen")

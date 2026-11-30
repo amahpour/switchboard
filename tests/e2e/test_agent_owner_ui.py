@@ -24,10 +24,10 @@ import httpx
 import pytest
 from conftest import InProcBroker, make_tmp_home, sanitize_env
 from fakes.fake_agent import FakeAgent
+from pg_suite import raw
 from playwright.sync_api import Browser, Page, expect
 from test_web_ui import PHASE_REPORTS, PHONE, UI
 
-from switchboard import db
 from switchboard.broker.auth import WebOrigin
 from switchboard.models import session_key
 
@@ -69,8 +69,8 @@ class Hosted:
         room = store.get_room(ROOM)
         assert room is not None
         member = next(m for m in store.members(room.id) if m.name == name)
-        with db.tx(store.con):
-            store.con.execute(
+        with store.tx():
+            raw(store).execute(
                 "UPDATE participants SET host=?, session_key=? WHERE id=?",
                 (device, session_key("test", device, name), member.participant_id),
             )

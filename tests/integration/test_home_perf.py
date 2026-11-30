@@ -12,9 +12,9 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
+import pytest
 from conftest import InProcBroker
 
-from switchboard import db
 from switchboard.broker import home
 from switchboard.models import session_key
 from switchboard.store import Store
@@ -35,10 +35,10 @@ def seed(b: InProcBroker) -> None:
     """50 rooms, three agents in each, 300 chat messages in each (one in ten names alice), and a review board
     with five open questions in every fifth room. Nobody reads, so every agent has its messages pending."""
     store = b.state.store
-    # One transaction for all of it. Every store write opens its own ``db.tx`` and nested ones join the outer,
-    # so without this the seed made about 16,000 commits, each a write to the WAL: 10 s was not enough for
-    # that on a loaded runner (the flake), and with it the seed takes a fraction of a second.
-    with db.tx(store.con):
+    # One transaction for all of it. Every store write opens its own ``Store.tx``, and nested ones join the
+    # outer, so without this the seed made about 16,000 commits, each a write to the WAL: 10 s was not
+    # enough for that on a loaded runner (the flake), and with it the seed takes a fraction of a second.
+    with store.tx():
         _plant(store)
 
 
@@ -69,6 +69,9 @@ def _plant(store: Store) -> None:
                 )
 
 
+# its bound is a share of one bulk read, which on Postgres is one round trip against home's several dozen
+# (DESIGN.md §4.3: a Postgres store's cost is its round trips, and the spike's third step isn't built)
+@pytest.mark.sqlite_only("a share of SQLite's in-process read; on Postgres each read is a round trip")
 def test_building_home_for_50_rooms_of_300_messages_stays_fast(tmp_home: Path) -> None:
     """The best of 15 builds is under ``MAX_SHARE`` of the best of 15 reads of every message in the setup,
     each build followed by a read so that noise on a busy runner falls on both,

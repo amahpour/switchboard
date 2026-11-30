@@ -1,6 +1,6 @@
 """The store's engine (DESIGN.md §4.1, #1024): the store URL, SQLite's connection made through one
-SQLAlchemy engine and unchanged by it, the seam ported statements run through, and the start that
-refuses a Postgres store until #1018 is done."""
+SQLAlchemy engine and unchanged by it, the seam ported statements run through, and the start, which opens a
+Postgres store since #1030 and says why when it can't."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
-from switchboard import db, schema, store_engine
+from switchboard import db, schema, store_engine, store_open
 from switchboard.broker import daemon
 from switchboard.broker.app import create_app
 from switchboard.config import Config
@@ -24,6 +24,7 @@ PG = "postgresql+psycopg://alice:s3cret-pw@db.example.com:5432/switchboard"
 
 
 # ------------------------------------------------------------------ the store URL
+@pytest.mark.sqlite_only("the default it checks is the one the Postgres run replaces (tests/pg_suite.py)")
 def test_the_default_store_url_is_the_homes_own_file(tmp_path: Path) -> None:
     """With nothing set, the store is ``sqlite:///`` and the home's switchboard.db, exactly the file a
     home has always had. Fails if the default names any other file or engine."""
@@ -67,39 +68,60 @@ def test_a_sqlite_store_is_only_the_homes_own_file(tmp_path: Path) -> None:
         store_engine.resolve(f"sqlite:///{tmp_path / 'other.db'}", tmp_path / "switchboard.db")
 
 
-def test_a_postgres_url_is_accepted_by_the_setting_and_refused_at_start(tmp_path: Path) -> None:
-    """The setting takes a Postgres URL (``postgresql://`` gets psycopg's driver), and the start refuses
-    it with the message: nobody runs a half-ported store. ``repr`` hides the password."""
+def test_a_postgres_url_is_accepted_by_the_setting_and_at_start(tmp_path: Path) -> None:
+    """The setting takes a Postgres URL (``postgresql://`` gets psycopg's driver), and since #1030 the start
+    takes it too. ``repr`` hides the password. Fails if the start still refuses a Postgres store."""
     assert store_engine.check_syntax(f" {PG} ") == PG
     store = store_engine.resolve(PG.replace("+psycopg", ""), tmp_path / "switchboard.db")
     assert (store.backend, store.url, store.path) == ("postgresql", PG, None)
     assert "s3cret" not in repr(store)
-    with pytest.raises(store_engine.StoreURLError) as e:
-        store_engine.check_start(PG, tmp_path / "switchboard.db")
-    assert str(e.value) == store_engine.NOT_SUPPORTED_YET
-    assert "not supported yet (#1018)" in str(e.value)
+    assert store_engine.check_start(PG, tmp_path / "switchboard.db") == store
 
 
-def test_the_broker_refuses_a_postgres_store_before_it_touches_the_home(
+# a Postgres server nobody listens for: port 1 on loopback refuses at once
+UNREACHABLE = "postgresql+psycopg://alice:s3cret-pw@127.0.0.1:1/switchboard?connect_timeout=2"
+
+
+def test_a_postgres_store_the_broker_cant_reach_stops_its_start(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """``switchboard start`` with a Postgres store_url stops with the message on stderr (what
-    ``start`` shows) and never creates the SQLite file. Fails if the start opens a store anyway."""
+    """``switchboard start`` with a Postgres store it can't open stops with the reason on stderr (what
+    ``start`` shows): the driver's own line, or the extra to install when psycopg is missing. It never
+    repeats the password and never makes a SQLite file instead. Fails if the start falls back to SQLite
+    or a refusal leaks the URL."""
     paths = Paths.from_home(tmp_path / "home")
-    assert daemon.run_foreground(paths, Config(store_url=PG), port=0, announce=False) == 1
+    assert daemon.run_foreground(paths, Config(store_url=UNREACHABLE), port=0, announce=False) == 1
     err = capsys.readouterr().err
-    assert store_engine.NOT_SUPPORTED_YET in err
+    assert "can't open the Postgres store" in err or store_open.DRIVER_MISSING in err
     assert "s3cret" not in err
     assert not paths.db.exists()
 
 
-def test_an_app_with_a_postgres_store_refuses_to_start(tmp_path: Path) -> None:
-    """The app's lifespan checks too (an in-process broker never goes through ``run_foreground``)."""
+def test_a_missing_driver_says_which_extra_to_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A SQLite install has no psycopg (it comes with ``switchboard-chat[postgres]``): the start says so
+    by name. Fails if the ImportError reaches the person as a traceback."""
+
+    def no_driver(store: object, **kwargs: object) -> None:
+        raise ModuleNotFoundError("No module named 'psycopg'")
+
+    monkeypatch.setattr(store_engine, "postgres_engine", no_driver)
     paths = Paths.from_home(tmp_path / "home")
-    app = create_app(paths, Config(store_url=PG), test_mode=True, port=0)
-    with pytest.raises(store_engine.StoreURLError, match="not supported yet"):
+    assert daemon.run_foreground(paths, Config(store_url=PG), port=0, announce=False) == 1
+    assert store_open.DRIVER_MISSING in capsys.readouterr().err
+    assert not paths.db.exists()
+
+
+def test_an_app_with_a_postgres_store_it_cant_reach_fails_its_start(tmp_path: Path) -> None:
+    """The app's lifespan opens the store itself (an in-process broker never goes through
+    ``run_foreground``): an unreachable Postgres fails the start, and no SQLite file is made instead."""
+    paths = Paths.from_home(tmp_path / "home")
+    app = create_app(paths, Config(store_url=UNREACHABLE), test_mode=True, port=0)
+    with pytest.raises(store_engine.StoreURLError) as e:
         with TestClient(app):
             pass
+    assert "s3cret" not in str(e.value)
     assert not paths.db.exists()
 
 
@@ -235,13 +257,14 @@ def test_the_metadata_matches_sqlites_schema(tmp_path: Path) -> None:
         con.close()
 
 
-# ------------------------------------------------------------------ Postgres, until it is ported
-def test_an_unported_store_call_on_postgres_fails_by_name() -> None:
-    """On Postgres ``Store.con`` refuses every use and says which, so a statement not yet ported
-    never runs SQLite's SQL there. Fails if ``Unported`` let a call through."""
+# ------------------------------------------------------------------ Postgres
+def test_a_sqlite_only_store_call_on_postgres_fails_by_name() -> None:
+    """On Postgres ``Store.con`` refuses every use and says which, so a SQLite-only call that slipped past
+    its guard never runs SQLite's SQL there. Fails if ``Unported`` let a call through."""
     con = store_engine.Unported()
     with pytest.raises(
-        NotImplementedError, match=r"not ported to Postgres yet \(#1018\).*Store\.con\.execute"
+        NotImplementedError,
+        match=r"runs only on SQLite, not on a Postgres store \(#1030\).*Store\.con\.execute",
     ):
         con.execute("SELECT 1")
     with pytest.raises(NotImplementedError, match="in_transaction"):
@@ -259,7 +282,9 @@ def test_a_postgres_row_reads_by_name_and_position() -> None:
 
 def test_a_postgres_engine_is_only_for_a_postgres_url(tmp_path: Path) -> None:
     with pytest.raises(ValueError):
-        store_engine.postgres_engine(store_engine.resolve("", tmp_path / "switchboard.db"))
+        store_engine.postgres_engine(
+            store_engine.resolve(f"sqlite:///{tmp_path}/switchboard.db", tmp_path / "switchboard.db")
+        )
 
 
 @pytest.mark.postgres

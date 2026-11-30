@@ -162,9 +162,16 @@ def cmd_start(args: argparse.Namespace) -> int:
 
 def cmd_backup(args: argparse.Namespace) -> int:
     from switchboard import backup
+    from switchboard.config import ConfigError, load
 
+    paths = _paths(args)
     try:
-        dest = backup.create(_paths(args), args.archive)
+        store_url = load(paths).store_url  # a Postgres store is refused, never its old SQLite file archived
+    except ConfigError as e:
+        print(f"switchboard: {e}", file=sys.stderr)
+        return EXIT_ERR
+    try:
+        dest = backup.create(paths, args.archive, store_url=store_url)
     except backup.BackupError as e:
         print(f"switchboard: {e}", file=sys.stderr)
         return EXIT_ERR
@@ -189,7 +196,11 @@ def cmd_restore(args: argparse.Namespace) -> int:
         return EXIT_ERR
     try:
         result = backup.restore(
-            paths, args.archive, hostname=hostname, from_another_server=args.from_another_server
+            paths,
+            args.archive,
+            hostname=hostname,
+            from_another_server=args.from_another_server,
+            store_url=cfg.store_url,
         )
     except backup.BackupError as e:
         print(f"switchboard: {e}", file=sys.stderr)
@@ -495,17 +506,24 @@ def cmd_report(args: argparse.Namespace) -> int:
     """What happened in a room (DESIGN.md §12.6), read from the database (read-only)."""
     import sqlite3
 
-    from switchboard import report
+    from switchboard import db, report, store_engine, store_open
+    from switchboard.config import ConfigError, load
 
     now = time.time()
+    paths = _paths(args)
     try:
         since = report.parse_window(args.since, args.last, now)
-        con = report.open_ro(_paths(args).db)
-        try:
-            rep = report.build(con, args.room, since=since, now=now)
-        finally:
-            con.close()
-    except report.ReportError as e:
+        store = store_engine.resolve(load(paths).store_url, paths.db)
+        if store.backend == store_engine.POSTGRES:  # its SELECTs on the home's Postgres store (§4.4)
+            with store_open.postgres_reader(store) as pg:
+                rep = report.build(pg, args.room, since=since, now=now)
+        else:
+            con = report.open_ro(paths.db)
+            try:
+                rep = report.build(con, args.room, since=since, now=now)
+            finally:
+                con.close()
+    except (report.ReportError, ConfigError, store_engine.StoreURLError, db.SchemaError) as e:
         print(f"switchboard: {e}", file=sys.stderr)
         return EXIT_ERR
     except sqlite3.Error as e:  # e.g. "database is locked" after the timeout, or an unexpected schema

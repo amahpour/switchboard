@@ -17,17 +17,15 @@ import httpx
 import pytest
 from conftest import InProcBroker, SubprocBroker
 from fakes.fake_agent import FakeAgent, ids_in
+from pg_suite import home_store, raw
 from test_agents_http import EXIT_FIX, THREAD_A, THREAD_B, Codex, make_token, sse_result, status
 from test_agents_http_claude import SESSION_1, Claude
 from test_agents_http_cursor import SID_A, invoke
 from test_agents_http_wake import claude_hook, joined_claude, listen, parked, participant, until
 
-from switchboard import db
 from switchboard.broker import agent_tokens
 from switchboard.broker.agent_http import REOPEN_IDLE_S
-from switchboard.clock import SystemClock
 from switchboard.config import Config
-from switchboard.store import Store
 
 
 async def test_shutdown_posts_accepted_queued_says_once_in_order(tmp_home: Path) -> None:
@@ -106,7 +104,14 @@ async def test_restart_answers_open_wait_and_preserves_queued_wake(tmp_home: Pat
         b.stop()
 
 
-@pytest.mark.parametrize("ending", ["leave", "close", "delete"])
+@pytest.mark.parametrize(
+    "ending",
+    [
+        "leave",
+        "close",
+        pytest.param("delete", marks=pytest.mark.sqlite_only("a delete backs up SQLite's file (§28.6)")),
+    ],
+)
 async def test_shutdown_discards_queued_says_whose_membership_ended(
     broker: InProcBroker, ending: str
 ) -> None:
@@ -131,9 +136,11 @@ async def test_shutdown_discards_queued_says_whose_membership_ended(
     assert not state.agents._say_timers and not state.agents._queued_says
     assert (
         broker.on_loop(
-            lambda: broker.state.store.con.execute(
-                "SELECT COUNT(*) FROM messages WHERE text='cancelled post'"
-            ).fetchone()[0]
+            lambda: (
+                raw(broker.state.store)
+                .execute("SELECT COUNT(*) FROM messages WHERE text='cancelled post'")
+                .fetchone()[0]
+            )
         )
         == 0
     )
@@ -253,9 +260,7 @@ async def test_sigterm_answers_wait_and_posts_queued_say(subproc_broker: Subproc
         try:
             # Opening a wait changes this session to idle/sink in the same synchronous
             # engine call that registers its future. Read that event, never sleep "by now".
-            con = db.connect(b.paths.db, readonly=True)
-            try:
-                store = Store(con, SystemClock())
+            with home_store(b.paths.db, readonly=True) as store:
                 deadline = time.monotonic() + 5
                 while True:
                     participant = store.find_participant("test", "test:signal")
@@ -267,8 +272,6 @@ async def test_sigterm_answers_wait_and_posts_queued_say(subproc_broker: Subproc
                         break
                     assert time.monotonic() < deadline, "wait never opened"
                     await asyncio.sleep(0.01)
-            finally:
-                con.close()
             assert b.proc is not None
             b.proc.send_signal(signal.SIGTERM)
             result = await asyncio.wait_for(waiting, 5)
@@ -278,14 +281,10 @@ async def test_sigterm_answers_wait_and_posts_queued_say(subproc_broker: Subproc
             if not waiting.done():
                 waiting.cancel()
             await asyncio.gather(waiting, return_exceptions=True)
-    con = db.connect(b.paths.db, readonly=True)
-    try:
-        store = Store(con, SystemClock())
+    with home_store(b.paths.db, readonly=True) as store:
         room = store.get_room("#build")
         assert room is not None
         assert [m.text for m in store.history(room.id) if m.kind == "chat"] == ["first", "second"]
-    finally:
-        con.close()
 
 
 @pytest.mark.parametrize("approval", ["none", "before", "after"])
@@ -1033,9 +1032,11 @@ def test_a_revoke_during_an_initialize_leaves_no_record(broker: InProcBroker) ->
         auth.app = real
     assert r.status_code == 200, r.text  # the library answered: only what is kept is refused
     count = broker.on_loop(
-        lambda: broker.state.store.con.execute(
-            "SELECT COUNT(*) FROM mcp_sessions WHERE token_id=?", (row.id,)
-        ).fetchone()[0]
+        lambda: (
+            raw(broker.state.store)
+            .execute("SELECT COUNT(*) FROM mcp_sessions WHERE token_id=?", (row.id,))
+            .fetchone()[0]
+        )
     )
     assert count == 0
 

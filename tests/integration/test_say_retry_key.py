@@ -138,6 +138,7 @@ async def test_invalid_keys_refuse_without_echoing_or_posting(build: InProcBroke
 
 
 @pytest.mark.parametrize("build", [3600], indirect=True)
+@pytest.mark.sqlite_only("deleting a room takes a verified backup of SQLite's file first (§28.6)")
 async def test_deleted_room_cannot_pass_receipts_or_queued_keys_to_a_new_room(
     build: InProcBroker,
 ) -> None:

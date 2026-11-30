@@ -13,6 +13,7 @@ from typing import Any
 import httpx
 import pytest
 from conftest import FakeClock, InProcBroker
+from pg_suite import raw
 from test_agents_http import make_token
 from test_agents_http_claude import DISCOVER, HOOK, SESSION_1, SESSION_2, Claude
 from test_agents_http_wake import (
@@ -79,7 +80,9 @@ def test_a_signed_in_request_that_carries_a_key_hash_claims_the_key(build: InPro
     row, tok = stored(build)
     assert (row.key_hash, row.session_id, tok.device) == (listener_keys.key_hash(KEY), None, "laptop")
     assert KEY not in json.dumps(
-        build.on_loop(lambda: [dict(r) for r in build.state.store.con.execute("SELECT * FROM listener_keys")])
+        build.on_loop(
+            lambda: [dict(r) for r in raw(build.state.store).execute("SELECT * FROM listener_keys")]
+        )
     )
 
 
@@ -130,7 +133,7 @@ def test_only_a_sha256_in_hex_is_taken_as_a_key_hash(build: InProcBroker, bad: s
     assert r.status_code == 200
     assert (
         build.on_loop(
-            lambda: build.state.store.con.execute("SELECT COUNT(*) FROM listener_keys").fetchone()[0]
+            lambda: raw(build.state.store).execute("SELECT COUNT(*) FROM listener_keys").fetchone()[0]
         )
         == 0
     )

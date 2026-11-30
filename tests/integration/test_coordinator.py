@@ -14,6 +14,7 @@ import pytest
 from conftest import InProcBroker
 from fakes.fake_agent import FakeAgent
 from fakes.fake_joinly import FakeJoinly
+from pg_suite import stored_bytes
 from test_meetings import SECRET, ZOOM, notices, wait_until
 from test_name_resume import (
     RESTARTED,
@@ -264,10 +265,7 @@ async def test_a_coordinators_call_link_is_in_no_reply_notice_event_log_or_datab
     blob = json.dumps(replies) + notices(b)
     blob += json.dumps([e.data for e in b.on_loop(lambda: b.state.store.recent_events(limit=500))])
     assert "lead-1 for alice is joining a" in notices(b)
-    db_bytes = Path(b.paths.db).read_bytes()
-    wal = Path(str(b.paths.db) + "-wal")
-    if wal.exists():
-        db_bytes += wal.read_bytes()
+    db_bytes = stored_bytes(b.paths.db)
     for needle in (SECRET, "123456789", "zoom.us", "example.com/j/1"):
         assert needle not in blob, needle
         assert needle.encode() not in db_bytes, needle

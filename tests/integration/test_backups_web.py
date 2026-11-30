@@ -17,6 +17,10 @@ from switchboard import backup
 from switchboard.broker.auth import sha256_hex
 from switchboard.broker.hub import WsSubscriber
 
+pytestmark = pytest.mark.sqlite_only(
+    "the admin's backups archive SQLite's file (§57); a Postgres store refuses them"
+)
+
 pytest_plugins = ("test_people",)
 
 

@@ -34,12 +34,13 @@ ENV UV_PYTHON=/usr/local/bin/python3.13 UV_PYTHON_DOWNLOADS=never UV_COMPILE_BYT
 WORKDIR /src
 # the locked dependencies first: this layer is reused until uv.lock changes
 COPY pyproject.toml uv.lock .python-version README.md LICENSE ./
+# with the postgres extra (psycopg 3, #1030): the image can run on a Postgres store as well as its SQLite file
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-dev --no-install-project
+    uv sync --frozen --no-dev --extra postgres --no-install-project
 # then switchboard itself: a wheel, installed non-editable
 COPY src ./src
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-dev --no-editable \
+    uv sync --frozen --no-dev --extra postgres --no-editable \
  && /opt/switchboard/bin/switchboard --version
 
 # ---------------------------------------------------------------- runtime

@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 from datetime import datetime, timedelta
 
+from pg_suite import raw
 from playwright.sync_api import Page
 from test_meetings_ui import (
     PHONE,
@@ -71,7 +72,7 @@ def _plant(
                 text=text,
                 sender_harness="claude" if kind == "agent" else None,
             )
-            store.con.execute("UPDATE messages SET ts=? WHERE id=?", (base + at, m.id))
+            raw(store).execute("UPDATE messages SET ts=? WHERE id=?", (base + at, m.id))
             ids[text] = m.id
         broker.state.service.publish_settings(r.id)
 

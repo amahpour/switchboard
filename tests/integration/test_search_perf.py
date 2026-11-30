@@ -15,6 +15,7 @@ import statistics
 import time
 from pathlib import Path
 
+import pytest
 from conftest import InProcBroker
 
 from switchboard.broker import search as search_api
@@ -22,6 +23,8 @@ from switchboard.broker import search as search_api
 ROOMS, PER_ROOM = 100, 1000  # 100,000 lines
 MAX_SHARE = 0.5
 RARE, COMMON = "zebrafish", "upload"
+# the seed is SQLite's own bulk insert, and the plans read are SQLite's (FTS5, §58)
+pytestmark = pytest.mark.sqlite_only("SQLite's FTS5 plans and bulk seed (§58)")
 
 
 def seed(b: InProcBroker) -> None:

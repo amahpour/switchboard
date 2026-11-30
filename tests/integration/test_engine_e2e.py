@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 from conftest import InProcBroker
 from fakes.fake_agent import FakeAgent, ids_in
+from pg_suite import raw_db
 
 from switchboard.config import Config
 
@@ -37,7 +38,7 @@ def say(b: InProcBroker, text: str) -> int:
 
 
 def q(b: InProcBroker, sql: str, *args: Any) -> list[sqlite3.Row]:
-    con = sqlite3.connect(f"file:{b.paths.db}?mode=ro", uri=True, timeout=5)
+    con = raw_db(b.paths.db, readonly=True)
     try:
         return con.execute(sql, args).fetchall()
     finally:

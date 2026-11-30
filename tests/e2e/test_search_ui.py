@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 from conftest import PHASE_REPORTS, sanitize_env
+from pg_suite import raw
 from playwright.sync_api import Browser, Page, expect
 from test_web_ui import PHONE, UI, no_horizontal_scroll
 from ui_world import UIWorld
@@ -72,7 +73,7 @@ def seed(world: UIWorld) -> dict[str, int]:
                 text=text,
                 sender_harness=harness,
             )
-            store.con.execute("UPDATE messages SET ts=? WHERE id=?", (ts, m.id))
+            raw(store).execute("UPDATE messages SET ts=? WHERE id=?", (ts, m.id))
             ids[key] = m.id
 
         base = 1_790_000_000.0

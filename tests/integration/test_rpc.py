@@ -236,6 +236,7 @@ def test_login_refusal_texts(tmp_home: Path) -> None:
         b.stop()
 
 
+@pytest.mark.sqlite_only("deleting a room takes a verified backup of SQLite's file first (§28.6)")
 def test_room_delete_params_and_room_list_closed(broker: InProcBroker) -> None:
     """room.delete without the plan's pin is refused; room.list reports closed rooms."""
     with pytest.raises(RpcError) as e:
