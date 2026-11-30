@@ -230,8 +230,9 @@ class Engine:
         return [self.cfg.human_name] + [p.name for p in self.store.people()]
 
     def _closer(self) -> str:
-        """Who an agent is told closed its room: the owner's name with no people on the broker, else "your user",
-        since the person who closed it isn't kept here and the configured name may be someone else (#1067)."""
+        """Who an agent is told closed its room: the owner's name with no people on the broker, else
+        "your user", since the person who closed it isn't kept here and the configured name may be
+        someone else (#1067)."""
         return "your user" if self.store.people() else self.cfg.human_name
 
     def _whose(self) -> str:

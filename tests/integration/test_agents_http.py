@@ -398,7 +398,7 @@ def test_a_join_names_the_rooms_one_person_as_who_does(hosted: InProcBroker) -> 
     name is the admin's, and a public room of a broker with one person. The join text names the same
     person as who(). Fails if the join falls back to the broker's configured name when the room has
     exactly one person."""
-    from test_people import ADMIN_PW, join_as_bob, set_up
+    from test_people import join_as_bob, set_up
 
     admin = set_up(hosted)
     bob = join_as_bob(hosted, admin)
@@ -436,7 +436,7 @@ def test_a_closed_room_is_not_blamed_on_the_configured_name_with_people(hosted: 
     """#1067: on a broker with people, the notice who closed a room isn't kept, and the configured name may
     be another person than the closer: the join error says "your user". A desktop's keeps the name
     (tests/integration/test_room_close.py). Fails if the error names ``cfg.human_name``."""
-    from test_people import ADMIN_PW, join_as_bob, set_up
+    from test_people import join_as_bob, set_up
 
     admin = set_up(hosted)
     bob = join_as_bob(hosted, admin)

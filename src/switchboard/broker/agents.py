@@ -781,8 +781,9 @@ class AgentService:
         return {"room": room.name, "text": f"[switchboard] you left {room.name}."}
 
     def _closer(self) -> str:
-        """Who an agent is told closed a room: the owner's name on a broker with no people (a desktop), else
-        "your user", since the notice's actor isn't kept and the configured name may be another person (#1067)."""
+        """Who an agent is told closed a room: the owner's name on a broker with no people (a desktop),
+        else "your user", since the notice's actor isn't kept and the configured name may be another
+        person (#1067)."""
         return "your user" if self.store.people() else self.cfg.human_name
 
     def who(self, conn: "HttpConn", params: dict[str, Any]) -> dict[str, Any]:
