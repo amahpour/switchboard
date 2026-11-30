@@ -375,6 +375,9 @@ class Member:
     # a cloud agent its Claude routine wakes (§49.17, #1060): ``{at, ok, result, broken}`` of its last fire
     # (``at`` None before the first); None for every other member
     routine: dict[str, Any] | None = None
+    # the avatar a cloud agent shows in place of the cloud tile (#1072): a harness's slot, from where its
+    # token's connector sign-in answered; None for every other member. A picture only
+    avatar: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

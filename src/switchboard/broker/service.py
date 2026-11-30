@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from switchboard import __version__, build_info, db, plugin_versions, store_engine
-from switchboard.broker import catchup
+from switchboard.broker import catchup, cloud_agents
 from switchboard.broker import commands as cmds
 from switchboard.broker.commands import Actor, CommandError
 from switchboard.broker.hub import Hub
@@ -192,6 +192,13 @@ def pin_dict(p: Pin) -> dict[str, Any]:
 
 
 def member_dict(m: Member) -> dict[str, Any]:
+    d = _member_dict(m)
+    if m.avatar:  # present only when set, so every other member's frame is as it was (#1072)
+        d["avatar"] = m.avatar
+    return d
+
+
+def _member_dict(m: Member) -> dict[str, Any]:
     return {
         "name": m.name,
         "harness": m.harness,
@@ -385,7 +392,18 @@ class RoomService:
 
     # ------------------------------------------------------ pinned decisions (#292, §48)
     def pins_payload(self, room: Room) -> list[dict[str, Any]]:
-        return [pin_dict(p) for p in self.store.pins(room.id)]
+        pins = self.store.pins(room.id)
+        cloud = cloud_agents.HARNESS
+        avatars = self.avatars_of(
+            p.message.sender_membership_id for p in pins if p.message.sender_harness == cloud
+        )
+        out = []
+        for p in pins:
+            d = pin_dict(p)
+            if p.message.sender_membership_id in avatars:
+                d["avatar"] = avatars[p.message.sender_membership_id]
+            out.append(d)
+        return out
 
     def pin_message(self, room: Room, message_id: int, by: str) -> tuple[bool, Message]:
         """Pin a chat message of ``room`` (a person's call: only ``/pin`` reaches this, and an
@@ -706,12 +724,27 @@ class RoomService:
             )
         return out
 
+    def avatars_of(self, membership_ids: Iterable[int | None]) -> dict[int, str]:
+        """The avatar a cloud agent shows in place of the cloud tile (#1072, §29.11), by membership: where
+        its token's connector sign-in answered, through the one table in ``cloud_agents``. Never from what the
+        agent sent. Only cloud agents' memberships are asked about; the rest get no entry."""
+        hosts = self.store.cloud_signed_in_from([i for i in membership_ids if i is not None])
+        return {i: a for i, h in hosts.items() if (a := cloud_agents.avatar_for(h))}
+
     def message_frame(self, m: Message) -> dict[str, Any]:
-        return with_files(message_dict(m), self.store.files_for_message(m.id))
+        return self.message_frames([m])[0]
 
     def message_frames(self, msgs: list[Message]) -> list[dict[str, Any]]:
         grouped = self.store.files_by_message([m.id for m in msgs])
-        return [with_files(message_dict(m), grouped.get(m.id, [])) for m in msgs]
+        cloud = [m.sender_membership_id for m in msgs if m.sender_harness == cloud_agents.HARNESS]
+        avatars = self.avatars_of(cloud) if cloud else {}
+        out = []
+        for m in msgs:
+            d = with_files(message_dict(m), grouped.get(m.id, []))
+            if m.sender_membership_id in avatars:
+                d["avatar"] = avatars[m.sender_membership_id]
+            out.append(d)
+        return out
 
     def history(self, name: str, after: int | None = None, limit: int = 100) -> list[dict[str, Any]]:
         room = self.room(name)
@@ -789,7 +822,9 @@ class RoomService:
         room = self.store.room_by_id(room_id)
         owners: dict[str, str | None] = {}
         rows = []
-        for m in self.store.members(room_id):
+        members = self.store.members(room_id)
+        avatars = self.avatars_of(m.membership_id for m in members if m.harness == cloud_agents.HARNESS)
+        for m in members:
             if m.host not in owners:
                 owners[m.host] = self.agent_owner(m.host, room)
             rows.append(
@@ -798,6 +833,7 @@ class RoomService:
                     claims=tuple(by_member.get(m.membership_id, ())),
                     owner=owners[m.host],
                     routine=self.routine_status(m.participant_id) if m.harness == "cloud" else None,
+                    avatar=avatars.get(m.membership_id),
                     **self.plugin_fields(m.participant_id, m.harness),
                 )
             )

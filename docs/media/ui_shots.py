@@ -66,6 +66,8 @@ grok-{members,inspector}-{light,dark} and grok-members-phone-light (a Grok Build
 Inspector, #851; ``--only grok``),
 wakechips-{before,after}-{fresh,capped}-{light,dark,phone-light} (the header with and without the two wake
 limits, #965; ``--only wake_chips``, ``SB_WAKE_CHIPS=before`` on the commit before),
+cloud-avatar-{built-in,upload}-{light,dark,phone-light} (a Claude cloud agent beside one made in Settings,
+without and with an uploaded Claude icon, #1072; ``--only cloud_avatar``),
 opencode-avatar-{log,members}-phone-light, closed-light, inspector-light, inspector-claude-{light,dark,phone-light} (Claude Code's
 bubble with its name written under it, #62), inspector-device-light, inspector-dark-parked,
 room-rename-before-{light,dark,phone-light}, room-rename-after-{light,dark,phone-light} (#316),
@@ -485,6 +487,121 @@ def shoot_opencode_avatar(browser: Any, out: Path, world: Any, stem: str = "open
     world.agent_say("#opencode", "open-1", "Parser done: tests pass.", reply_to=first)
     world.set_member_harness("#opencode", "open-1", "opencode")
     shoot_opencode_room(browser, out, world.broker, stem)
+
+
+def shoot_cloud_avatar(browser: Any, out: Path, world: Any) -> None:
+    """#1072: a room with two cloud agents, ``claude-chat`` on a token Claude's connector signed in to
+    (``claude.ai``) and ``typed-chat`` on one made in Settings. Members and the log without and with an
+    uploaded Claude icon (drawn in ``badge``, nobody's logo): ``cloud-avatar-{built-in,upload}-{light,dark}``
+    on a desktop and ``-phone-light`` (the log), and Home's agent rows
+    ``cloud-avatar-home-{light,dark,phone-light}``. The upload is reset after."""
+    from pg_suite import raw
+    from playwright.sync_api import expect
+    from ui_world import wait_js
+
+    from switchboard.broker import agent_tokens, cloud_agents
+    from switchboard.models import session_key
+
+    b, web = world.broker, world.web
+    world.create_room("#cloud")
+    world.add_agents("#cloud", ("claude-chat", "typed-chat"))
+    for name, text in (
+        ("claude-chat", "I read the plan. Starting on the parser."),
+        ("typed-chat", "On it too."),
+    ):
+        world.agent_say("#cloud", name, text)
+    b.on_loop(cloud_agents.set_enabled, b.state, True, "alice")
+    signed = b.on_loop(
+        lambda: agent_tokens.make_signin(
+            b.state, None, "claude-chat", "alice", "Claude", signed_in_from="claude.ai"
+        )
+    )
+    typed = b.on_loop(lambda: agent_tokens.make(b.state, None, "typed-chat", "alice", cloud=True))
+
+    def rewrite() -> None:
+        s = b.state.store
+        for name, made in (("claude-chat", signed), ("typed-chat", typed)):
+            member = s.find_member(s.get_room("#cloud").id, name)
+            key = session_key("cloud", "", f"token-{made['id']}:{name}")
+            with s.tx():
+                raw(s).execute(
+                    "UPDATE participants SET harness='cloud', session_key=?, tier='cloud', tier_note='pull only'"
+                    " WHERE id=?",
+                    (key, member.participant_id),
+                )
+                raw(s).execute(
+                    "UPDATE messages SET sender_harness='cloud' WHERE sender_membership_id=?",
+                    (member.membership_id,),
+                )
+        b.state.hub.members_changed("#cloud")
+
+    b.on_loop(rewrite)
+    base = {"timezone_id": "UTC", "locale": "en-US"}
+    headers = {"Origin": b.origin, "X-Switchboard": "1", "Content-Type": "image/png"}
+
+    def room_shots(stem: str) -> None:
+        for size, scheme, tag in (
+            (DESKTOP, "light", "light"),
+            (DESKTOP, "dark", "dark"),
+            (PHONE, "light", "phone-light"),
+        ):
+            ctx = browser.new_context(**base, **size, color_scheme=scheme)
+            ctx.set_default_timeout(WAIT_MS)
+            try:
+                page = ctx.new_page()
+                sign_in(page, b)
+                tab = page.locator('#tabs .room[data-room="#cloud"]')
+                if not tab.is_visible():
+                    page.click("#rooms-toggle")
+                tab.click()
+                expect(page.locator("#room-title")).to_have_text("cloud", timeout=WAIT_MS)
+                if page.locator("#app.nav-open").count():
+                    page.keyboard.press("Escape")
+                wait_js(
+                    page,
+                    "() => document.querySelectorAll('#log .line.k-chat').length >= 2",
+                    timeout_ms=WAIT_MS,
+                )
+                expect(page.locator("#buddy-list .member")).to_have_count(2, timeout=WAIT_MS)
+                shot(page, out, f"{stem}-{tag}.png")
+            finally:
+                ctx.close()
+
+    def home_shots(stem: str) -> None:
+        for size, scheme, tag in (
+            (DESKTOP, "light", "light"),
+            (DESKTOP, "dark", "dark"),
+            (PHONE, "light", "phone-light"),
+        ):
+            ctx = browser.new_context(**base, **size, color_scheme=scheme)
+            ctx.set_default_timeout(WAIT_MS)
+            try:
+                page = ctx.new_page()
+                sign_in(page, b)
+                if not page.locator("#home-nav").is_visible():
+                    page.click("#rooms-toggle")
+                page.click("#home-nav")
+                if page.locator("#app.nav-open").count():
+                    page.keyboard.press("Escape")
+                typed_row = page.locator("#home .agent-row", has_text="typed-chat")
+                expect(typed_row).to_have_count(1, timeout=WAIT_MS)
+                page.locator("#home .agent-row", has_text="claude-chat").scroll_into_view_if_needed()
+                shot(page, out, f"{stem}-{tag}.png")
+            finally:
+                ctx.close()
+
+    room_shots("cloud-avatar-built-in")
+    home_shots("cloud-avatar-home")
+    for scheme, args in (
+        ("light", ((250, 215, 190), (200, 95, 60), "bars")),
+        ("dark", ((70, 40, 30), (30, 16, 12), "bars")),
+    ):
+        r = web.put(f"/api/agent-icons/claude/{scheme}", content=badge(*args), headers=headers)
+        assert r.status_code == 200, r.text
+    try:
+        room_shots("cloud-avatar-upload")
+    finally:
+        web.delete("/api/agent-icons/claude", headers=b.write_headers())
 
 
 def shoot_grok(browser: Any, out: Path, world: Any) -> None:
@@ -5484,6 +5601,7 @@ def shoot_room_filters(browser: Any, out: Path, world: Any) -> None:
 
 
 ONLY: dict[str, Any] = {
+    "cloud_avatar": shoot_cloud_avatar,
     "agents": shoot_agents,
     "redact": shoot_redact,
     "backups": shoot_backups,

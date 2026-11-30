@@ -862,6 +862,25 @@ CLOUD_AGENTS_OF = text(
 )
 
 
+# the cloud sessions behind some memberships (#1072): the key names the token
+MEMBERSHIP_CLOUD_KEYS = (
+    "SELECT m.id AS membership_id, p.session_key AS session_key FROM memberships m"
+    " JOIN participants p ON p.id=m.participant_id WHERE p.harness='cloud' AND m.id IN ({ids})"
+)
+# the same by room, for what is named and not numbered (search hits, the usage page): newest membership last
+ROOM_CLOUD_KEYS = (
+    "SELECT m.room_id AS room_id, m.screen_name AS name, p.session_key AS session_key FROM memberships m"
+    " JOIN participants p ON p.id=m.participant_id WHERE p.harness='cloud' AND m.room_id IN ({ids})"
+    " ORDER BY m.id"
+)
+# the connector sign-in's host of several tokens at once (#1072)
+TOKENS_SIGNED_IN_FROM = (
+    "SELECT id, signed_in_from FROM agent_tokens WHERE cloud=1 AND signed_in_from IS NOT NULL"
+    " AND id IN ({ids})"
+)
+_CLOUD_KEY_TOKEN = re.compile(r":token-([1-9][0-9]{0,17}):")  # ``adapters.cloud.TOKEN_SESSION_RE``'s token id
+
+
 def _participant_values(fields: dict[str, Any]) -> dict[str, Any]:
     """A participant's fields as binds: a flag is the 0 or 1 its column holds (SQLite stored a bool as
     that already; Postgres's BIGINT column refuses a boolean)."""
@@ -4305,6 +4324,51 @@ class Store:
             )
             agent["rooms"].append(str(r["room"]))
         return sorted(out.values(), key=lambda a: a["name"])
+
+    def cloud_signed_in_from(self, membership_ids: Sequence[int]) -> dict[int, str]:
+        """Where the connector sign-in answered, for the cloud agents among these memberships (#1072): the
+        ``signed_in_from`` of the token each one's session key names. A membership with none (a token made in
+        Settings, a token gone) is left out."""
+        ids = sorted(set(membership_ids))
+        keys: dict[int, int] = {}
+        for at in range(0, len(ids), FILES_BY_MESSAGE_CHUNK):
+            part = ids[at : at + FILES_BY_MESSAGE_CHUNK]
+            sql = text(MEMBERSHIP_CLOUD_KEYS.format(ids=", ".join(f":m{i}" for i in range(len(part)))))
+            for r in self.sql.all(sql, {f"m{i}": m for i, m in enumerate(part)}):
+                got = _CLOUD_KEY_TOKEN.search(str(r["session_key"]))
+                if got:
+                    keys[int(r["membership_id"])] = int(got.group(1))
+        hosts = self._tokens_signed_in_from(set(keys.values()))
+        return {m: hosts[t] for m, t in keys.items() if t in hosts}
+
+    def cloud_signed_in_from_by_name(self, room_ids: Sequence[int]) -> dict[tuple[int, str], str]:
+        """``cloud_signed_in_from`` for what carries a room and a name, not a membership id (a search hit, a
+        usage row), keyed ``(room id, lower-cased name)``; the newest membership of a name wins (#1072)."""
+        ids = sorted(set(_room_ids(room_ids)))
+        keys: dict[tuple[int, str], int] = {}
+        for at in range(0, len(ids), FILES_BY_MESSAGE_CHUNK):
+            part = ids[at : at + FILES_BY_MESSAGE_CHUNK]
+            sql = text(ROOM_CLOUD_KEYS.format(ids=", ".join(f":m{i}" for i in range(len(part)))))
+            for r in self.sql.all(sql, {f"m{i}": m for i, m in enumerate(part)}):
+                got = _CLOUD_KEY_TOKEN.search(str(r["session_key"]))
+                key = (int(r["room_id"]), str(r["name"]).casefold())
+                if got:
+                    keys[key] = int(got.group(1))
+                else:
+                    keys.pop(key, None)
+        hosts = self._tokens_signed_in_from(set(keys.values()))
+        return {k: hosts[t] for k, t in keys.items() if t in hosts}
+
+    def _tokens_signed_in_from(self, token_ids: set[int]) -> dict[int, str]:
+        """The connector sign-in host of each cloud token among ``token_ids``, one chunk a query."""
+        ids = sorted(token_ids)
+        hosts: dict[int, str] = {}
+        for at in range(0, len(ids), FILES_BY_MESSAGE_CHUNK):
+            part = ids[at : at + FILES_BY_MESSAGE_CHUNK]
+            sql = text(TOKENS_SIGNED_IN_FROM.format(ids=", ".join(f":t{i}" for i in range(len(part)))))
+            for r in self.sql.all(sql, {f"t{i}": t for i, t in enumerate(part)}):
+                hosts[int(r["id"])] = str(r["signed_in_from"])
+        return hosts
 
     def upsert_participant(self, harness: str, session_key: str, **fields: Any) -> Participant:
         """Create the participant, or refresh an existing one (and re-activate it)."""

@@ -41,6 +41,38 @@ NO_WAIT = (
     "a cloud agent has no wait(): it hears with read(), when its person asks it to or a routine wakes it."
     " End your turn."
 )
+# The avatar a cloud agent shows (#1072, §29.11): from the host its token's connector sign-in answered at
+# (``agent_tokens.signed_in_from``, the admin's exact list), never from anything an agent sends. Only a
+# picture:
+# the harness stays ``cloud``. One small table, so another platform is one more line.
+AVATAR_BY_HOST = {"claude.ai": "claude"}
+
+
+def avatar_for(signed_in_from: str | None) -> str | None:
+    """The avatar slot (an ``agent_icons.HARNESSES`` name) for a token signed in from this host, or None for
+    the cloud tile: a token made in Settings, or signed in from any host not in the table."""
+    return AVATAR_BY_HOST.get(signed_in_from) if signed_in_from else None
+
+
+def attach_avatars(service: Any, rows: list[dict[str, Any]]) -> None:
+    """Give each row that names a cloud agent's membership (``_membership``) its ``avatar``, in one lookup for
+    all of them, and drop the helper key (#1072). Home's cards and agent rows come through here. A row with
+    no avatar gets no key at all, so its frame is as it was."""
+    avatars = service.avatars_of(r.get("_membership") for r in rows)
+    for r in rows:
+        mid = r.pop("_membership", None)
+        if mid in avatars:
+            r["avatar"] = avatars[mid]
+
+
+def avatars_by_name(store: Any, room_ids: list[int]) -> dict[tuple[int, str], str]:
+    """The avatar of each cloud agent in these rooms, keyed ``(room id, lower-cased name)``, for what names an
+    agent and its room and not a membership: a search hit, a row of the usage page (#1072). Same table, same
+    lookup of the token; an agent with none gets no entry."""
+    hosts = store.cloud_signed_in_from_by_name(room_ids)
+    return {k: a for k, h in hosts.items() if (a := avatar_for(h))}
+
+
 # a call's ``screen_name`` is cut to this before it is read (an agent's name is shorter)
 SCREEN_NAME_MAX = 100
 
