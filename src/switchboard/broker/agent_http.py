@@ -1852,13 +1852,18 @@ class InputIdentity(Middleware):
 
     async def on_list_tools(self, context: Any, call_next: Any) -> Any:
         listed = await call_next(context)
-        if client_info(context.fastmcp_context).get("name") == "Cursor" and not self._cloud():
+        if self._cloud():
+            # a cloud agent has no wait() (§49.16, #1061): it isn't offered
+            return [t for t in listed if not t.name.startswith("switchboard_") and t.name != "wait"]
+        if client_info(context.fastmcp_context).get("name") == "Cursor":
             return [t for t in listed if t.name.startswith("switchboard_")]
         return [t for t in listed if not t.name.startswith("switchboard_")]
 
     async def on_call_tool(self, context: Any, call_next: Any) -> Any:
         ctx = context.fastmcp_context
         info = client_info(ctx)
+        if context.message.name == "wait" and self._cloud():
+            return refusal(cloud_agents.NO_WAIT)
         if context.message.name == HOOK_TOOL or info.get("name") not in ("Cursor", "rmcp") or self._cloud():
             return await call_next(context)
         harness = "cursor" if info.get("name") == "Cursor" else "devin"

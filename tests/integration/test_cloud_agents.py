@@ -16,6 +16,7 @@ from typing import Any
 import httpx
 import pytest
 from conftest import InProcBroker
+from fakes.fake_agent import FakeAgent
 
 from switchboard.broker import agent_tokens, cloud_agents
 
@@ -171,10 +172,10 @@ def test_a_cloud_agent_is_refused_until_both_switches_are_on(build: InProcBroker
         cloud.close()
 
 
-def test_a_cloud_agent_joins_says_reads_and_waits_capped(build: InProcBroker, web: httpx.Client) -> None:
+def test_a_cloud_agent_joins_says_and_reads(build: InProcBroker, web: httpx.Client) -> None:
     """End to end: it joins, says (stored as an agent's text, never a person's), reads what a person posted,
-    and a wait() it asks 600 s of is held to the cloud cap and answers with the next message. Fails if a cloud
-    agent's text is a person's, or its wait runs past ``WAIT_CAP_S``."""
+    and a read with nothing new says so in one plain line. Fails if a cloud agent's text is a person's, or
+    its empty read is the long batch header a chat reads again."""
     admin_switch(build, True)
     room_switch(web, build, "#build", True)
     cloud = Cloud(build, make_token(build, "phone-chat", cloud=True)).start()
@@ -191,13 +192,42 @@ def test_a_cloud_agent_joins_says_reads_and_waits_capped(build: InProcBroker, we
         build.call("human.say", {"room": "#build", "text": "@chat-1 thanks, picking it up"})
         read = cloud.call("read", room="#build")
         assert read["ok"] and "picking it up" in read["text"], read
-
-        build.call("human.say", {"room": "#build", "text": "@chat-1 one more thing"})
-        waited = cloud.call("wait", room="#build", timeout_s=600)
-        assert waited["ok"] and "one more thing" in waited["text"], waited
-        assert waited.get("cap_s") == cloud_agents.WAIT_CAP_S and waited.get("capped_from") == 600, waited
+        quiet = cloud.call("read", room="#build")
+        assert quiet["ok"] and quiet["count"] == 0, quiet
+        assert quiet["text"] == "[switchboard] Nothing new in #build since your last read.", quiet
     finally:
         cloud.close()
+
+
+def test_a_cloud_agent_has_no_wait_a_coding_agent_keeps_it(build: InProcBroker, web: httpx.Client) -> None:
+    """A cloud token's ``tools/list`` has no ``wait``, and a ``wait`` it calls anyway is a tool error saying
+    it hears with ``read()``; a coding agent's token lists ``wait``. Fails if a cloud chat could still hold a
+    call open (a model turn for nothing, #1061) or the coding agents lost theirs."""
+    admin_switch(build, True)
+    room_switch(web, build, "#build", True)
+    cloud = Cloud(build, make_token(build, "phone-chat", cloud=True)).start()
+    coding = Cloud(build, make_token(build, "laptop", cloud=False)).start()
+    try:
+        assert "wait" not in cloud.tools() and "read" in cloud.tools()
+        assert "wait" in coding.tools()
+        assert cloud.call("join", room="#build", screen_name="chat-1")["ok"]
+        res = cloud.result("wait", room="#build", timeout_s=5)
+        assert "hears with read()" in json.dumps(res), res
+        assert "no wait()" in res["content"][0]["text"]
+    finally:
+        cloud.close()
+        coding.close()
+
+
+async def test_a_coding_agents_empty_read_keeps_its_header(build: InProcBroker) -> None:
+    """The one-line empty read is a cloud agent's only: a coding agent's read with nothing new is still the
+    batch header it always was. Fails if the cloud line leaks to every harness."""
+    async with FakeAgent(build.home, "kc") as coding:
+        await coding.join("#build", "claude-1")
+        await coding.read("#build")
+        quiet = await coding.read("#build")
+        assert quiet["count"] == 0, quiet
+        assert "Nothing new in" not in quiet["text"], quiet
 
 
 def test_its_identity_is_its_token_not_its_mcp_session(build: InProcBroker, web: httpx.Client) -> None:
@@ -277,7 +307,7 @@ def test_every_call_checks_the_room_again(build: InProcBroker, web: httpx.Client
         room = build.on_loop(build.state.store.get_room, "#build")
         assert build.on_loop(build.state.store.set_room_cloud_agents, room.id, False)
         assert members(build, "#build") == {"chat-1": ("cloud", "phone-chat")}  # nothing ended it
-        for tool, args in (("say", {"text": "still here?"}), ("read", {}), ("wait", {"timeout_s": 1})):
+        for tool, args in (("say", {"text": "still here?"}), ("read", {})):
             got = cloud.call(tool, room="#build", **args)
             assert not got["ok"] and "not a member" in got["error"], (tool, got)
     finally:
