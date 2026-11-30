@@ -571,6 +571,9 @@
     return d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()) + ' ' + p2(d.getHours()) + ':' + p2(d.getMinutes());
   }
 
+  // The avatar a member or message shows (#1072): the slot the broker names for a cloud agent whose connector
+  // sign-in was Claude's, else its harness. Only the picture: every other use of the harness is unchanged.
+  function avatarOf(o) { return o && o.avatar && HARNESS[o.avatar] ? o.avatar : o && o.harness; }
   function harnessOf(h) { return HARNESS[h] || HARNESS.unknown; }
 
   function mq(q) {
@@ -1137,7 +1140,7 @@
       const link = btn('pin-link');
       link.dataset.focus = 'pin-link:' + p.id;
       const snippet = firstLine(p.text, 160);
-      link.append(avatar(p.harness, p.sender_kind, p.from, 'mini'), el('span', 'pin-from', who), el('span', 'pin-text', snippet));
+      link.append(avatar(avatarOf(p), p.sender_kind, p.from, 'mini'), el('span', 'pin-from', who), el('span', 'pin-text', snippet));
       link.setAttribute('aria-label', 'Go to message ' + p.id + ' from ' + who + ': ' + snippet);
       link.title = p.text + (p.cut ? '…' : '') + '\n#' + p.id + ' · pinned by ' + p.pinned_by;
       link.addEventListener('click', function () { jumpToPin(r, p.id); });
@@ -1235,7 +1238,7 @@
     b.title = 'Jump to the message it replies to';
     const g = el('span', 'reply-gutter');
     g.append(icon('reply'));
-    b.append(g, avatar(parent.harness, parent.sender_kind, parent.from, 'mini'),
+    b.append(g, avatar(avatarOf(parent), parent.sender_kind, parent.from, 'mini'),
       el('span', 'reply-nick', senderShown(parent)),
       el('span', 'reply-snippet', firstLine(parent.text, 80)));
     b.addEventListener('click', function () { jumpTo(parent.id); });
@@ -1492,7 +1495,7 @@
       line.classList.add('has-reply');
       line.append(reply);
     }
-    line.append(avatar(m.harness, m.sender_kind, m.from));
+    line.append(avatar(avatarOf(m), m.sender_kind, m.from));
     const body = el('div', 'msg-body');
     const head = el('div', 'msg-head');
     let nick;
@@ -1928,7 +1931,7 @@
     }
     const chev = icon('chev-right');
     chev.classList.add('m-chev');
-    li.append(withDot(avatar(m.harness, 'agent', m.name), m), main, chev);
+    li.append(withDot(avatar(avatarOf(m), 'agent', m.name), m), main, chev);
     b.addEventListener('click', function (ev) { ev.stopPropagation(); openInspector(m.name, m.host || ''); });
     li.addEventListener('click', function () { openInspector(m.name, m.host || ''); });
     state.rowRefs.set(m.name, b);
@@ -3017,7 +3020,7 @@
     // under them, what the tier means, which a phone can't hover for (#211)
     const how = el('p', 'insp-tier-how', tierHow(m));
     how.id = 'insp-tier-how';
-    id.append(withDot(avatar(m.harness, 'agent', m.name, 'lg'), m), idText, chips, how);
+    id.append(withDot(avatar(avatarOf(m), 'agent', m.name, 'lg'), m), idText, chips, how);
 
     // 2. needs attention
     const attn = el('section', 'insp-attn');
@@ -4007,7 +4010,7 @@
         main.append(nl);
         if (m.approval_mode === 'bypass') main.append(el('span', 'm-warn', 'Approvals off: acts without asking'));
         if (m.parked) main.append(el('span', 'm-warn', 'Parked — needs a poke'));
-        o.append(withDot(avatar(m.harness, 'agent', m.name), m), main, tierChip(m));
+        o.append(withDot(avatar(avatarOf(m), 'agent', m.name), m), main, tierChip(m));
         if (i === p.sel) selected = o;
         bindOption(o, i);
         box.append(o);
@@ -5387,6 +5390,8 @@
     const head = el('div', 'agent-icon-head');
     const who = el('span', 'agent-icon-who');
     who.append(el('strong', null, name), el('span', 'fine agent-icon-state', agentIconState(have, iconThing(h))));
+    // one upload covers Claude's cloud agents too (#1072)
+    if (h === 'claude') who.append(el('span', 'fine agent-icon-note', 'Also shown for Claude\'s cloud agents.'));
     const reset = btn('btn', 'Reset');
     reset.id = 'agent-icon-reset-' + h;
     reset.dataset.focus = 'reset-' + h;

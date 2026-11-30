@@ -150,6 +150,45 @@ def add_cursor_agent(world: UIWorld, room: str) -> None:
     b.on_loop(rewrite)
 
 
+def add_cloud_agents(world: UIWorld, room: str) -> None:
+    """A room with two cloud agents that have each said something: ``from-claude`` on a token Claude's
+    connector signed in to (``claude.ai``), ``typed`` on one made in Settings. The stand-ins are rewritten
+    into cloud sessions of those tokens, as ``add_cursor_agent`` does for Cursor."""
+    from switchboard.broker import agent_tokens, cloud_agents
+    from switchboard.models import session_key
+
+    world.create_room(room)
+    world.add_agents(f"#{room}", ("from-claude", "typed"))
+    for name in ("from-claude", "typed"):
+        world.agent_say(f"#{room}", name, f"{name} reporting.")
+    b = world.broker
+    b.on_loop(cloud_agents.set_enabled, b.state, True, "alice")
+    signed = b.on_loop(
+        lambda: agent_tokens.make_signin(
+            b.state, None, f"claude-{room}", "alice", "Claude", signed_in_from="claude.ai"
+        )
+    )
+    typed = b.on_loop(lambda: agent_tokens.make(b.state, None, f"typed-{room}", "alice", cloud=True))
+
+    def rewrite() -> None:
+        s = b.state.store
+        for name, made in (("from-claude", signed), ("typed", typed)):
+            member = s.find_member(s.get_room(f"#{room}").id, name)
+            key = session_key("cloud", "", f"token-{made['id']}:{name}")
+            with s.tx():
+                raw(s).execute(
+                    "UPDATE participants SET harness='cloud', session_key=? WHERE id=?",
+                    (key, member.participant_id),
+                )
+                raw(s).execute(
+                    "UPDATE messages SET sender_harness='cloud' WHERE sender_membership_id=?",
+                    (member.membership_id,),
+                )
+        b.state.hub.members_changed(f"#{room}")
+
+    b.on_loop(rewrite)
+
+
 # ------------------------------------------------------------------ checking what is on screen
 def shows(avatar: Locator, harness: str, scheme: str, *, where: str = "") -> None:
     """The avatar draws the harness's uploaded file for ``scheme``, from the broker's own URL."""
@@ -717,3 +756,53 @@ def test_a_person_who_is_not_the_admin_sees_the_icons_but_not_the_section(
     with httpx.Client(base_url=origin, headers=h, cookies=cookie) as c:
         assert c.put("/api/agent-icons/codex/light", content=data).status_code == 403
         assert c.delete("/api/agent-icons/codex").status_code == 403
+
+
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+def test_a_claude_cloud_agent_shows_the_claude_avatar_and_another_keeps_the_cloud_tile(
+    ui: UI, scheme: str
+) -> None:
+    """A cloud agent on a token Claude's connector signed in to has the Claude tile (``h-claude``) in Members,
+    on its message line and in the Inspector, and, once an admin uploads a Claude icon, that image for the
+    scheme; the Inspector still says it is a cloud agent. One on a token made in Settings keeps the cloud tile
+    (``h-cloud``) with or without the upload. Fails if the avatar follows the harness only, or if the upload
+    is for Claude Code alone."""
+    room = f"cloud-{scheme}"
+    add_cloud_agents(ui.world, room)
+    page = ui.open(color_scheme=scheme)
+    open_room(page, room)
+    expect(page.locator("#buddy-list .member")).to_have_count(2)
+    for where, avatar in (
+        ("members", member(page, "from-claude")),
+        ("log", page.locator('#log .line[data-from="from-claude"] > .avatar').first),
+    ):
+        expect(avatar, where).to_have_class(re.compile(r"\bh-claude\b"))
+    typed = (member(page, "typed"), page.locator('#log .line[data-from="typed"] > .avatar').first)
+    for avatar in typed:
+        expect(avatar).to_have_class(re.compile(r"\bh-cloud\b"))
+    insp = inspect(page, "from-claude")
+    expect(insp).to_have_class(re.compile(r"\bh-claude\b"))
+    expect(page.locator("#insp-body")).to_contain_text("cloud")
+    page.click("#insp-back")
+
+    for s in ("light", "dark"):
+        put_icon(ui.world, "claude", s)
+    page.reload()
+    expect(page.locator("#st-conn")).to_have_text("Connected")
+    open_room(page, room)
+    shows(member(page, "from-claude"), "claude", scheme, where="members from-claude")
+    shows(page.locator('#log .line[data-from="from-claude"] > .avatar').first, "claude", scheme, where="log")
+    shows(inspect(page, "from-claude"), "claude", scheme, where="inspector from-claude")
+    for avatar in typed:
+        expect(avatar).to_have_class(re.compile(r"\bh-cloud\b"))
+        assert avatar.evaluate(PIXEL) is None
+
+
+def test_the_claude_row_says_its_icon_also_shows_for_claudes_cloud_agents(ui: UI) -> None:
+    """Settings → Appearance → Agent icons says, on Claude's row only, that its icon is shown for Claude's
+    cloud agents too. Fails if the note is missing or is on another row."""
+    page = ui.open()
+    open_settings(page, "appearance")
+    note = "Also shown for Claude's cloud agents."
+    expect(page.locator(".agent-icon-row[data-harness=claude]")).to_contain_text(note)
+    expect(page.locator(".agent-icon-row", has_text=note)).to_have_count(1)

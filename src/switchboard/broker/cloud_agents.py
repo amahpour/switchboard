@@ -41,6 +41,19 @@ NO_WAIT = (
     "a cloud agent has no wait(): it hears with read(), when its person asks it to or a routine wakes it."
     " End your turn."
 )
+# The avatar a cloud agent shows (#1072, §29.11): from the host its token's connector sign-in answered at
+# (``agent_tokens.signed_in_from``, the admin's exact list), never from anything an agent sends. Only a
+# picture:
+# the harness stays ``cloud``. One small table, so another platform is one more line.
+AVATAR_BY_HOST = {"claude.ai": "claude"}
+
+
+def avatar_for(signed_in_from: str | None) -> str | None:
+    """The avatar slot (an ``agent_icons.HARNESSES`` name) for a token signed in from this host, or None for
+    the cloud tile: a token made in Settings, or signed in from any host not in the table."""
+    return AVATAR_BY_HOST.get(signed_in_from) if signed_in_from else None
+
+
 # a call's ``screen_name`` is cut to this before it is read (an agent's name is shorter)
 SCREEN_NAME_MAX = 100
 
