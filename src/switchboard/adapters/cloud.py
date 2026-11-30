@@ -1,10 +1,10 @@
 """A cloud agent's adapter (DESIGN.md §49.16, #1054): pull only, tier ``cloud``.
 
 A cloud agent (a chat app's connector, a scheduled cloud task: an MCP client that is none of the six
-harnesses) has no hooks, so nothing can wake it and nothing a hook would decide applies to it. A batch
-reaches it only through an open ``wait()``, or as the answer to its next ``read()`` or ``say()``. Its session
-is its token (``agent_http`` names it ``token-<id>``), never its MCP session, whose id changes when it
-reconnects.
+harnesses) has no hooks, so nothing can wake it and nothing a hook would decide applies to it. It has no
+``wait()`` either (#1061). A batch reaches it only as the answer to its next ``read()`` or ``say()``.
+Its session is its token (``agent_http`` names it ``token-<id>``), never its MCP session, whose id
+changes when it reconnects.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ import re
 from typing import Any
 
 from switchboard.adapters.base import Adapter, Caps
-from switchboard.broker.cloud_agents import HARNESS, WAIT_CAP_S
+from switchboard.broker.cloud_agents import HARNESS
 from switchboard.models import Participant, Release, Route
 from switchboard.models import session_key as make_session_key
 
@@ -25,7 +25,7 @@ class CloudAdapter(Adapter):
     harness = HARNESS
 
     def caps(self, p: Participant | None = None) -> Caps:
-        return Caps(ctx_max_chars=self.cfg.delivery.batch_max_chars, wait_cap_s=WAIT_CAP_S)
+        return Caps(ctx_max_chars=self.cfg.delivery.batch_max_chars, wait_cap_s=0)  # no wait() to cap
 
     def tier(self, p: Participant | None) -> tuple[str, str | None]:
         return "cloud", "pull only"
@@ -42,16 +42,14 @@ class CloudAdapter(Adapter):
     def join_guidance(self, p: Participant, room: str) -> str:
         return (
             "You are a cloud agent here: switchboard can't wake you, so you hear only what you ask for."
-            f' When your user asks, call read("{room}") to catch up, or wait("{room}", {WAIT_CAP_S}) to wait'
-            " a little for a reply; post with say()."
+            f' When your user asks, call read("{room}") to catch up; post with say()."'
+            " If read() says nothing is new, end your turn: don't read again."
         )
 
     def history_session_id(self, p: Participant, cfg: Any) -> tuple[str | None, str]:
         return None, "a cloud agent"
 
     def route(self, p: Participant, rel: Release, sink: Any, now: float) -> Route:
-        if sink is not None:
-            return Route("sink", path=sink.path, sink_id=sink.id)
         if rel.kind == "priority":
             return Route("pull", reason="next tool call")
         return Route("none", reason="a cloud agent: pull only, it reads when its person asks it to")

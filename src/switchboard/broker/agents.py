@@ -1287,6 +1287,9 @@ class AgentService:
             return {"text": text, "batch_id": None, "count": len(msgs), "more": earlier > 0}
         text, bid, count, more, acts = self.engine.pull(p, m, "read", limit)
         self.run(acts)
+        if count == 0 and p.harness == cloud_agents.HARNESS:
+            # one plain line, so a chat ends its turn instead of reading again (#1061)
+            text = f"[switchboard] Nothing new in {room.name} since your last read."
         return {"text": text, "batch_id": bid, "count": count, "more": more}
 
     def _search(self, p: Any, m: Any, room: Any, query: str, limit: int) -> dict[str, Any]:
@@ -1336,6 +1339,8 @@ class AgentService:
         if self.state.draining:
             return {"status": "restarting"}
         p, m, room = self._member(conn, params)
+        if p.harness == cloud_agents.HARNESS:
+            raise ServiceError("forbidden", cloud_agents.NO_WAIT)
         caps = self.engine.adapter(p).caps(p)
         timeout = rules.clamp_wait(params.get("timeout_s"), caps.wait_cap_s)
         wid = params.get("wait_id")

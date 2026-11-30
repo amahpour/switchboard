@@ -1,5 +1,5 @@
 """A cloud agent's adapter and switches, called directly (DESIGN.md §49.16, #1054): pull only, its session its
-token, its wait() held under the proxies' cut, and every switch off unless it says exactly yes."""
+token, and every switch off unless it says exactly yes."""
 
 from __future__ import annotations
 
@@ -46,12 +46,11 @@ def test_a_cloud_agent_is_served_by_its_own_adapter() -> None:
 
 
 def test_nothing_wakes_it_it_hears_only_what_it_asks_for() -> None:
-    """An open wait() gets the batch; a priority item waits for its next call; anything else goes nowhere,
-    saying why. Fails if a cloud agent had any route but the ones it asked for (there is no push)."""
+    """A priority item waits for its next call; anything else goes nowhere, saying why, and a batch (there
+    is no sink) is never routed to. Fails if a cloud agent had any route but the ones it asked for."""
     a = CloudAdapter(CFG)
     p = part()
-    r = a.route(p, WAKE, SINK, 0.0)
-    assert (r.kind, r.path, r.sink_id) == ("sink", "wait", 41)
+    assert a.route(p, WAKE, SINK, 0.0).kind == "none"  # a batch is never routed to a wait
     assert a.route(p, PRIO, None, 0.0).kind == "pull"
     idle = a.route(p, WAKE, None, 0.0)
     assert idle.kind == "none" and "pull only" in (idle.reason or "")
@@ -63,10 +62,12 @@ def test_nothing_wakes_it_it_hears_only_what_it_asks_for() -> None:
     assert a.pull_ack(p, "immediate") == "next_call"  # a client's ask changes nothing
 
 
-def test_its_wait_is_held_under_the_proxies_cut() -> None:
-    """The cap is 25 s, below the 30 s a common proxy or hosted client cuts a quiet request at. Fails if the
-    cap rose to the default of an unknown client (50 s), past that cut."""
-    assert CloudAdapter(CFG).caps().wait_cap_s == cloud_agents.WAIT_CAP_S == 25
+def test_it_has_no_wait_cap_and_its_guidance_says_read() -> None:
+    """There is no cloud ``WAIT_CAP_S``, and the join text tells it to read, not wait. Fails if the cap came
+    back or the guidance sent a chat to a tool it isn't offered (#1061)."""
+    assert not hasattr(cloud_agents, "WAIT_CAP_S")
+    text = CloudAdapter(CFG).join_guidance(part(), "#build")
+    assert 'read("#build")' in text and "wait(" not in text
 
 
 def test_its_session_is_its_token_and_nothing_else() -> None:
