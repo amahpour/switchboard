@@ -363,7 +363,9 @@ def test_diff_shows_only_switchboard_entries_masked(tmp_path: Path, tmp_home: Pa
         "user-hook",
         "other-server",
         "git status",
-        "zsh",
+        # Devin's own setting ("shell": "zsh"), as the diff would print its value: quoted, since a bare
+        # "zsh" is three letters a random temp home's name can hold (/tmp/yk-0azsh9sq failed on macOS)
+        '"zsh"',
     ):
         assert secret not in out
     diff = out.split("\nsummary:\n")[0].splitlines()

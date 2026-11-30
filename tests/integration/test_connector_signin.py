@@ -134,7 +134,7 @@ def test_an_allowed_https_callback_signs_in_a_cloud_agent_end_to_end(
         (DEVICE, True, "oauth", "claude.ai")
     ]
 
-    assert room_switch(web, b, "#build", True)["status"] == 200
+    assert room_switch(web, b, "#ops", False)["status"] == 200  # rooms are open by default (#1077)
     chat = Cloud(b, token).start()
     try:
         joined = chat.call("join", room="#build", screen_name="chat-1")

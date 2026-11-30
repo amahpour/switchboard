@@ -365,11 +365,12 @@ def test_every_old_home_upgrades_to_a_fresh_homes_schema(tmp_path: Path, fixture
         con.close()
 
 
-def test_a_home_at_65_is_stamped_and_schemas_66_to_70_change_only_what_they_add(tmp_path: Path) -> None:
+def test_a_home_at_65_is_stamped_and_schemas_66_to_71_change_only_what_they_add(tmp_path: Path) -> None:
     """A home a release before the baseline left at 65 is stamped, not rebuilt. Schema 66 (Postgres's search
     index, #1028) changes nothing on SQLite but the version, schema 67 (cloud agents, §49.16, #1054) only
-    adds ``rooms.cloud_agents`` and ``agent_tokens.cloud``, each off for every row there, and ``cloud`` to
-    ``participants.harness``'s CHECK, and schema 68 (connector sign-in, #1055) only adds
+    adds ``rooms.cloud_agents`` and ``agent_tokens.cloud``, each off for every row there (schema 71, #1077,
+    then opens every room), and ``cloud`` to ``participants.harness``'s CHECK, and schema 68 (connector
+    sign-in, #1055) only adds
     ``agent_tokens.signed_in_from``, NULL for every token, and schema 69 (a routine wake, #1060) only adds the
     empty table ``routine_wakes`` (keyed by a token's named agent, schema 70, #1064, which renames no session
     here, since the home has no cloud agent): every other table and row is byte for byte what it was, after a
@@ -382,8 +383,8 @@ def test_a_home_at_65_is_stamped_and_schemas_66_to_70_change_only_what_they_add(
     con = db.open_db(path)
     try:
         assert recorded(con) == [HEAD]
-        assert db.schema_version(con) == 70
-        assert [tuple(r) for r in con.execute("SELECT cloud_agents FROM rooms")] == [(0,)]
+        assert db.schema_version(con) == 71
+        assert [tuple(r) for r in con.execute("SELECT cloud_agents FROM rooms")] == [(1,)]
         assert con.execute("SELECT count(*) FROM routine_wakes").fetchone()[0] == 0
     finally:
         con.close()
@@ -400,12 +401,12 @@ def test_a_home_at_65_is_stamped_and_schemas_66_to_70_change_only_what_they_add(
     want = []
     for line in before:
         if line in version:
-            want.append(line.replace("'65'", "'70'"))
+            want.append(line.replace("'65'", "'71'"))
         elif any(line.startswith(f"CREATE TABLE {t}(") for t in added):
             table = line.split("(", 1)[0].removeprefix("CREATE TABLE ")
             want.append(line.removesuffix(");") + "," + added[table] + ");")
         elif line.startswith('INSERT INTO "rooms" VALUES('):
-            want.append(line.removesuffix(");") + ",0);")
+            want.append(line.removesuffix(");") + ",1);")  # 71 opens it
         elif line.startswith("CREATE TABLE participants("):
             want.append(line.replace("'grok','test'", "'grok','cloud','test'", 1))
         else:
@@ -690,7 +691,7 @@ def test_schema_70_names_a_cloud_tokens_one_agent_and_moves_its_wake_to_it(tmp_p
     con.close()
     con = db.open_db(path)
     try:
-        assert db.schema_version(con) == 70 and recorded(con) == [HEAD]
+        assert db.schema_version(con) == 71 and recorded(con) == [HEAD]
         keys = dict(con.execute(KEYS).fetchall())
         names = {r[0] for r in con.execute(NAMES, {"p": ids["p"]})}
         assert_named(keys, names, [tuple(r) for r in con.execute(WAKES)], ids)
@@ -721,9 +722,79 @@ def test_schema_70_names_a_cloud_tokens_one_agent_on_postgres(postgres_engine: s
         sql.close()
     with postgres_engine.begin() as c:
         back_to_69(lambda q, p: c.execute(sa.text(q), p), ids, V69_ROUTINE_WAKES_PG)
-    assert schema_revisions.upgrade_postgres(postgres_engine) == 70
+    assert schema_revisions.upgrade_postgres(postgres_engine) == 71
     with postgres_engine.connect() as c:
         keys = {r[0]: r[1] for r in c.execute(sa.text(KEYS))}
         names = {r[0] for r in c.execute(sa.text(NAMES), {"p": ids["p"]})}
         assert_named(keys, names, [tuple(r) for r in c.execute(sa.text(WAKES))], ids)
     assert_same(reflected_shape(postgres_engine), metadata_shape(postgres_engine.dialect))
+
+
+# ---------------------------------------------------------------- schema 71: every room admits cloud agents
+def plant_closed_rooms(store: Any) -> None:
+    """Rooms as schema 70 had them: each made off by the old default, one of them private."""
+    for name in ("#build", "#ops"):
+        store.create_room(name, "alice", 0, 20)
+    store.create_room("#quiet", "alice", 0, 20, private_for=0)
+
+
+def back_to_70(run: Any) -> None:
+    """Every room off again, and the version 70."""
+    run("UPDATE rooms SET cloud_agents=0", {})
+    run("UPDATE meta SET value='70' WHERE key='schema_version'", {})
+    run("UPDATE alembic_version SET version_num='schema_70'", {})
+
+
+def test_schema_71_opens_every_existing_room_to_cloud_agents(tmp_path: Path) -> None:
+    """A home at 70 has every room off, by the default of the two days the flag existed (#1077): schema 71
+    opens them all, a private one too (the admin's switch and a private room's own rule still gate who joins),
+    after a backup, and a second start changes nothing. A room made afterwards is open, as a store creates
+    it. Fails if an existing room stays closed, or the revision touches anything but the flag."""
+    from conftest import FakeClock
+
+    from switchboard.store import Store
+
+    path = tmp_path / "switchboard.db"
+    con = db.open_db(path)
+    store = Store(con, FakeClock())
+    plant_closed_rooms(store)
+    back_to_70(con.execute)
+    con.commit()
+    con.close()
+    con = db.open_db(path)
+    try:
+        assert db.schema_version(con) == 71 and recorded(con) == [HEAD]
+        assert [tuple(r) for r in con.execute("SELECT cloud_agents FROM rooms ORDER BY id")] == [(1,)] * 3
+        made = Store(con, FakeClock()).create_room("#new", "alice", 0, 20)
+        assert made.cloud_agents is True
+    finally:
+        con.close()
+    assert (tmp_path / "switchboard.db.v70.bak").exists()
+
+
+@pytest.mark.postgres
+def test_schema_71_opens_every_existing_room_on_postgres(postgres_engine: sa.Engine) -> None:
+    """The same upgrade from 70 on Postgres: every room off before is open after, and a new room is open.
+    Fails if the revision runs only on SQLite or a Postgres room is created closed."""
+    from conftest import FakeClock
+
+    from switchboard import store_engine
+    from switchboard.store import Store
+
+    schema_revisions.upgrade_postgres(postgres_engine)
+    sql = store_engine.PostgresStatements(postgres_engine)
+    try:
+        plant_closed_rooms(Store.on_postgres(sql, FakeClock()))
+    finally:
+        sql.close()
+    with postgres_engine.begin() as c:
+        back_to_70(lambda q, p: c.execute(sa.text(q), p))
+        assert c.execute(sa.text("SELECT count(*) FROM rooms WHERE cloud_agents=0")).scalar() == 3
+    assert schema_revisions.upgrade_postgres(postgres_engine) == 71
+    with postgres_engine.connect() as c:
+        assert c.execute(sa.text("SELECT count(*) FROM rooms WHERE cloud_agents=1")).scalar() == 3
+    sql = store_engine.PostgresStatements(postgres_engine)
+    try:
+        assert Store.on_postgres(sql, FakeClock()).create_room("#new", "alice", 0, 20).cloud_agents is True
+    finally:
+        sql.close()

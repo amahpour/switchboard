@@ -70,7 +70,7 @@ log = logging.getLogger("switchboard.db")
 
 # The schema this release makes: the newest Alembic revision's (``schema_revisions``; a test holds the two
 # equal). The steps below end at ``SCHEMA_BASELINE`` (65), and every later version is a revision.
-SCHEMA_VERSION = 70
+SCHEMA_VERSION = 71
 
 
 def last_step() -> int:

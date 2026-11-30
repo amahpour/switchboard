@@ -156,8 +156,8 @@ META_DELETE = text("DELETE FROM meta WHERE key=:key")
 # ---- rooms, and a room's people (§44, §63), ported (#1026)
 ROOM_INSERT = text(
     "INSERT INTO rooms(name, created_at, created_by, budget_per_hour, budget_remaining,"
-    " budget_window_start, hop_limit, rules_text, private)"
-    " VALUES(:name, :now, :created_by, :budget, :budget, :now, :hop_limit, :rules_text, :private)"
+    " budget_window_start, hop_limit, rules_text, private, cloud_agents)"
+    " VALUES(:name, :now, :created_by, :budget, :budget, :now, :hop_limit, :rules_text, :private, 1)"
     " RETURNING id"
 )
 ROOM_BY_ID = text("SELECT * FROM rooms WHERE id=:id")

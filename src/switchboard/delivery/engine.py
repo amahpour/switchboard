@@ -1402,9 +1402,10 @@ class Engine:
             # /close (§28.3): the room is already renamed #name~closed-<id>; name it as people saw it
             room = self.store.room_by_id(m.room_id) if m is not None else None
             status = "closed"
+            closer = envelope.closer_phrase(self.cfg.human_name, has_people=bool(self.store.people()))
             text = (
                 f"[switchboard] {display_room(room.name) if room is not None else 'this room'}"
-                f" was closed by {self.cfg.human_name}; you are no longer in it."
+                f" was closed by {closer}; you are no longer in it."
             )
         for s in self.sinks.for_membership(membership_id):
             out.append(self._close_sink(s, {"status": status, "text": text}, reason))
