@@ -12,8 +12,9 @@ Three things must all say yes before one is let in, and each is off unless it sa
 - **the room**, which a person opted in (``rooms.cloud_agents``): to a cloud agent, any other room reads as
   no such room.
 
-It is pull only: no hook, no listener, no wake. It hears through ``wait()`` (held at most ``WAIT_CAP_S``),
-``read()`` and what ``say()`` answers. Its text is an agent's (``sender_kind='agent'``), never a person's.
+It is pull only: no hook, no listener, no wake, and no ``wait()``: a held call is a model turn for nothing
+while the room is quiet (#1061). It hears through ``read()`` and what ``say()`` answers.
+Its text is an agent's (``sender_kind='agent'``), never a person's.
 Turning either switch off ends the cloud agents' memberships it covers at once (``end``), and every call
 checks both switches again, so nothing that was let in outlives a no.
 """
@@ -29,12 +30,14 @@ if TYPE_CHECKING:  # pragma: no cover
 HARNESS = "cloud"  # a cloud agent's participants: never a harness a client can claim (``agent_http.CLIENTS``)
 KEY = "cloud_agents"  # the admin switch's ``broker_settings`` row
 ON = "on"
-# The longest a cloud agent's wait() is held: under the 30 s that common reverse proxies, load balancers and
-# hosted clients cut a quiet request at (#479's design note), so a wait ends with an answer, not a cut line.
-WAIT_CAP_S = 25
 # what a membership a switch ended says (``agents.ENDED_WHY``), and the room's leave line
 ENDED = "cloud_off"
 OFF = "cloud agents are off on this switchboard: an admin turns them on in Settings, Agents"
+# what a cloud agent's wait() is answered with (#1061): the tool isn't listed for it either
+NO_WAIT = (
+    "a cloud agent has no wait(): it hears with read(), when its person asks it to or a routine wakes it."
+    " End your turn."
+)
 NOT_CLOUD = (
     "this token is a coding agent's, not a cloud agent's: a person makes a cloud agent's token in Settings,"
     " Agents, with Cloud agent ticked"
