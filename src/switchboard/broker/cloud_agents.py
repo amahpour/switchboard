@@ -49,6 +49,19 @@ NO_WAIT = (
 AVATAR_BY_HOST = {"claude.ai": "claude"}
 
 
+def unread_line(n: int, routine: dict[str, Any] | None) -> str | None:
+    """What Members, ``/who`` and ``switchboard who`` say of a cloud agent's waiting messages (§8.5, §49.16):
+    a neutral count, never a fault, since it is pull only by design and nobody can poke it. A routine wake
+    that stopped (``broken``) is the one warning: the agent is not woken though it should be."""
+    if n <= 0:
+        return None
+    if routine is None:
+        return f"{n} unread: it reads when you ask it to"
+    if routine.get("broken"):
+        return f"{n} unread: its routine wake stopped"
+    return f"{n} unread: its routine wakes it"
+
+
 def avatar_for(signed_in_from: str | None) -> str | None:
     """The avatar slot (an ``agent_icons.HARNESSES`` name) for a token signed in from this host, or None for
     the cloud tile: a token made in Settings, or signed in from any host not in the table."""

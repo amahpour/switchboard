@@ -597,3 +597,18 @@ def test_a_busy_member_gets_one_notice_per_busy_stretch(w: World) -> None:
         w.hook(p, "PostToolUse", ok=True)
         later += notices(w)
     assert len(later) == 1 and f"#{again.id}" in later[0].text, later
+
+
+def test_a_cloud_agent_with_a_mention_waiting_is_never_parked(w: World) -> None:
+    """A cloud agent is pull only by design (§8.5, §49.16): nobody can poke it, so an @mention waiting for it
+    is unread, not a fault. Its member is not parked, the watchdog never posts "needs a poke" for it however
+    long it waits, and no ``parked`` event is written (#1083). Fails if the engine parks it again."""
+    p, m = w.agent("helper", harness="cloud", status="idle")
+    w.human("@helper can you take the parser?", mentions=("helper",))
+    assert w.engine.parked_reason(m.id) is None
+    assert m.id not in w.engine.parked
+    w.take()
+    tick(w, 5 * W)
+    assert not notices(w)
+    assert not w.store.recent_events(kinds=("watchdog_escalate", "parked"))
+    assert w.store.pending_items(m.id)  # still waiting for its next read(): delivery is unchanged
