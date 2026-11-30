@@ -12,8 +12,8 @@ Three things must all say yes before one is let in, and each is off unless it sa
   a room, never what it may do. A cloud token is only
   ever a cloud agent: on ``/mcp`` it is classified ``cloud`` whatever its client says it is, and no hook
   route, listener key or hosted call takes it;
-- **the room**, which a person opted in (``rooms.cloud_agents``): to a cloud agent, any other room reads as
-  no such room.
+- **the room**, open unless a person turned it off (``rooms.cloud_agents``, 1 for a new room and, since
+  schema 71, for every old one, #1077): to a cloud agent, a room that is off reads as no such room.
 
 It is pull only: no hook, no listener, no wake, and no ``wait()``: a held call is a model turn for nothing
 while the room is quiet (#1061). It hears through ``read()`` and what ``say()`` answers.

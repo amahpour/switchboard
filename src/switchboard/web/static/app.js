@@ -71,7 +71,7 @@
     'Agents that join later are quiet too.';
   // a room's cloud agents (§49.16, #1054): what letting them in means, in the room's wake dialog
   const CLOUD_HINT = 'A chat app or another MCP client with a cloud agent token may join. Nothing wakes it unless ' +
-    'its person gave it a Claude routine: otherwise it reads and posts only when its person asks. Off for every other room.';
+    'its person gave it a Claude routine: otherwise it reads and posts only when its person asks. On for every room unless you untick it.';
 
   // harness key -> [avatar monogram, display name, avatar glyph (an ICONS name) shown instead,
   //                  a word written under the glyph on the Inspector's large avatar]

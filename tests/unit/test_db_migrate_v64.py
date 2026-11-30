@@ -43,7 +43,7 @@ def test_a_schema_63_database_gains_an_empty_held_fixes_and_keeps_every_board(
     backup = db.connect(db.backup_path_for(path, 63), readonly=True)
     fresh = db.open_db(tmp_path / "fresh.db")
     try:
-        assert db.schema_version(con) == db.SCHEMA_VERSION == 70
+        assert db.schema_version(con) == db.SCHEMA_VERSION == 71
         assert db.schema_version(backup) == 63
         assert "held_fixes" not in backup.execute(REVIEWS).fetchone()[0]
         assert db.row_counts(con, db.tables_of(64)) == counts  # 65 only adds a table (room_coordinators)

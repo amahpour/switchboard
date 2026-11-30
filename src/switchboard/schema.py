@@ -129,7 +129,8 @@ ROOMS = sa.Table(
     sa.Column("call_listen", INT, nullable=False, server_default=sa.text("0")),
     sa.Column("review_on_link", INT, nullable=False, server_default=sa.text("0")),
     sa.Column("quiet", INT, nullable=False, server_default=sa.text("0")),
-    # cloud agents may join (§49.16, schema 67): off unless a person in the room turned it on
+    # cloud agents may join (§49.16, schema 67): the store's insert makes a new room 1 (#1077; SQLite can't
+    # change a default); a person in the room may turn it off
     sa.Column("cloud_agents", INT, nullable=False, server_default=sa.text("0")),
     check("length(rules_text) <= 2000"),
     check("rules_version >= 1"),
