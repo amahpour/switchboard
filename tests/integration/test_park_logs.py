@@ -139,3 +139,84 @@ def test_a_second_stop_of_the_same_session_logs_the_first_park_as_superseded(
     first.result()
     b.call("human.say", {"room": "#build", "text": "@grok-1 go"})
     second.result()
+
+
+def end_of_held_park(joined: Any, caplog: pytest.LogCaptureFixture) -> tuple[Any, Held, int]:
+    """A Stop held in ``#build``, with the logger at INFO: the broker, the hook and the sink's id."""
+    caplog.set_level(logging.INFO, logger="switchboard.agents")
+    b, token, _g, data = joined
+    run_hook(b, token, data, payload("UserPromptSubmit.json"))
+    stop = held_stop(b, token, data)
+    wait_for(lambda: parked(b), 10, what="the Stop hook to be held")
+    return b, stop, b.on_loop(lambda: b.state.engine.sinks.open_sinks()[0].id)
+
+
+def test_a_park_in_a_room_that_is_paused_before_its_deadline_logs_paused(
+    joined: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """``/pause`` in the room ends the held Stop before its deadline: the end line says ``paused``.
+    Fails if a park a pause ended is logged as a timeout, or as anything else."""
+    b, stop, _sid = end_of_held_park(joined, caplog)
+    assert b.call("human.command", {"room": "#build", "text": "/pause"})
+    stop.result()
+    wait_for(lambda: park_lines(caplog, "end"), 10, what="the park's end line")
+    assert ", paused" in park_lines(caplog, "end")[0], lines(caplog)
+
+
+def test_a_park_that_a_restart_ends_logs_restart(joined: Any, caplog: pytest.LogCaptureFixture) -> None:
+    """``close_for_restart`` (what a shutdown runs) ends every open park: the end line says ``restart``.
+    Fails if a park a restart ended is logged as anything else or not at all."""
+    b, stop, _sid = end_of_held_park(joined, caplog)
+    b.on_loop(lambda: b.state.runner.execute(b.state.engine.close_for_restart()))
+    wait_for(lambda: park_lines(caplog, "end"), 10, what="the park's end line")
+    assert ", restart" in park_lines(caplog, "end")[0], lines(caplog)
+    # the plugin's script parks again after a restart; a pause lets the hook end
+    wait_for(lambda: len(park_lines(caplog, "open")) == 2, 10, what="the hook's second park")
+    b.call("human.command", {"room": "#build", "text": "/pause"})
+    stop.result()
+
+
+def test_a_park_whose_task_ends_with_no_closed_sink_logs_no_close(
+    joined: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A second ``_park`` on the same open sink is cancelled while the sink is still open (the handler's
+    task ended some way no one closed it): the end line says ``no-close``. Fails if that is logged as a
+    reason the sink never had, or not logged."""
+    import asyncio
+    from types import SimpleNamespace
+
+    b, stop, sid = end_of_held_park(joined, caplog)
+    assert b.loop is not None
+    task = asyncio.run_coroutine_threadsafe(
+        b.state.agents._park(SimpleNamespace(id=987654), sid, []),  # type: ignore[arg-type]
+        b.loop,
+    )
+    wait_for(lambda: len(park_lines(caplog, "open")) == 2, 10, what="the second park")
+    task.cancel()
+    wait_for(lambda: park_lines(caplog, "end"), 10, what="the park's end line")
+    assert "no-close" in park_lines(caplog, "end")[0], lines(caplog)
+    # the first hook's future was replaced by the second park's: it ends with the broker, not here
+    assert stop.thread.is_alive()
+
+
+def test_a_log_call_that_raises_never_breaks_the_park_or_the_stop_s_answer(
+    joined: Any, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both of ``_park``'s log lines raise: the held Stop still gets the message it was woken with, and the
+    two guards say so at DEBUG. Fails (the hook errors out) if either ``except`` is removed."""
+    from switchboard.broker import agents
+
+    caplog.set_level(logging.DEBUG, logger="switchboard.agents")
+    b, token, _g, data = joined
+
+    def boom(*_a: Any, **_k: Any) -> None:
+        raise RuntimeError("the log is broken")
+
+    monkeypatch.setattr(agents.log, "info", boom)
+    run_hook(b, token, data, payload("UserPromptSubmit.json"))
+    stop = held_stop(b, token, data)
+    wait_for(lambda: parked(b), 10, what="the Stop hook to be held")
+    b.call("human.say", {"room": "#build", "text": f"@grok-1 {MARKER}"})
+    assert MARKER in stop.result()
+    wait_for(lambda: "park end line failed" in caplog.text, 10, what="the guard")
+    assert "park start line failed" in caplog.text

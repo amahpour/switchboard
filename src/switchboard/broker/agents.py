@@ -1554,7 +1554,7 @@ class AgentService:
                 conn.id,
                 secs,
             )
-        except Exception:  # pragma: no cover - a log line never breaks a hook
+        except Exception:  # a log line never breaks a hook
             log.debug("park start line failed", exc_info=True)
 
     def _log_park_end(self, sink_id: int, s: Any, res: dict[str, Any]) -> None:
@@ -1578,7 +1578,7 @@ class AgentService:
                 reason,
                 extra,
             )
-        except Exception:  # pragma: no cover - a log line never breaks a hook
+        except Exception:  # a log line never breaks a hook
             log.debug("park end line failed", exc_info=True)
 
     def http_continue(self, conn: "HttpConn", sid: str, bid: int, ack: str, *, queued: bool) -> None:
