@@ -67,6 +67,7 @@ def test_a_marker_that_would_overflow_the_column_is_refused_and_names_no_value()
         f"https://example.com/shop/pull/7?access_token={'hunter2' * 2}",
         f"https://example.com/{TOKEN}/pull/7",
     ],
+    ids=["access-token-in-query", "token-in-path"],
 )
 def test_a_link_that_holds_a_secret_is_refused(link: str) -> None:
     """A board's URL is its identity and a proof link is drawn as a link: a marker in either would make a

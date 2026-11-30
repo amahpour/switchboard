@@ -120,7 +120,11 @@ def test_a_hash_another_token_holds_is_never_taken_over(build: InProcBroker) -> 
     assert tok.device == "laptop"
 
 
-@pytest.mark.parametrize("bad", ["", "abc", "A" * 64, "g" * 64, "0" * 63, "0" * 65, KEY])
+@pytest.mark.parametrize(
+    "bad",
+    ["", "abc", "A" * 64, "g" * 64, "0" * 63, "0" * 65, KEY],
+    ids=["empty", "short", "upper-case", "non-hex", "63-digits", "65-digits", "a-key"],
+)
 def test_only_a_sha256_in_hex_is_taken_as_a_key_hash(build: InProcBroker, bad: str) -> None:
     """The header is a claim from outside: only 64 lowercase hex characters are taken, and the key itself
     (which the header must never carry) isn't a hash. Fails if anything else is written."""

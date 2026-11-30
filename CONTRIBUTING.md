@@ -133,8 +133,10 @@ On Linux, the fixture waits for the Docker bridge and both container links to fi
 - **Keeping the file current:** when tests are added or their times change a lot, regenerate it and commit it:
 
   ```bash
-  uv run pytest -n auto --store-durations
+  uv run pytest -n auto --store-durations --clean-durations
   ```
+
+  `--clean-durations` drops the tests the run didn't find. Without it, every test that was renamed or removed stays in the file (#1070). The file holds each test's id, so a parametrized case whose id would spell out a fake key gets an explicit `ids=`. Otherwise GitHub's push protection refuses the push.
 
 - **Locally, nothing changes:** run the suite whole with `-n auto` (pytest-split does nothing without `--splits`). To run one CI shard, add `--splits 3 --group 2 --splitting-algorithm least_duration`.
 - **Sharing a machine:** when several agents (or people) work on one machine, the suites run one at a time. `-n auto` starts a worker on every core, and every worker starts brokers and scripted agents; the e2e tests add a Chromium each. Three such runs at once pushed a 30 GB machine into swap until it froze (2026-10-12). Take a lock and cap the workers:

@@ -767,6 +767,7 @@ def test_a_postgres_store_comes_from_the_operators_secret(render: Callable[..., 
         "store.url=postgresql+psycopg://alice:password@db.example.com/sb",
         "backup.litestream.enabled=true",
     ],
+    ids=["bad-secret-name", "empty-secret-key", "url-with-password", "litestream-enabled"],
 )
 def test_a_store_value_the_chart_cannot_use_is_refused(render: Callable[..., Rendered], setting: str) -> None:
     """A Secret that isn't a Kubernetes name, an empty key, a URL written into values (where its password

@@ -492,7 +492,9 @@ def test_a_listener_at_stop_does_not_wait_for_a_key_that_is_not_there(tmp_path: 
 
 @pytest.mark.usefixtures("impl")
 @pytest.mark.parametrize(
-    "held", ["sbl_short", "x" * 68, "sbl_" + "G" * 64, "sbl_" + "0" * 65, "sbat_" + "x" * 43, ""]
+    "held",
+    ["sbl_short", "x" * 68, "sbl_" + "G" * 64, "sbl_" + "0" * 65, "sbat_" + "x" * 43, ""],
+    ids=["too-short", "no-prefix", "non-hex-digits", "too-long", "agent-token-shape", "empty"],
 )
 def test_a_key_file_that_doesnt_hold_a_key_is_no_key(tmp_path: Path, held: str) -> None:
     """The file is read as input: only ``sbl_`` and 64 hex are sent, and a file of anything else (a token
@@ -673,7 +675,11 @@ def test_the_session_script_presents_the_key_for_no_typed_token(tmp_path: Path) 
 
 
 @pytest.mark.usefixtures("impl")
-@pytest.mark.parametrize("held", [None, "sbl_short", "x" * 68, "sbat_" + "x" * 43])
+@pytest.mark.parametrize(
+    "held",
+    [None, "sbl_short", "x" * 68, "sbat_" + "x" * 43],
+    ids=["no-file", "too-short", "no-prefix", "agent-token-shape"],
+)
 def test_the_session_script_sends_nothing_without_a_key_it_can_use(tmp_path: Path, held: str | None) -> None:
     """No key file, or one that holds anything but a key, and no token: the script exits 0 quietly and asks
     nothing of the server, as it did with no token before. Fails if it sends a request, or complains."""

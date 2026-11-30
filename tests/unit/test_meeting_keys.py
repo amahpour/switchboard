@@ -36,6 +36,19 @@ def test_a_key_has_its_own_prefix_and_is_not_an_agent_token_or_a_listener_key() 
 @pytest.mark.parametrize(
     "bad",
     [KEY, "A" * 64, "g" * 64, "0" * 63, "0" * 65, "", " " + "0" * 63, "0" * 64 + "\n", None, 5, b"0" * 64],
+    ids=[
+        "a-key",
+        "upper-case",
+        "non-hex",
+        "63-digits",
+        "65-digits",
+        "empty",
+        "leading-space",
+        "trailing-newline",
+        "none",
+        "int",
+        "bytes",
+    ],
 )
 def test_only_a_sha256_in_hex_is_taken_as_a_key_hash(bad: object) -> None:
     """The hash is a claim from outside: 64 lower-case hex characters only. A key itself (which must never
