@@ -1,7 +1,8 @@
 """Cloud agents (DESIGN.md §49.16, #1054): an MCP client that is none of the six coding-agent harnesses,
 such as a chat app's connector or a scheduled cloud task, in a room, pull only.
 
-Three things must all say yes before one is let in, and each is off unless it says exactly yes:
+Three things must all say yes before one is let in. The admin switch and the token are off unless they say
+exactly yes; a room is on unless a person turned it off (#1077):
 
 - **the admin switch**, a ``broker_settings`` row (``KEY``): only the value ``"on"`` is on, so a missing or
   unknown value is off;

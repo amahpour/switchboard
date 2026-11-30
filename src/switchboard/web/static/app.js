@@ -5692,13 +5692,13 @@
   }
 
   // An admin's switch (§49.16, #1054): whether cloud agents may join at all. Off by default; off again ends every
-  // cloud agent in every room at once. A room still has to let them in, in its wake settings.
+  // cloud agent in every room at once. Each room lets them in unless a person turned it off there (#1077).
   function buildCloudAgentsSetting(panel, tokensBody) {
     panel.append(el('h3', null, 'Cloud agents'),
       el('p', 'fine', 'A cloud agent is a chat app or another MCP client that reaches this switchboard over HTTPS'
         + ' with a cloud agent token. Nothing wakes it unless its person gives it a Claude routine: otherwise it reads'
-        + ' and posts only when its person asks. It joins only'
-        + ' rooms that let cloud agents in, and every other room reads to it as no such room.'));
+        + ' and posts only when its person asks. It may join any room unless a person turned cloud agents off'
+        + ' there, in the room\'s wake settings: such a room reads to it as no such room.'));
     const row = el('label', 'check-row');
     const box = el('input');
     box.type = 'checkbox';
