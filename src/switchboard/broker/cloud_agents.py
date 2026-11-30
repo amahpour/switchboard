@@ -41,12 +41,29 @@ NO_WAIT = (
     "a cloud agent has no wait(): it hears with read(), when its person asks it to or a routine wakes it."
     " End your turn."
 )
-# what a call of a cloud token's connection that hasn't joined is answered with, when the token is several
-# agents or none (#1064): only a join names which agent a connection is
-UNNAMED = (
-    "this connection hasn't said which cloud agent it is: call join(room, screen_name) with your name first."
-    " A cloud agent's token may be several agents, each joining with its own name"
+SCREEN_NAME_MAX = (
+    100  # a call's ``screen_name`` is cut to this before it is read (an agent's name is shorter)
 )
+
+
+def unnamed(agents: list[str], said: str | None = None) -> str:
+    """What a call of a cloud token's connection is answered with when no agent of the token can be named
+    (#1064, #1068): it passed no ``screen_name`` and hasn't joined, with the token not one agent, or it passed
+    one the token doesn't have. Never a guess: it lists the token's own agents, for its own holder."""
+    if not agents:
+        return "this token has no cloud agent yet: call join(room, screen_name) with your name first"
+    names = ", ".join(agents)
+    if said is not None:
+        return (
+            f"this token has no cloud agent called {said[:40]!r}. Its agents are: {names}."
+            " Pass screen_name with one of them on every call, or call join(room, screen_name) first"
+        )
+    return (
+        f"this connection hasn't said which cloud agent it is. This token's agents are: {names}."
+        " Pass screen_name with your name on every call, or call join(room, screen_name) first"
+    )
+
+
 NOT_CLOUD = (
     "this token is a coding agent's, not a cloud agent's: a person makes a cloud agent's token in Settings,"
     " Agents, with Cloud agent ticked"
