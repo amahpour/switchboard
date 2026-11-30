@@ -13,7 +13,8 @@ with the version and the integrity checked before the commit. A revision recorde
 ``meta.schema_version``, or one newer than this release knows, is refused.
 
 **Postgres** (``upgrade_postgres``): every revision a database lacks runs in one transaction, from the
-baseline, which creates the tables of ``schema.METADATA``. Nothing starts a broker on Postgres yet (#1018).
+baseline, which creates the tables of ``schema.METADATA``. A broker on Postgres runs it at start, under the
+home lock and before it listens (``store_open``, §4.4).
 """
 
 from __future__ import annotations

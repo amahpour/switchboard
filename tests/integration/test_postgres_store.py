@@ -178,3 +178,28 @@ def test_the_report_reads_a_postgres_store(
     out = capsys.readouterr().out
     assert '"room"' in out and "build" in out
     assert not pg_broker.paths.db.exists()
+
+
+@pytest.mark.postgres
+def test_a_report_whose_read_fails_on_postgres_says_why_in_a_line(
+    pg_broker: InProcBroker, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A read that fails partway through the report (the server going away, say) ends with one line that says
+    so, as SQLite's "can't read the switchboard database" does: never a traceback, the statement or the URL.
+    Fails if the error escapes ``switchboard report`` (#1057's review)."""
+    import sqlalchemy as sa
+
+    from switchboard import report
+
+    pg_broker.call("room.create", {"name": "#build"})
+
+    def gone(*_args: object, **_kw: object) -> None:
+        raise sa.exc.OperationalError("SELECT 1", {}, Exception("server closed the connection unexpectedly"))
+
+    monkeypatch.setattr(report, "build", gone)
+    monkeypatch.setenv("SWITCHBOARD_STORE_URL", pg_broker.cfg.store_url)
+    assert cli.main(["--home", str(pg_broker.paths.home), "report", "--room", "#build"]) == cli.EXIT_ERR
+    err = capsys.readouterr().err
+    want = "switchboard: can't read the Postgres store: server closed the connection unexpectedly"
+    assert err.strip() == want
+    assert "SELECT" not in err and "postgresql" not in err

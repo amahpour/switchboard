@@ -7,7 +7,8 @@ revisions brought to head under an advisory lock (``schema_revisions.upgrade_pos
 whose every statement runs through ``PostgresStatements`` (§4.1, §4.3).
 
 What a Postgres store can't do yet is refused by name, never run against SQLite's file: a backup and a
-restore (``backup.refuse_postgres``), deleting a room (``store.Unsupported``) and ``switchboard report``.
+restore (``backup.refuse_postgres``) and deleting a room (``store.Unsupported``). ``switchboard report``
+reads it (``postgres_reader``) and changes nothing.
 
 Nothing here repeats the URL, which can hold a password: an error is the driver's first line (libpq never
 quotes a password) under a fixed message.
@@ -155,6 +156,8 @@ def postgres_reader(store: StoreURL) -> Iterator[Store]:
             raise StoreURLError(f"can't read the Postgres store: {_reason(e)}") from None
         try:
             yield Store.on_postgres(sql)
+        except sa.exc.SQLAlchemyError as e:  # a read that failed says why in a line, as SQLite's does
+            raise StoreURLError(f"can't read the Postgres store: {_reason(e)}") from None
         finally:
             sql.close()
     finally:
