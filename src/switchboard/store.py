@@ -938,8 +938,9 @@ MEMBERSHIP_KICKED = text(
 # NULL person_id is the owner: ``IS ?`` is two statements, since Postgres can't type a bind only compared
 # with NULL. A live device name or a hash held already is no row (``agent_tokens_device``, the unique hash)
 AGENT_TOKEN_INSERT = text(
-    "INSERT INTO agent_tokens(person_id, device, token_hash, created_at, via, client_name, cloud)"
-    " VALUES(:person, :device, :token_hash, :now, :via, :client_name, :cloud)"
+    "INSERT INTO agent_tokens(person_id, device, token_hash, created_at, via, client_name, cloud,"
+    " signed_in_from)"
+    " VALUES(:person, :device, :token_hash, :now, :via, :client_name, :cloud, :signed_in_from)"
     " ON CONFLICT DO NOTHING RETURNING *"
 )
 AGENT_TOKEN_BY_ID = text("SELECT * FROM agent_tokens WHERE id=:id")
@@ -3730,14 +3731,18 @@ class Store:
         client_name: str | None = None,
         *,
         cloud: bool = False,
+        signed_in_from: str | None = None,
     ) -> AgentTokenRow | None:
         """A new live token for ``device``, or None when a live one has that name already. ``via`` is
         how it was made: ``token`` (typed in Settings) or ``oauth`` (a browser sign-in, §49.9, with
-        the name the agent gave itself). ``cloud``: a cloud agent's token (§49.16), only ever typed."""
+        the name the agent gave itself). ``cloud``: a cloud agent's token (§49.16), typed in Settings or
+        signed in through an https address an admin allows (#1055), whose host is ``signed_in_from``."""
         if not valid_host(device) or len(token_hash) != 64 or via not in ("token", "oauth"):
             raise ValueError("an agent token needs a device name and a sha256")
-        if cloud and via != "token":
-            raise ValueError("a cloud agent's token is made in Settings, never by a sign-in")
+        if cloud and via == "oauth" and not signed_in_from:
+            raise ValueError("a cloud agent's sign-in names the host it was signed in from")
+        if signed_in_from is not None and not (cloud and via == "oauth" and 0 < len(signed_in_from) <= 200):
+            raise ValueError("only a cloud agent's sign-in has a host it was signed in from")
         with self.sql.tx():
             r = self.sql.one(
                 AGENT_TOKEN_INSERT,
@@ -3749,6 +3754,7 @@ class Store:
                     "via": via,
                     "client_name": client_name,
                     "cloud": 1 if cloud else 0,
+                    "signed_in_from": signed_in_from,
                 },
             )
         return AgentTokenRow.from_row(r) if r is not None else None

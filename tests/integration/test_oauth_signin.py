@@ -178,6 +178,7 @@ def test_an_agent_signs_in_through_the_browser_and_the_token_is_an_agent_token(
     assert view.json() == {
         "signed_in": True,
         "client_name": "Claude Code (switchboard)",
+        "kind": "loopback",  # a program on this computer, not an https site an admin allows (#1055)
         "redirect_to": "localhost:41234",
         "person": "alice",
         "email": None,

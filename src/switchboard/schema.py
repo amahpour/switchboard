@@ -524,11 +524,14 @@ AGENT_TOKENS = sa.Table(
     sa.Column("client_name", TEXT),
     # a cloud agent's token (§49.16, schema 67): only ever that, and never a coding agent's
     sa.Column("cloud", INT, nullable=False, server_default=sa.text("0")),
+    # a cloud agent's sign-in (#1055, schema 68): the host of the https address its token went to
+    sa.Column("signed_in_from", TEXT),
     check("length(device) BETWEEN 1 AND 24"),
     check("length(token_hash) = 64"),
     check("via IN ('token', 'oauth')"),
     check("client_name IS NULL OR length(client_name) <= 80"),
     check("cloud IN (0, 1)"),
+    check("signed_in_from IS NULL OR length(signed_in_from) BETWEEN 1 AND 200"),
 )
 sa.Index("agent_tokens_device", AGENT_TOKENS.c.device, unique=True, **where("revoked_at IS NULL"))
 

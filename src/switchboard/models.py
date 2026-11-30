@@ -439,6 +439,9 @@ class AgentTokenRow:
     via: str = "token"  # how it was made: typed in Settings ("token"), or a browser sign-in ("oauth", §49.9)
     client_name: str | None = None  # a sign-in: what the agent called itself (a claim, cut to 80)
     cloud: int = 0  # a cloud agent's token (§49.16, #1054): 1, set when it was made; anything else is not
+    signed_in_from: str | None = (
+        None  # a cloud agent's sign-in (#1055): the host of the https address it answered
+    )
 
     @classmethod
     def from_row(cls, r: sqlite3.Row) -> "AgentTokenRow":
@@ -490,8 +493,9 @@ class McpSessionRow:
 @dataclass(frozen=True)
 class OAuthClientRow:
     """An ``oauth_clients`` row (DESIGN.md §49.9): an agent that registered to sign in through the
-    browser (RFC 7591). A public client: no secret, and loopback redirect URIs only (``redirect_uris``
-    is a JSON list). The name is its own claim, shown on the consent page and nowhere trusted."""
+    browser (RFC 7591). A public client: no secret, and loopback redirect URIs or https ones an admin
+    allows (#1055; ``redirect_uris`` is a JSON list, checked again at every step). The name is its own
+    claim, shown on the consent page and nowhere trusted."""
 
     client_id: str
     client_name: str

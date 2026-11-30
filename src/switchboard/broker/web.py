@@ -71,6 +71,7 @@ from switchboard.broker import (
     agent_icons,
     agent_tokens,
     cloud_agents,
+    connector_redirects,
     home,
     oauth,
     oidc,
@@ -2617,6 +2618,43 @@ def install(app: FastAPI, state: "BrokerState") -> None:
         ended = cloud_agents.set_enabled(state, on, w.name)
         log.info("cloud agents turned %s (%d membership(s) ended)", "on" if on else "off", ended)
         return _ok({"on": cloud_agents.enabled(state.store), "ended": ended})
+
+    @app.get("/api/settings/connector-redirects")
+    async def connector_redirects_get(request: Request) -> Response:
+        """The https addresses a browser sign-in may answer to (#1055, §49.10): an admin's list, empty by
+        default, counted only while cloud agents are on. ``suggested`` only fills the field in Settings."""
+        _w, no = _cloud_admin(request)
+        if no is not None:
+            return no
+        return _ok(
+            {
+                "redirects": connector_redirects.load(state.store),
+                "max": connector_redirects.MAX,
+                "suggested": list(connector_redirects.SUGGESTED),
+                "on": cloud_agents.enabled(state.store),
+            }
+        )
+
+    @app.put("/api/settings/connector-redirects")
+    async def connector_redirects_put(request: Request) -> Response:
+        """Replace the admin's list of sign-in addresses, all or nothing. Only an admin's signed-in page can
+        reach this; nothing a room, an agent or a registration says does."""
+        w, no = _cloud_admin(request)
+        if no is not None or w is None:
+            return no or unauthorized()
+        try:
+            body = await _json_body(request)
+        except ServiceError as e:
+            return _svc_err(e)
+        if set(body) != {"redirects"}:
+            return _err(400, "bad_request", "redirects is a list of https addresses")
+        try:
+            saved = connector_redirects.save(state.store, body.get("redirects"))
+        except connector_redirects.RedirectError as e:
+            return _err(400, "bad_request", str(e))
+        state.store.add_event("cloud_agents", data={"what": "redirects", "redirects": saved, "by": w.name})
+        log.info("connector sign-in addresses set (%d)", len(saved))
+        return _ok({"redirects": saved, "on": cloud_agents.enabled(state.store)})
 
     @app.get("/api/settings/links")
     async def link_settings_get(request: Request) -> Response:
