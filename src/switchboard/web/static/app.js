@@ -5950,17 +5950,17 @@
     wrap.id = 'agent-cloud-agents-' + t.id;
     const max = t.max_agents || 5;
     if (!t.agents.length) {
-      wrap.append(el('span', 'agent-token-meta', 'No agents yet. Each agent that uses this token joins a room with its own'
+      wrap.append(el('span', 'agent-cloud-meta', 'No agents yet. Each agent that uses this token joins a room with its own'
         + ' name, up to ' + max + '; each one is listed here, with its own wake.'));
       return wrap;
     }
-    wrap.append(el('span', 'agent-token-meta', plural(t.agents.length, 'agent', 'agents') + ' of ' + max + ' on this token'));
+    wrap.append(el('span', 'agent-cloud-meta', plural(t.agents.length, 'agent', 'agents') + ' of ' + max + ' on this token'));
     const list = el('ul', 'agent-cloud-list');
     t.agents.forEach(function (a) {
       const li = el('li', 'agent-cloud');
       li.id = 'agent-cloud-' + t.id + '-' + a.name;
       li.append(el('span', 'agent-cloud-name', a.name),
-        el('span', 'agent-token-meta agent-wake-line', 'in ' + a.rooms.join(', ')));
+        el('span', 'agent-cloud-meta agent-wake-line', 'in ' + a.rooms.join(', ')));
       li.append(routineWakeBox(t, a));
       list.append(li);
     });
@@ -6039,15 +6039,15 @@
       });
       box.append(form);
     } else if (wake.set) {
-      box.append(el('span', 'agent-token-meta agent-wake-line', 'Wakes through a Claude routine · ' + wake.routine));
+      box.append(el('span', 'agent-cloud-meta agent-wake-line', 'Wakes through a Claude routine · ' + wake.routine));
       if (wake.broken) {
-        const why = el('span', 'agent-token-meta agent-wake-line bad', 'Stopped: ' + wake.broken);
+        const why = el('span', 'agent-cloud-meta agent-wake-line bad', 'Stopped: ' + wake.broken);
         why.id = 'agent-wake-broken-' + k;
         box.append(why);
       } else if (wake.last) {
-        box.append(el('span', 'agent-token-meta agent-wake-line', 'Last fire ' + ago(wake.last.at) + ': ' + wake.last.result));
+        box.append(el('span', 'agent-cloud-meta agent-wake-line', 'Last fire ' + ago(wake.last.at) + ': ' + wake.last.result));
       } else {
-        box.append(el('span', 'agent-token-meta agent-wake-line', 'Not fired yet'));
+        box.append(el('span', 'agent-cloud-meta agent-wake-line', 'Not fired yet'));
       }
       const actions = el('div', 'agent-wake-actions');
       if (state.wakeArmed === k) {
