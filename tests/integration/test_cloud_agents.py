@@ -16,6 +16,7 @@ from typing import Any
 import httpx
 import pytest
 from conftest import InProcBroker
+from fakes.fake_agent import FakeAgent
 
 from switchboard.broker import agent_tokens, cloud_agents
 
@@ -216,6 +217,17 @@ def test_a_cloud_agent_has_no_wait_a_coding_agent_keeps_it(build: InProcBroker, 
     finally:
         cloud.close()
         coding.close()
+
+
+async def test_a_coding_agents_empty_read_keeps_its_header(build: InProcBroker) -> None:
+    """The one-line empty read is a cloud agent's only: a coding agent's read with nothing new is still the
+    batch header it always was. Fails if the cloud line leaks to every harness."""
+    async with FakeAgent(build.home, "kc") as coding:
+        await coding.join("#build", "claude-1")
+        await coding.read("#build")
+        quiet = await coding.read("#build")
+        assert quiet["count"] == 0, quiet
+        assert "Nothing new in" not in quiet["text"], quiet
 
 
 def test_its_identity_is_its_token_not_its_mcp_session(build: InProcBroker, web: httpx.Client) -> None:

@@ -42,7 +42,7 @@ class CloudAdapter(Adapter):
     def join_guidance(self, p: Participant, room: str) -> str:
         return (
             "You are a cloud agent here: switchboard can't wake you, so you hear only what you ask for."
-            f' When your user asks, call read("{room}") to catch up; post with say()."'
+            f' When your user asks, call read("{room}") to catch up; post with say().'
             " If read() says nothing is new, end your turn: don't read again."
         )
 
