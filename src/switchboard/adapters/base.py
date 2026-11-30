@@ -122,6 +122,8 @@ class Adapter:
     # What a capped wait() says to do instead (#878): set by the harnesses whose Stop hook wakes an idle
     # session, so ending the turn is the better way to wait. Empty: say nothing.
     long_wait_note = ""
+    # Pull only by design, so a message that waits for it is unread, never "parked" (§8.5, §49.16).
+    pull_only = False
 
     def __init__(self, cfg: Config):
         self.cfg = cfg

@@ -57,6 +57,10 @@ MEMBER_KEYS = {
     "inflight",
     "parked",
     "parked_reason",
+    "unread_note",  # a cloud agent's waiting messages as a neutral line (§49.16); None for every other member
+    "client_name",  # the client a cloud agent's call said it is (a claim); None for every other member
+    "client_version",
+    "shown_as",  # "claude" for a cloud agent whose client is Claude Code: label and tile only; else None
     "host",
     "owner",  # whose agent it is, by display name, or None (#496): a name, never an email or text
     "joined_at",
