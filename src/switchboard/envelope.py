@@ -712,7 +712,9 @@ def _render_join(
 ) -> str:
     r = _word(room)
     me = _word(screen_name)
-    h = _word(human_name)
+    # the one person the room answers to, when there is exactly one (§32, §44); ``human_name`` is the
+    # broker's own name for its owner, the answer only for a broker with no people at all (#1067)
+    h = _word(people[0] if len(people) == 1 else human_name)
     lines = []
     verb = "rejoined" if rejoined else "joined"
     if len(people) > 1:

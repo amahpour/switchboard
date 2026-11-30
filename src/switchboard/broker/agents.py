@@ -535,7 +535,7 @@ class AgentService:
                     ) from None
                 if any(self.svc.visible(r, person) for r in self.store.closed_rooms(n)):
                     raise ServiceError(
-                        "not_found", f"{n} was closed by {self.cfg.human_name}: ask your user to reopen it"
+                        "not_found", f"{n} was closed by {self._closer()}: ask your user to reopen it"
                     ) from None
                 raise ServiceError("not_found", f"no such room {clean(n)[:40]}: {NO_ROOM_HINT}") from None
             raise
@@ -779,6 +779,11 @@ class AgentService:
             sender_host=p.host or None,
         )
         return {"room": room.name, "text": f"[switchboard] you left {room.name}."}
+
+    def _closer(self) -> str:
+        """Who an agent is told closed a room: the owner's name on a broker with no people (a desktop), else
+        "your user", since the notice's actor isn't kept and the configured name may be another person (#1067)."""
+        return "your user" if self.store.people() else self.cfg.human_name
 
     def who(self, conn: "HttpConn", params: dict[str, Any]) -> dict[str, Any]:
         _p, _m, room = self._member(conn, params)
