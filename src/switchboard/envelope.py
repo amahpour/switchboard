@@ -616,6 +616,13 @@ def users_phrase(people: Sequence[str]) -> str:
     return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
 
 
+def closer_phrase(human_name: str, *, has_people: bool) -> str:
+    """Who an agent is told closed its room: the owner's name on a broker with no people (a desktop),
+    else "your user", since the person who closed it isn't kept and the configured name may be someone
+    else (#1067). The one rule for the join error and a wait's closed text."""
+    return "your user" if has_people else human_name
+
+
 def render_join(
     *,
     room: str,

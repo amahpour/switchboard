@@ -229,12 +229,6 @@ class Engine:
     def _humans(self) -> list[str]:
         return [self.cfg.human_name] + [p.name for p in self.store.people()]
 
-    def _closer(self) -> str:
-        """Who an agent is told closed its room: the owner's name with no people on the broker, else
-        "your user", since the person who closed it isn't kept here and the configured name may be
-        someone else (#1067)."""
-        return "your user" if self.store.people() else self.cfg.human_name
-
     def _whose(self) -> str:
         humans = self._humans()
         return f"{humans[0]}'s" if len(humans) == 1 else "people's"
@@ -1410,7 +1404,7 @@ class Engine:
             status = "closed"
             text = (
                 f"[switchboard] {display_room(room.name) if room is not None else 'this room'}"
-                f" was closed by {self._closer()}; you are no longer in it."
+                f" was closed by {envelope.closer_phrase(self.cfg.human_name, has_people=bool(self.store.people()))}; you are no longer in it."
             )
         for s in self.sinks.for_membership(membership_id):
             out.append(self._close_sink(s, {"status": status, "text": text}, reason))

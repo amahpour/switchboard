@@ -9,6 +9,7 @@ import asyncio
 import copy
 import itertools
 import json
+import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -448,6 +449,36 @@ def test_a_closed_room_is_not_blamed_on_the_configured_name_with_people(hosted: 
     bobs.start()
     got = bobs.call("join", THREAD_A, room="#old", screen_name="codex-b")
     assert got["error"] == "#old was closed by your user: ask your user to reopen it", got
+
+
+def test_a_wait_in_a_closed_room_is_not_blamed_on_the_configured_name_with_people(
+    hosted: InProcBroker,
+) -> None:
+    """#1067: an agent waiting in a room a person closes, on a broker with people, is told "closed by your
+    user", not by ``cfg.human_name``, who may be someone else. A desktop's wait keeps the name
+    (tests/integration/test_room_close.py). Fails if the engine's closed text names the configured name."""
+    from test_people import join_as_bob, set_up
+
+    admin = set_up(hosted)
+    bob = join_as_bob(hosted, admin)
+    bob_id = hosted.on_loop(hosted.state.store.person_named, "bob").id
+    configured = hosted.state.cfg.human_name
+    assert bob.post("/api/rooms", {"name": "#old"}).status_code == 200
+    bobs = Codex(hosted, make_token(hosted, "bob-box", bob_id))
+    bobs.c = httpx.Client(base_url=f"http://127.0.0.1:{hosted.port}", timeout=30.0, headers={"host": HOSTED})
+    bobs.start()
+    assert bobs.call("join", THREAD_A, room="#old", screen_name="codex-b")["ok"]
+    bobs.call("read", THREAD_A, room="#old")
+    with ThreadPoolExecutor(1) as pool:
+        waiting = pool.submit(bobs.call, "wait", THREAD_A, room="#old", timeout_s=30)
+        deadline = time.monotonic() + 5
+        while not hosted.on_loop(lambda: len(hosted.state.engine.sinks.open_sinks())):
+            assert time.monotonic() < deadline, "the wait never opened"
+            time.sleep(0.02)
+        assert bob.post("/api/rooms/old/command", {"text": "/close"}).status_code == 200
+        got = waiting.result(30)
+    assert got["text"] == "[switchboard] #old was closed by your user; you are no longer in it.", got
+    assert configured not in got["text"]
 
 
 def test_removing_a_person_ends_their_agents_over_https(hosted: InProcBroker) -> None:
