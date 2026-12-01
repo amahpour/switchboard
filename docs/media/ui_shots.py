@@ -6,7 +6,7 @@
     uv run python docs/media/ui_shots.py --out /tmp/shots --only claim_board
     uv run python docs/media/ui_shots.py --out /tmp/shots --traces /tmp/traces  # a trace of a shot that fails
 
-Run by hand (and by CI's ``frontend`` job, into a temp dir it uploads, with ``--traces`` beside it, #1001),
+Run by hand (and by CI's ``screenshots`` job, into a temp dir it uploads, with ``--traces`` beside it, #1001),
 never by pytest: it is not under tests/ and nothing imports it. It needs Playwright's Chromium, once per machine::
 
     uv run playwright install chromium          # add --with-deps on a bare Linux box
@@ -5795,7 +5795,7 @@ ONLY: dict[str, Any] = {
 # -------------------------------------------------------------------- main
 def traced(browser: Any, args: argparse.Namespace) -> Any:
     """``--traces DIR``: the browser, with a Playwright trace kept of each shot that fails (``shot_traces.py``,
-    #1001). CI's ``frontend`` job passes it, so a shot that hangs there leaves the page in its artifact."""
+    #1001). CI's ``screenshots`` job passes it, so a shot that hangs there leaves the page in its artifact."""
     if not args.traces:
         return browser
     from shot_traces import TracedBrowser  # beside this file, on the path when it runs as a script
