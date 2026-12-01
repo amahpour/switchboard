@@ -4185,6 +4185,7 @@
       notifyApprovals(r, heldBefore, r.members);
       if (f.room === state.active) {
         renderBuddies();
+        if (callOf(r)) renderListenSwitches(r);  // the call bar's Listening switches: one for each agent (#1059)
         updateRoomEmpty();
         renderComposerMentions();  // an agent just joined or left: who can be @mentioned changed
         if (state.mentionIntent) updatePopover();  // a query with no earlier matches can now have some
@@ -8009,6 +8010,10 @@
     // would otherwise be dropped to the top of the page by the next members or review frame
     const closeFocused = !!document.activeElement && document.activeElement.id === 'board-close';
     const focusedBack = !!document.activeElement && document.activeElement.id === 'past-boards-back';
+    // the header's link to the pull request is rebuilt with it too: Shift+Tab from Close board lands here
+    // (#1059), and a frame that arrived after it must not drop the keyboard user to the top of the page
+    const urlFocused = !!document.activeElement && !!document.activeElement.classList
+      && document.activeElement.classList.contains('board-url') && !!document.activeElement.closest('#board');
     // a card with keyboard focus keeps it through the rebuild: a members frame rebuilds the board on
     // every busy/idle change (#407), and a keyboard or screen-reader user would lose their place
     const focusedCard = document.activeElement && document.activeElement.closest
@@ -8207,6 +8212,10 @@
     if (past && focusedBack) tryFocus($('past-boards-back'));
     if (closeFocused) {
       const again = $('board-close');
+      if (again) again.focus();
+    }
+    if (urlFocused) {
+      const again = box.querySelector('.board-head a.board-url');
       if (again) again.focus();
     }
     if (focusedItem) {

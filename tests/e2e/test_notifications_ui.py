@@ -79,7 +79,9 @@ def room_page(ui: UI) -> tuple[Page, str]:
     page = ctx.new_page()
     page.goto(ui.world.broker.login_url())
     expect(page.locator("#st-conn")).to_have_text("Connected")
-    page.locator(f'#tabs .room[data-room="#{room}"]').click()
+    # the sidebar rebuilds its rows on every frame, and a real click between a row's removal and its
+    # replacement is lost: the page's own handler runs on the row that is there now (#1059)
+    page.locator(f'#tabs .room[data-room="#{room}"]').dispatch_event("click")
     expect(page.locator("#room-title")).to_have_text(room)
     return page, room
 
@@ -238,7 +240,11 @@ def test_it_notifies_when_the_page_is_visible_but_not_focused_and_not_when_focus
     page, room = room_page(ui)
     turn_on(page)
     ui.world.agent_say(f"#{room}", "scout", "@alice are you looking at this?")
-    expect(page.locator("#home-badge")).to_be_visible(timeout=30_000)  # the page heard it, focused
+    # The page heard it, focused: the badge shows the broker's own count, which includes this message. Not
+    # "the badge is visible": it already is, from what earlier tests left waiting on alice, and a Home list
+    # that arrives after the blur on a slower store would then be news (#1059).
+    waiting = len(page.request.get(ui.world.broker.base + "/api/home").json()["waiting"])
+    expect(page.locator("#home-badge")).to_have_text(str(waiting), timeout=30_000)
     page.evaluate("window.__focused = false")
     assert shown(page) == []  # the blur alone shows nothing: it was already seen
     ui.world.agent_say(f"#{room}", "bench", "@alice and this, from the other agent?")

@@ -29,6 +29,7 @@ import json
 import os
 import re
 import shutil
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -222,7 +223,10 @@ def open_room(page: Page, room: str) -> None:
     # yet: a row still on its way read as a phone, and the toggle's click hid the sidebar it was coming in
     if page.locator("#rooms-toggle").is_visible() and not tab.is_visible():
         page.click("#rooms-toggle")
-    tab.click()
+    # The sidebar rebuilds its rows on every frame, and a real click that lands between a row's removal and
+    # its replacement is lost (the title stays "Home"): the page's own click handler runs on the row that is
+    # there now (#1059).
+    tab.dispatch_event("click")
     expect(page.locator("#room-title")).to_have_text(room)
     if room == "build":
         expect(page.locator("#buddy-list .member")).to_have_count(4)
@@ -1856,6 +1860,12 @@ def test_mention_popover_fills_when_members_frame_arrives_after_typing(ui: UI) -
     page.locator("#input").fill("@")
     expect(page.locator("#mentions")).to_be_visible()  # broadcasts show before any agent
     expect(page.locator("#men-darius-skills-agent")).to_have_count(0)
+    # the frame is sent when the room opens, and on a slower store it can come after the popover: wait
+    # for it to be held, not for the page to look settled (#1059). Playwright runs the socket handler
+    # while the page waits, so the page's own clock does the waiting.
+    deadline = time.monotonic() + 15
+    while not held and time.monotonic() < deadline:
+        page.evaluate("() => new Promise(r => requestAnimationFrame(() => r(true)))")
     assert held, "the room's members frame must be held before the release"
 
     # The same input and caret remain; only the WebSocket frame changes.
@@ -3208,13 +3218,20 @@ def test_only_a_confirmed_fix_has_a_green_check_in_its_corner(
     expect(mark).to_have_attribute("focusable", "false")
     # the corner: at the card's right edge (its padding), on the top row beside the state word,
     # not over it
-    where = card.evaluate(
-        """c => {
-          const box = c.getBoundingClientRect();
-          const mark = c.querySelector('.board-confirmed').getBoundingClientRect();
-          const word = c.querySelector('.board-state').getBoundingClientRect();
+    # measured on the card that is on the page now, once it has its layout: a frame that comes late redraws
+    # the card, and the one the locator resolved earlier can be gone, which measures as all zeros (#1059)
+    where = wait_js(
+        page,
+        """() => {
+          const c = document.querySelector('#board .board-card[data-item="F2"]');
+          const m = c && c.querySelector('.board-confirmed');
+          const w = c && c.querySelector('.board-state');
+          if (!m || !w) return null;
+          const box = c.getBoundingClientRect(), mark = m.getBoundingClientRect();
+          const word = w.getBoundingClientRect();
+          if (!box.width || !mark.width) return null;
           return { right: box.right - mark.right, top: mark.top - box.top, clear: mark.left - word.right };
-        }"""
+        }""",
     )
     assert 0 < where["right"] <= 16 and 0 <= where["top"] <= 20 and where["clear"] > 0, where
     # --green: #2e9d4e in the light theme, #34c759 in the dark one
@@ -3223,7 +3240,8 @@ def test_only_a_confirmed_fix_has_a_green_check_in_its_corner(
     for label in ("F1", "F3", "F4", "Q1"):  # dropped, contested, being fixed, an open question
         expect(page.locator(f'#board .board-card[data-item="{label}"] .board-confirmed')).to_have_count(0)
     dropped = page.locator('#board .board-card[data-item="F1"] .board-card-title')
-    assert "line-through" in dropped.evaluate("e => getComputedStyle(e).textDecorationLine")
+    # waits for the settled card: a frame that arrives late on a slower store restyles it (#1059)
+    expect(dropped).to_have_css("text-decoration-line", "line-through")
 
     # a fix its raiser hasn't confirmed yet has no check; the raiser's confirmation adds it
     call(room, "claude-1", "review", action="concede", item="F3")
@@ -3488,7 +3506,13 @@ def test_a_contested_finding_shows_both_sides(ui: UI) -> None:
 
 
 def _width(loc: Any) -> float:
+    """The width of the element that is on the page now: a frame that comes late draws the board again, and
+    the node the locator found a moment ago has no box (#1059)."""
+    deadline = time.monotonic() + 15
     box = loc.bounding_box()
+    while box is None and time.monotonic() < deadline:
+        loc.page.wait_for_timeout(50)
+        box = loc.bounding_box()
     assert box is not None
     return float(box["width"])
 
@@ -3667,6 +3691,11 @@ def markdown_card(ui: UI, slug: str, **open_args: Any) -> Page:
     )  # fmt: skip
     page = ui.open(room=None, **open_args)
     open_room(page, slug)
+    # the room's members frame rebuilds the board when it arrives, and on a slower store it can come after
+    # the card is open and its diagram drawn, which puts the code back: let it land first (#1059)
+    for agent in ("claude-1", "codex-1"):
+        member = page.locator(f'#buddy-list .member[data-name="{agent}"]')
+        expect(member).to_have_count(1)  # in the DOM, not visible: a phone hides the list
     show_board(page)
     page.click('#board .board-card[data-item="F1"]')
     expect(page.locator("#board .board-detail")).to_be_visible()
@@ -4431,7 +4460,14 @@ def test_close_board_keeps_keyboard_focus_through_a_redraw(ui: UI) -> None:
         )
     )
     page.keyboard.press("Shift+Tab")  # where a keyboard user goes back to: the link before it
-    expect(page.locator("#board .board-head a")).to_be_focused()
+    link = page.locator("#board .board-head a")
+    expect(link).to_be_focused()
+    # and a frame after that (on a slower store it can come late, #1059) draws the header again: the link
+    # is a new element that has the focus
+    page.evaluate("document.querySelector('#board .board-head a').dataset.old = '1'")
+    ui.world.add_agents("#" + slug, ("codex-3",))
+    expect(link).not_to_have_attribute("data-old", "1")
+    expect(link).to_be_focused()
 
 
 @pytest.mark.parametrize(
