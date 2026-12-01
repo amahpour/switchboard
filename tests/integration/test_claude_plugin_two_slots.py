@@ -41,6 +41,23 @@ def host_of(stub: Stub) -> str:
     return stub.url.removeprefix("http://")
 
 
+def tag1(stub: Stub) -> str:
+    """The line before a wake from the first slot, spelled out: its address for the person, its tools for the
+    agent, which knows its switchboards only as two sets of tools (#1082)."""
+    return (
+        f"[first switchboard {host_of(stub)}: answer with the switchboard tools "
+        "(mcp__plugin_switchboard_switchboard__say and the rest)]"
+    )
+
+
+def tag2(stub: Stub) -> str:
+    """The same for the second slot: the switchboard-2 tools."""
+    return (
+        f"[second switchboard {host_of(stub)}: answer with the switchboard-2 tools "
+        "(mcp__plugin_switchboard_switchboard-2__say and the rest)]"
+    )
+
+
 def run_script(
     name: str,
     slot: int,
@@ -127,7 +144,7 @@ def test_each_slots_listener_waits_at_its_own_server_with_its_own_token(tmp_path
             b.release.set()  # the second switchboard has a message
             r = two.result(60)
             assert r.returncode == 2, r
-            assert r.stderr.splitlines() == [f"[switchboard {host_of(b)}]", note], r.stderr
+            assert r.stderr.splitlines() == [tag2(b), note], r.stderr
             assert not one.done()  # the first slot's listener is still waiting, nothing came to it
             # the woken session's next turn: the prompt hook of each slot ends its listener, and says nothing
             quiet = run_script("listen", 2, event="UserPromptSubmit", **{k: v for k, v in both.items()})
@@ -164,11 +181,11 @@ def test_the_first_message_from_either_switchboard_wakes_the_session_once(tmp_pa
         b.close()
     assert [w.returncode for w in woke] == [2, 2]
     assert woke[0].stderr.splitlines() == [
-        f"[switchboard {host_of(a)}]",
+        tag1(a),
         "[switchboard] alice in #ops: @claude-1 page me",
     ]
     assert woke[1].stderr.splitlines() == [
-        f"[switchboard {host_of(b)}]",
+        tag2(b),
         "[switchboard] bob in #deploy: @claude-1 ship it",
     ]
     assert "ship it" not in woke[0].stderr and "page me" not in woke[1].stderr
@@ -200,9 +217,7 @@ def test_a_refused_token_on_one_slot_wakes_the_session_once_and_names_that_slot(
     try:
         r = run_script("listen", 2, **both)
         assert r.returncode == 2, r
-        assert r.stderr.startswith(f"[switchboard {host_of(b)}] The listener for this session stopped"), (
-            r.stderr
-        )
+        assert r.stderr.startswith(f"{tag2(b)} The listener for this session stopped"), r.stderr
         assert "401" in r.stderr and "(unauthorized)" in r.stderr and "second agent token" in r.stderr
         assert "listen2.log" in r.stderr and not (tmp_path / "listen.log").exists()
         [line] = (tmp_path / "listen2.log").read_text().splitlines()

@@ -117,7 +117,12 @@ if (-not $url) { exit 0 } # an unset slot starts nothing
 # with two switchboards, what wakes the session says which one it is: its address, with no scheme and no login
 $label = ''
 if ($other) { $label = ($url -replace '^[^:/]*://', '' -replace '/.*$', '' -replace '^.*@', '') }
-$tag = if ($label) { "[switchboard $label]" } else { '[switchboard]' }
+# with two, the tag also names that slot's tools: the agent knows its switchboards as two sets of tools (#1082)
+$tag = '[switchboard]'
+if ($label) {
+    if ($n) { $tag = "[second switchboard ${label}: answer with the switchboard-2 tools (mcp__plugin_switchboard_switchboard-2__say and the rest)]" }
+    else { $tag = "[first switchboard ${label}: answer with the switchboard tools (mcp__plugin_switchboard_switchboard__say and the rest)]" }
+}
 $round = 900
 if ($env:SWITCHBOARD_LISTEN_S -cmatch '^[0-9]{1,9}\z') { $round = [Math]::Max(10, [int]$env:SWITCHBOARD_LISTEN_S) }
 $grace = 60 # how long a SessionStart listener asks again for a key the server doesn't know yet
