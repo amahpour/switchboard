@@ -357,17 +357,22 @@ def test_diff_shows_only_switchboard_entries_masked(tmp_path: Path, tmp_home: Pa
         lay_down(h, tmp_home, uh)
     rc, out = uninstall("all", tmp_home, uh, "--dry-run")
     assert rc == 0
+    shown = out
+    for base in sorted({str(tmp_path), str(tmp_home), real(tmp_path), real(tmp_home)}, key=len, reverse=True):
+        shown = shown.replace(base, "<tmp>")
+    assert "<tmp>" in shown  # the paths were there to strip, so the strip is what is being relied on
     for secret in (
         "placeholder-not-a-secret",
         "notify-user",
         "user-hook",
         "other-server",
         "git status",
-        # Devin's own setting ("shell": "zsh"), as the diff would print its value: quoted, since a bare
-        # "zsh" is three letters a random temp home's name can hold (/tmp/yk-0azsh9sq failed on macOS)
-        '"zsh"',
+        # Devin's own setting ("shell": "zsh"), however the diff would print it (quoted, `shell: zsh`,
+        # `shell = zsh`): the bare word, looked for in `shown`, where the temp paths are stripped, since
+        # a random temp home's name can hold it (/tmp/yk-0azsh9sq failed on macOS)
+        "zsh",
     ):
-        assert secret not in out
+        assert secret not in shown
     diff = out.split("\nsummary:\n")[0].splitlines()
     indented = [line for line in diff if line.startswith("  ")]
     assert indented and all(line.startswith(("  - ", "  ! ")) for line in indented)
