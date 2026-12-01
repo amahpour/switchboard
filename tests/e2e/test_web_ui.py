@@ -3624,6 +3624,18 @@ def test_a_contested_findings_sides_stack_in_a_narrow_card(ui: UI) -> None:
     )
 
 
+def board_boxes_hold(page: Page, test: str) -> None:
+    """Wait until ``test`` holds, a JavaScript condition on ``l`` and ``c``: the board's lanes and its open
+    card, both read at once in the page. The board is laid out again as late frames land and as the Members
+    pane closes, so two ``bounding_box()`` calls could see two different layouts (#1092)."""
+    wait_js(
+        page,
+        "() => { const L = document.querySelector('#board .board-lanes');"
+        " const C = document.querySelector('#board .board-detail'); if (!L || !C) return false;"
+        " const l = L.getBoundingClientRect(), c = C.getBoundingClientRect(); return " + test + "; }",
+    )
+
+
 def test_the_open_card_goes_under_the_lanes_when_both_cannot_fit(ui: UI) -> None:
     """#343: in a 1280 px window with Members open the board is about 700 px wide, and a 340 px
     card beside the lanes left them about 110 px each, titles wrapping every few letters. Under
@@ -3638,15 +3650,10 @@ def test_the_open_card_goes_under_the_lanes_when_both_cannot_fit(ui: UI) -> None
     )
     expect(detail).to_be_visible()
     expect(divider).to_be_hidden()
-    lanes_box, card_box = lanes.bounding_box(), detail.bounding_box()
-    assert lanes_box and card_box
-    assert card_box["y"] >= lanes_box["y"] + lanes_box["height"], (lanes_box, card_box)
-    assert lanes_box["width"] > 600 and abs(card_box["width"] - lanes_box["width"]) <= 1
+    board_boxes_hold(page, "c.y >= l.y + l.height && l.width > 600 && Math.abs(c.width - l.width) <= 1")
     page.click("#pane-toggle")  # Members closes: the board is wide enough for both
     expect(divider).to_be_visible()
-    lanes_box, card_box = lanes.bounding_box(), detail.bounding_box()
-    assert lanes_box and card_box
-    assert card_box["x"] >= lanes_box["x"] + lanes_box["width"] and lanes_box["width"] >= 420
+    board_boxes_hold(page, "c.x >= l.x + l.width && l.width >= 420")
 
 
 def test_a_person_answers_a_question_and_rules_on_a_finding(ui: UI) -> None:
