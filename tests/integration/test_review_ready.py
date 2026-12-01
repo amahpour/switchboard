@@ -246,6 +246,7 @@ async def test_a_verdict_is_shown_replaced_by_the_next_and_settles_no_finding(wo
     await world.verdict(world.reviewer, OPENED)
     shown = await world.show()
     assert "Verdicts: codex-1 at abc1234" in shown and "F1 [raised]" in shown
+    await world.review(world.reviewer, action="open", url=PR, head=FIX)  # a verdict names a commit of the board
     await world.verdict(world.reviewer, FIX)
     shown = await world.show()
     assert f"Verdicts: codex-1 at {FIX}" in shown and "Verdicts: codex-1 at abc1234" not in shown
@@ -298,3 +299,34 @@ async def test_a_reviewer_who_left_does_not_hold_the_board_back_and_is_named(wor
         await second.leave("#build")
     shown = await world.show()
     assert f"Ready at {SHORT} (codex-2 left without a verdict)" in shown
+
+
+PR_B = "https://github.com/example/shop/pull/8"
+B_HEAD = "7777777"
+
+
+async def test_a_verdict_at_another_boards_head_is_refused_and_leaves_the_real_one(world: Room) -> None:
+    """Two open boards: codex-1 acts on A, then gives a verdict with no url at B's head. It is refused
+    naming A's url and head, and its earlier verdict on A stays. Fails (#1104) if the call lands on A as a
+    verdict at a commit A never had, replacing codex-1's real one."""
+    await world.verdict(world.reviewer, OPENED)
+    await world.review(world.reviewer, action="open", url=PR_B, head=B_HEAD)
+    await world.review(world.reviewer, action="show", url=PR)  # A is the board it last acted on
+    bad = await world.review(world.reviewer, action="verdict", head=B_HEAD)
+    assert not bad["ok"] and PR in bad["error"] and OPENED in bad["error"] and "url=" in bad["error"]
+    assert "Verdicts: codex-1 at abc1234" in await world.show()
+    ok = await world.review(world.reviewer, action="verdict", head=B_HEAD, url=PR_B)
+    assert ok["ok"]
+
+
+async def test_a_verdict_at_an_old_head_a_fix_commit_or_a_short_sha_is_accepted(world: Room) -> None:
+    """The current head, a head the board was moved from, a fix's commit and a short sha of the head are all
+    commits of the board. Fails if the check is stricter than the commits the board was told."""
+    await world.review(world.reviewer, action="open", url=PR, head=NEWER_FULL)
+    assert (await world.verdict(world.reviewer, OPENED))["ok"]  # moved from
+    assert (await world.verdict(world.reviewer, NEWER_FULL))["ok"]  # current
+    assert (await world.verdict(world.reviewer, NEWER_FULL[:9]))["ok"]  # short sha of current
+    await world.review(world.reviewer, action="raise", title="off by one")
+    await world.review(world.author, action="concede", item="F1")
+    await world.review(world.author, action="fix", item="F1", commit=FIX, proof="t")
+    assert (await world.verdict(world.reviewer, FIX))["ok"]  # a fix's commit
