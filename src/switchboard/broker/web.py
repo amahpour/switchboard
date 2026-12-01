@@ -3074,6 +3074,12 @@ def _ws_hello(state: "BrokerState", sub: WsSubscriber, frame: dict[str, Any]) ->
             }
         )
         sub.offer({"t": "board", "room": name, **state.room_board.snapshot(room)})
+        # the room's review boards as they are now (#1092): a `review` frame is sent once, to whoever follows
+        # the room, so a page that says hello after a board changed (a reconnect, or a page still loading)
+        # would keep the board it read before until the next move
+        boards = state.boards.boards_named(name)
+        if boards:
+            sub.offer({"t": "review", "room": name, "boards": boards})
     return True
 
 
@@ -3114,4 +3120,10 @@ def _ws_board(state: "BrokerState", sub: WsSubscriber, frame: dict[str, Any]) ->
         # Something the page drew was not kept as it drew it (refused, or an older copy): the page keeps its
         # own copy until the broker's arrives, so it is given the committed board, which wins (#893).
         sub.offer({"t": "board", "room": name, **state.room_board.snapshot(room)})
+        # the room's review boards as they are now (#1092): a `review` frame is sent once, to whoever follows
+        # the room, so a page that says hello after a board changed (a reconnect, or a page still loading)
+        # would keep the board it read before until the next move
+        boards = state.boards.boards_named(name)
+        if boards:
+            sub.offer({"t": "review", "room": name, "boards": boards})
     return True

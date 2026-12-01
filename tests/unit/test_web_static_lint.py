@@ -431,9 +431,9 @@ BOARD_ASSETS = {
     "vendor/board/Assistant-SemiBold-CZ5MX6FK.woff2": (
         "bba47a7d1b185a4a2e0d265ec82aeac5dbc2dc9cb0f482a2ff57cbdfe4e5045d"
     ),
-    "vendor/board/NOTICE": ("e7c1ae94334f9c21b41c1eedd271efb5a133b65514e4bd344bbf825b9d7a8a7d"),
+    "vendor/board/NOTICE": ("8c7976524b708134bb074c701c255225817f785f9ee043da609564def7b2541e"),
     "vendor/board/board.css": ("03c329f17085043b2602f5f121484d8f7944fd3c4d87d77d0c428043583a733b"),
-    "vendor/board/board.js": ("6d2b3fc631e5c455175a39a66ec5bfc08366e06b2cb8ec89e997ffb4fa540870"),
+    "vendor/board/board.js": ("01fa3a1ae2aeb4a8867e175a062355aef732d2fdba80e9346881debb67b10899"),
     "vendor/board/chunks/chunk-75JZFLYL.js": (
         "c5863582ed60da3f54e232abf8544aee02efab2fa8c87525e95d0120d902750a"
     ),

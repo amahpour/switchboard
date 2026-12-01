@@ -516,6 +516,43 @@ async def test_every_move_gives_the_page_all_the_open_boards_and_the_last_close_
         web.close()
 
 
+async def test_a_hello_is_given_the_boards_as_they_are_now(broker: InProcBroker) -> None:
+    """A ``review`` frame goes once to whoever follows the room, so a page that says hello after a board
+    changed (a reconnect, or a page still loading on a slow store, #1092) must be given the boards then,
+    as it is given the members. Fails if a hello brings the members and settings but no ``review`` frame.
+    The first page follows the room until the join's debounced members frame (which draws the board again)
+    has gone out, so nothing else can give the second one its board."""
+
+    def next_review(ws: Any) -> dict[str, Any]:
+        deadline = time.monotonic() + 10
+        while True:
+            left = deadline - time.monotonic()
+            assert left > 0, "no review frame"
+            f = json.loads(ws.recv(timeout=left))
+            if f.get("t") == "review":
+                return f
+
+    async with FakeAgent(broker.home, "k1") as agent:
+        await agent.join("#build", "claude-1")
+        await tool(agent, action="open", url=PR_A)
+        await tool(agent, action="raise", url=PR_A, title="raised before the page followed the room")
+        web = broker.web_client()
+        first = ws_connect(broker, cookie_of(web))
+        second = ws_connect(broker, cookie_of(web))
+        try:
+            first.send(json.dumps({"t": "hello", "rooms": ["#build"], "after": {}}))
+            next_review(first)  # the members change the join queued has been published
+            second.send(json.dumps({"t": "hello", "rooms": ["#build"], "after": {}}))
+            f = next_review(second)
+            assert [b["url"] for b in f["boards"]] == [PR_A]
+            titles = [i["title"] for i in f["boards"][0]["items"]]
+            assert titles == ["raised before the page followed the room"]
+        finally:
+            first.close()
+            second.close()
+            web.close()
+
+
 async def test_closed_board_accepts_a_merge_without_changing_its_close_or_cards(broker: InProcBroker) -> None:
     """A later merge records the outcome on the closed row and keeps its original closure."""
     async with FakeAgent(broker.home, "k1") as agent:

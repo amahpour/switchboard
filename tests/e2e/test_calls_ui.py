@@ -230,6 +230,7 @@ def open_page(ui: UI, b: InProcBroker, room: str, *, cookie: str | None = None, 
         page.click("#rooms-toggle")
     # the sidebar rebuilds its rows on every frame, and a real click that lands between a row's removal and
     # its replacement is lost: the page's own click handler runs on the row that is there now (#1059)
+    expect(tab).to_be_visible()  # a row that is hidden or covered fails as a real click would (#1092)
     tab.dispatch_event("click")
     expect(page.locator("#room-title")).to_have_text(room)
     return page

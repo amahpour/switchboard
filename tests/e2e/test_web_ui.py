@@ -226,6 +226,7 @@ def open_room(page: Page, room: str) -> None:
     # The sidebar rebuilds its rows on every frame, and a real click that lands between a row's removal and
     # its replacement is lost (the title stays "Home"): the page's own click handler runs on the row that is
     # there now (#1059).
+    expect(tab).to_be_visible()  # a row that is hidden or covered fails as a real click would (#1092)
     tab.dispatch_event("click")
     expect(page.locator("#room-title")).to_have_text(room)
     if room == "build":
@@ -3596,9 +3597,18 @@ def test_a_contested_findings_sides_stack_in_a_narrow_card(ui: UI) -> None:
     sides = page.locator("#board .board-detail .board-side")
     expect(sides).to_have_count(2)
     assert _width(page.locator("#board .board-detail")) >= 440
-    first, second = sides.nth(0).bounding_box(), sides.nth(1).bounding_box()
-    assert first and second
-    assert abs(first["y"] - second["y"]) <= 1 and second["x"] > first["x"]  # side by side
+    # side by side: both sides measured in one read of the page, so a frame that draws the board again (the
+    # room's boards come with the page's hello, which on a slower store can be after the card is open, #1092)
+    # can't leave one box of the two to a node that has gone
+    wait_js(
+        page,
+        """() => {
+          const s = [...document.querySelectorAll('#board .board-detail .board-side')];
+          if (s.length !== 2) return false;
+          const a = s[0].getBoundingClientRect(), b = s[1].getBoundingClientRect();
+          return Math.abs(a.top - b.top) <= 1 && b.left > a.left;
+        }""",
+    )
     page.locator("#board-divider").focus()
     page.keyboard.press("Home")  # the card at its narrowest, 340 px
     # one above the other, each the card's width, once the card has its new width: a frame that redraws

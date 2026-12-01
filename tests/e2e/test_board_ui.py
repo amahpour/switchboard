@@ -415,6 +415,33 @@ def test_text_closed_with_escape_after_the_broker_answered_is_sent_again(
     assert token not in scene and "aB3aB3" not in scene
 
 
+def test_a_font_that_loads_while_text_is_being_typed_does_not_take_the_text_away(
+    ui: UI,  # noqa: F811
+    world: UIWorld,  # noqa: F811
+) -> None:
+    """The first text a cold browser draws loads its font, and the page redrew the whole scene when that
+    finished (#1092): the new text, still empty, was not in the scene it put back, and the editor went on
+    typing into nothing. Fails if text typed after the font event never reaches the drawing."""
+    room = "board-font-while-typing"
+    world.create_room(room)
+    page = ui.open(room)
+    frame = open_board(page)
+    board_frame = next(f for f in page.frames if f.url.endswith("/board"))
+    frame.locator("label").filter(has=frame.locator('[data-testid="toolbar-text"]')).click()
+    box = page.locator("#whiteboard-host iframe").bounding_box()
+    assert box is not None
+    page.mouse.click(box["x"] + box["width"] * 0.3, box["y"] + box["height"] * 0.4)
+    wait_js(board_frame, "() => window.sbBoard.api.getAppState().editingTextElement !== null")
+    board_frame.evaluate("() => document.fonts.dispatchEvent(new Event('loadingdone'))")
+    page.keyboard.insert_text("typed after the font")
+    board_frame.evaluate("() => document.fonts.dispatchEvent(new Event('loadingdone'))")
+    wait_js(
+        board_frame,
+        "() => window.sbBoard.api.getSceneElements().some(e => e.type === 'text'"
+        " && e.originalText === 'typed after the font')",
+    )
+
+
 # Added to the context before the board frame loads: its message listeners are wrapped as they register, so
 # that every `elements` message is held in the order it arrives, and `__deliver` hands the first one to them
 # as the parent would have (the same data and source). Nothing else about the frame changes.

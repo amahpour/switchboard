@@ -130,6 +130,7 @@ def _open(ui: UI, broker: InProcBroker, *, room: str = "calls", **options: Any) 
         page.click("#rooms-toggle")
     # the sidebar rebuilds its rows on every frame, and a real click that lands between a row's removal and
     # its replacement is lost: the page's own click handler runs on the row that is there now (#1059)
+    expect(tab).to_be_visible()  # a row that is hidden or covered fails as a real click would (#1092)
     tab.dispatch_event("click")
     expect(page.locator("#room-title")).to_have_text(room)
     return page
@@ -515,6 +516,7 @@ def test_the_call_bar_gets_its_listening_switches_when_the_members_frame_comes_a
     expect(page.locator("#st-conn")).to_have_text("Connected")
     tab = page.locator('#tabs .room[data-room="#late-members"]')
     tab.wait_for()
+    expect(tab).to_be_visible()  # a row that is hidden or covered fails as a real click would (#1092)
     tab.dispatch_event("click")
     expect(page.locator("#room-title")).to_have_text("late-members")
     expect(page.locator("#banner-meeting")).to_be_visible()

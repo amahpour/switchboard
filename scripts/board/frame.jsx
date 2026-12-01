@@ -101,11 +101,16 @@ document.addEventListener('keydown', () => { dirty = true; }, true);
 document.addEventListener('input', () => { dirty = true; clearTimeout(timer); timer = setTimeout(flush, 250); });
 document.addEventListener('pointerup', () => { pointer = false; timer = setTimeout(flush, 0); });
 // Font loading is asynchronous in a cold browser. Remeasure after its metrics are available.
-document.fonts.addEventListener('loadingdone', () => { if (api && session) apply(fullScene); });
+// A text being typed is not redrawn under the person's hands: the first text a cold browser draws loads its font,
+// and this event came while its editor was open, put the scene back without the new, still empty text and left the
+// editor typing into nothing (#1092). It is redrawn, with whatever was typed, once the editor closes.
+let refit = false;
+const editing = () => !!(api && api.getAppState().editingTextElement);
+document.fonts.addEventListener('loadingdone', () => { if (!api || !session) return; if (editing()) refit = true; else apply(fullScene); });
 createRoot(document.getElementById('board-root')).render(
   <Excalidraw langCode="en" aiEnabled={false} excalidrawAPI={value => { api = value; window.sbBoard = { api, flush }; post('ready'); }}
     initialData={{ appState: { currentItemFontFamily: 1 }, elements: [] }}
-    onChange={() => { if (!applying && dirty) { clearTimeout(timer); timer = setTimeout(flush, 250); } }}
+    onChange={() => { if (refit && !editing()) { refit = false; apply(fullScene); } if (!applying && dirty) { clearTimeout(timer); timer = setTimeout(flush, 250); } }}
     onLinkOpen={(_e, ev) => ev.preventDefault()}
     onPaste={() => false}
     UIOptions={{ tools: { image: false }, canvasActions: { loadScene: false, saveToActiveFile: false, export: false, saveAsImage: false, changeViewBackgroundColor: false, toggleTheme: false, clearCanvas: false } }}>
