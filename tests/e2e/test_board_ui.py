@@ -462,6 +462,62 @@ def test_text_closed_with_escape_after_the_broker_answered_is_sent_again(
     assert token not in scene and "aB3aB3" not in scene
 
 
+
+
+@pytest.mark.parametrize("flushes", [(100,), (171,), (191,), (210,), (100, 191), (191, 210), (211,)], ids=str)
+def test_a_secret_typed_across_flushes_still_ends_redacted(
+    ui: UI,  # noqa: F811
+    world: UIWorld,  # noqa: F811
+    flushes: tuple[int, ...],
+) -> None:
+    """A slow cold browser pauses long enough mid-typing for the frame's debounce to send the open text (#1103).
+    Here the pause is forced: type up to a split, make the frame send, wait for the broker's copy to come back
+    (a board frame from it), then type the rest and press Escape. Whatever the split, the drawing tab must end
+    with the broker's redacted text and the store must hold no token. Fails if the tab keeps the secret."""
+    room = "board-secret-split-" + "-".join(str(n) for n in flushes)
+    world.create_room(room)
+    page = ui.open(room)
+    evidence = BoardEvidence(page)
+    frame = open_board(page)
+    board_frame = next(f for f in page.frames if f.url.endswith("/board"))
+    token = "ghp" + "_" + "aB3" * 12
+    typed = "x" * 170 + " " + token + " end"
+    frame.locator("label").filter(has=frame.locator('[data-testid="toolbar-text"]')).click()
+    box = page.locator("#whiteboard-host iframe").bounding_box()
+    assert box is not None
+    page.mouse.click(box["x"] + box["width"] * 0.3, box["y"] + box["height"] * 0.4)
+    done = 0
+    for n in (*flushes, len(typed)):
+        page.keyboard.type(typed[done:n])
+        done = n
+        if n == len(typed):
+            break
+        sent_before = len(evidence.sockets)
+        board_frame.evaluate("() => window.sbBoard.flush()")
+        # the broker answers a change with the board's copy: wait for a frame from it after ours
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and not any(
+            x.startswith("from broker") for x in evidence.sockets[sent_before:]
+        ):
+            page.wait_for_timeout(20)
+    page.keyboard.press("Escape")
+    b = world.broker
+
+    def stored() -> str:
+        return str(b.on_loop(lambda: b.state.store.board_load(b.state.store.get_room("#" + room).id)))
+
+    wait_with_evidence(
+        board_frame,
+        evidence,
+        "() => window.sbBoard.api.getAppState().editingTextElement === null && window.sbBoard.api"
+        ".getSceneElements().some(e => e.type === 'text' && e.originalText.includes('[redacted'))",
+    )
+    assert token not in stored(), stored()[:3000]
+    assert "[redacted: github token]" in stored()
+    scene = board_frame.evaluate("JSON.stringify(window.sbBoard.api.getSceneElementsIncludingDeleted())")
+    assert token not in scene and "aB3aB3" not in scene, evidence.describe()
+
+
 def test_a_font_that_loads_while_text_is_being_typed_does_not_take_the_text_away(
     ui: UI,  # noqa: F811
     world: UIWorld,  # noqa: F811
