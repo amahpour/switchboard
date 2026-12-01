@@ -16,9 +16,16 @@
 # connection has told the server about the key, so at SessionStart it waits up to a minute
 # (SWITCHBOARD_LISTEN_GRACE_S) for the key's file and, while the server answers unknown_key, asks again every
 # second; a later Stop's listener doesn't wait.
+# Two switchboards (docs/DESIGN.md section 49.18, #1082): "listen 2" is the same listener for the plugin's second
+# slot (the second switchboard server and second agent token settings, the switchboard-2 MCP entry): one listener
+# per slot, each its own hook, with its own session file, key, markers and log (a 2 in their names), so neither can
+# cancel or confuse the other. A slot with no address starts nothing. A message wakes the session once, from the
+# one switchboard it came from; with both slots set the wake names the switchboard (its address) first.
 # It runs under Windows PowerShell 5.1, which ships with Windows, and under PowerShell 7. Keep this
 # file ASCII: 5.1 reads a file without a byte-order mark as ANSI.
 $ErrorActionPreference = 'Stop'
+$n = '' # the slot: nothing for the first, 2 for the second
+if ($args.Count -gt 0 -and $args[0] -ceq '2') { $n = '2' }
 function First($a, $b) { if ($a) { $a } else { $b } }
 $sid = ''
 # the plugin's own data folder, or the user's; never a shared one like %TEMP%, where another
@@ -39,7 +46,7 @@ function LogLine($status, $said) { # one line in listen.log: when, the session, 
     if (-not $dir) { return }
     try {
         [void][IO.Directory]::CreateDirectory($dir)
-        $log = Join-Path $dir 'listen.log'
+        $log = Join-Path $dir "listen$n.log"
         if ((Test-Path $log) -and (Get-Item $log).Length -gt 65536) { # a log that stays small
             [IO.File]::WriteAllLines($log, [string[]]@([IO.File]::ReadAllLines($log) | Select-Object -Last 100), $utf8)
         }
@@ -61,7 +68,7 @@ function Remember($name, [byte[]]$bytes) { # false when there is nowhere to writ
 function Alive { # Claude Code's own pid: a background hook outlives a Claude Code that quits
     try {
         -not [Diagnostics.Process]::GetProcessById($owner).HasExited -and
-            (-not $parkFile -or (Remembers "listening-$sid" "$PID"))
+            (-not $parkFile -or (Remembers "listening$n-$sid" "$PID"))
     } catch { $false }
 }
 
@@ -83,7 +90,7 @@ if ($sid -cnotmatch '^[A-Za-z0-9_-]+\z') { exit 0 }
 if ($event -cin 'UserPromptSubmit', 'SessionEnd', 'Notification') {
     if ($dir -and ($event -cne 'Notification' -or
             ((Field 'notification_type') -ceq 'permission_prompt' -and -not (Field 'agent_id')))) {
-        Remove-Item -ErrorAction SilentlyContinue (Join-Path $dir "listening-$sid")
+        Remove-Item -ErrorAction SilentlyContinue (Join-Path $dir "listening$n-$sid")
     }
     exit 0
 }
@@ -94,10 +101,28 @@ if ($env:CLAUDE_CODE_SESSION_ATTENDED -ceq '0') { exit 0 }
 # A /clear or compaction can happen mid-turn; its next Stop starts the listener. Starting one
 # here would report that busy session idle and could deliver a wake into the running turn.
 if ($event -cne 'Stop' -and -not ($event -ceq 'SessionStart' -and (Field 'source') -cin 'startup', 'resume')) { exit 0 }
-$url = First $env:CLAUDE_PLUGIN_OPTION_SERVER_URL $env:SWITCHBOARD_URL
+if ($n) {
+    $url = First $env:CLAUDE_PLUGIN_OPTION_SECOND_SERVER_URL $env:SWITCHBOARD_URL_2
+    $token = First $env:CLAUDE_PLUGIN_OPTION_SECOND_TOKEN $env:SWITCHBOARD_AGENT_TOKEN_2
+    $other = First $env:CLAUDE_PLUGIN_OPTION_SERVER_URL $env:SWITCHBOARD_URL
+    $keyname = 'listener-key2-'
+} else {
+    $url = First $env:CLAUDE_PLUGIN_OPTION_SERVER_URL $env:SWITCHBOARD_URL
+    $token = First $env:CLAUDE_PLUGIN_OPTION_TOKEN $env:SWITCHBOARD_AGENT_TOKEN
+    $other = First $env:CLAUDE_PLUGIN_OPTION_SECOND_SERVER_URL $env:SWITCHBOARD_URL_2
+    $keyname = 'listener-key-'
+}
 if ($url -and $url.EndsWith('/')) { $url = $url.Substring(0, $url.Length - 1) }
-$token = First $env:CLAUDE_PLUGIN_OPTION_TOKEN $env:SWITCHBOARD_AGENT_TOKEN
-if (-not $url) { exit 0 }
+if (-not $url) { exit 0 } # an unset slot starts nothing
+# with two switchboards, what wakes the session says which one it is: its address, with no scheme and no login
+$label = ''
+if ($other) { $label = ($url -replace '^[^:/]*://', '' -replace '/.*$', '' -replace '^.*@', '') }
+# with two, the tag also names that slot's tools: the agent knows its switchboards as two sets of tools (#1082)
+$tag = '[switchboard]'
+if ($label) {
+    if ($n) { $tag = "[second switchboard ${label}: answer with the switchboard-2 tools (mcp__plugin_switchboard_switchboard-2__say and the rest)]" }
+    else { $tag = "[first switchboard ${label}: answer with the switchboard tools (mcp__plugin_switchboard_switchboard__say and the rest)]" }
+}
 $round = 900
 if ($env:SWITCHBOARD_LISTEN_S -cmatch '^[0-9]{1,9}\z') { $round = [Math]::Max(10, [int]$env:SWITCHBOARD_LISTEN_S) }
 $grace = 60 # how long a SessionStart listener asks again for a key the server doesn't know yet
@@ -105,12 +130,12 @@ if ($env:SWITCHBOARD_LISTEN_GRACE_S -cmatch '^[0-9]{1,9}\z') { $grace = [int]$en
 $owner = 0
 if ($env:CLAUDE_PID -cmatch '^[0-9]{1,9}\z') { $owner = [int]$env:CLAUDE_PID }
 if ($owner -le 0) { LogLine 'no-owner' 'CLAUDE_PID is not set, so the listener can not tell when Claude Code quits'; exit 0 }
-$parkFile = Remember "listening-$sid" $utf8.GetBytes("$PID")
+$parkFile = Remember "listening$n-$sid" $utf8.GetBytes("$PID")
 # no typed token: the key bin/headers.cmd made for this Claude Code stands in for it
 $keyfile = ''
 if (-not $token) {
     if (-not $dir) { exit 0 }
-    $keyfile = Join-Path $dir "listener-key-$owner"
+    $keyfile = Join-Path $dir "$keyname$owner"
 }
 function ReadKey { # the key in the key file, if it holds one (sbl_ and 64 hex), else ''
     try {
@@ -137,6 +162,14 @@ if ($keyfile) {
 }
 $fix = 'Check the plugin settings, the server address and the agent token.'
 if ($keyfile) { $fix = 'Sign in to switchboard again from Claude Code (/mcp, then Authenticate).' }
+if ($n) {
+    $fix = 'Check the plugin settings, the second server address and the second agent token.'
+    if ($keyfile) { $fix = 'Sign in to the second switchboard again from Claude Code (/mcp, then switchboard-2, then Authenticate).' }
+}
+function SayWake([byte[]]$bytes) { # a wake from the server's body, naming the switchboard when there are two
+    if ($label) { SayText "$tag`n" }
+    Say $bytes
+}
 
 Add-Type -AssemblyName System.Net.Http
 # an older .NET Framework offers TLS 1.0 by default, which servers no longer take; a newer one lets Windows choose
@@ -174,13 +207,13 @@ function Stopped { # a reason nobody expects, such as a token that was refused: 
     $what = if ($m.Success) { $m.Groups[1].Value } else { '' }
     $reason = "$status $what"
     $named = if ($what) { " ($what)" } else { '' }
-    NoticeOnce $reason ("[switchboard] The listener for this session stopped, so room messages can no longer wake it while it is idle: the server answered $status$named. $fix The listener starts again at the end of this session's next turn. Details: " + (Join-Path $dir 'listen.log'))
+    NoticeOnce $reason ("$tag The listener for this session stopped, so room messages can no longer wake it while it is idle: the server answered $status$named. $fix The listener starts again at the end of this session's next turn. Details: " + (Join-Path $dir "listen$n.log"))
 }
 
 function NoticeOnce($reason, $text) {
     # The same reason at the next Stop must stay quiet, or it could loop the session awake.
-    if (Remembers "stopped-$sid" $reason) { exit 0 }
-    if (-not (Remember "stopped-$sid" $utf8.GetBytes($reason))) { exit 0 }
+    if (Remembers "stopped$n-$sid" $reason) { exit 0 }
+    if (-not (Remember "stopped$n-$sid" $utf8.GetBytes($reason))) { exit 0 }
     SayText "$text`n"
     exit 2
 }
@@ -200,8 +233,8 @@ while (Alive) {
     # The broker has already acknowledged a wake by the time its text arrives.
     # A local hook may cancel the next park, but the completed wake still belongs to this session.
     if ($status -ceq '200') {
-        if ($dir) { Remove-Item -ErrorAction SilentlyContinue (Join-Path $dir "stopped-$sid") }
-        Say $body
+        if ($dir) { Remove-Item -ErrorAction SilentlyContinue (Join-Path $dir "stopped$n-$sid") }
+        SayWake $body
         exit 2
     }
     if (-not (Alive)) { exit 0 }
@@ -210,15 +243,15 @@ while (Alive) {
     switch -CaseSensitive ($status) {
         '410' { # someone else ended the session: say so once, or it goes deaf without a word
             LogLine 410 $said
-            if (Remembers "ended-$sid" $utf8.GetString($body)) { exit 0 }
-            if (-not (Remember "ended-$sid" $body)) { exit 0 }
-            Say $body
+            if (Remembers "ended$n-$sid" $utf8.GetString($body)) { exit 0 }
+            if (-not (Remember "ended$n-$sid" $body)) { exit 0 }
+            SayWake $body
             exit 2
         }
         '408' {
             $unreachableSince = $null
-            if (Remembers "stopped-$sid" 'unreachable') {
-                Remove-Item -ErrorAction SilentlyContinue (Join-Path $dir "stopped-$sid")
+            if (Remembers "stopped$n-$sid" 'unreachable') {
+                Remove-Item -ErrorAction SilentlyContinue (Join-Path $dir "stopped$n-$sid")
             }
             $backoff = 1; Start-Sleep -Seconds 1
         }
@@ -235,9 +268,9 @@ while (Alive) {
                     if ($null -eq $unreachableSince) { $unreachableSince = $now }
                     $remaining = $outageLimit - ($now - $unreachableSince).TotalSeconds
                     if ($remaining -le 0) {
-                        $note = "Switchboard has been unreachable for at least 2 minutes. The listener stopped. It tries again at the end of this session's next turn."
+                        $note = "Switchboard$(if ($label) { " $label" }) has been unreachable for at least 2 minutes. The listener stopped. It tries again at the end of this session's next turn."
                         LogLine 'unreachable' $note
-                        NoticeOnce 'unreachable' "[switchboard] $note"
+                        NoticeOnce 'unreachable' "$tag $note"
                     }
                     $delay = [Math]::Min($delay, $remaining)
                 }
