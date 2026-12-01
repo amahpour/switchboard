@@ -313,6 +313,51 @@ def test_an_agent_elbow_arrow_follows_a_shape_a_person_drags(
         assert abs(p[0] - q[0]) < 1 or abs(p[1] - q[1]) < 1, after["points"]
 
 
+# The frame's `change` messages as the page receives them, and the page's `board` socket frames, kept so that a
+# failure says which side lost the text (#1103): the frame never sent it, or the broker's copy never came back.
+RECORD_FRAME_CHANGES = """(() => { if (location.pathname === '/board') return;
+          window.__changes = [];
+          window.addEventListener('message', ev => {
+            const m = ev.data;
+            if (m && m.t === 'sb-board' && m.action === 'change') window.__changes.push((m.elements || []).map(
+              e => [e.id, e.type, e.version, e.isDeleted, e.type === 'text' ? e.originalText : null]));
+          });
+        })();"""
+
+
+class BoardEvidence:
+    """What crossed in each direction, for the message of a failed wait."""
+
+    def __init__(self, page: Page) -> None:
+        self.page = page
+        self.sockets: list[str] = []
+        page.context.add_init_script(RECORD_FRAME_CHANGES)
+        page.on("websocket", self._watch)
+
+    def _watch(self, ws: Any) -> None:
+        ws.on("framesent", lambda f: self._keep("to broker", f))
+        ws.on("framereceived", lambda f: self._keep("from broker", f))
+
+    def _keep(self, way: str, payload: Any) -> None:
+        text = payload if isinstance(payload, str) else str(payload)
+        if '"board"' in text[:40]:
+            self.sockets.append(f"{way}: {text[:600]}")
+
+    def describe(self) -> str:
+        try:
+            changes = self.page.evaluate("() => window.__changes")
+        except Exception as exc:  # the page may be gone
+            changes = f"unreadable: {exc}"
+        return f"frame change messages: {changes}\nboard socket frames: {self.sockets}"
+
+
+def wait_with_evidence(frame: Any, evidence: BoardEvidence, expression: str) -> None:
+    try:
+        wait_js(frame, expression)
+    except Exception as exc:
+        raise AssertionError(f"{exc}\n{evidence.describe()}") from exc
+
+
 def test_a_secret_a_person_types_is_cut_out_and_the_drawing_tab_shows_the_committed_text(
     ui: UI,  # noqa: F811
     world: UIWorld,  # noqa: F811
@@ -326,6 +371,7 @@ def test_a_secret_a_person_types_is_cut_out_and_the_drawing_tab_shows_the_commit
     room = "board-secret"
     world.create_room(room)
     page = ui.open(room)
+    evidence = BoardEvidence(page)
     frame = open_board(page)
     board_frame = next(f for f in page.frames if f.url.endswith("/board"))
     token = "ghp" + "_" + "aB3" * 12
@@ -341,8 +387,9 @@ def test_a_secret_a_person_types_is_cut_out_and_the_drawing_tab_shows_the_commit
     def stored() -> str:
         return str(b.on_loop(lambda: b.state.store.board_load(b.state.store.get_room("#" + room).id)))
 
-    wait_js(
+    wait_with_evidence(
         board_frame,
+        evidence,
         "() => window.sbBoard.api.getSceneElements()"
         ".some(e => e.type === 'text' && e.originalText.includes('[redacted'))",
     )
