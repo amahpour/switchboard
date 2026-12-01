@@ -3688,6 +3688,14 @@ CARD_DETAIL = (
 )
 
 
+def members_landed(page: Page, agents: tuple[str, ...]) -> None:
+    """Wait for the room's members frame. It rebuilds the board when it arrives, and on a slower store it
+    can come after a card is open and its diagram drawn, which puts the code back (#1059, #1092)."""
+    for agent in agents:
+        member = page.locator(f'#buddy-list .member[data-name="{agent}"]')
+        expect(member).to_have_count(1)  # in the DOM, not visible: a phone hides the list
+
+
 def markdown_card(ui: UI, slug: str, **open_args: Any) -> Page:
     """A board with one finding whose detail is Markdown with a list, code, a table and a Mermaid
     block, open on that card."""
@@ -3701,11 +3709,7 @@ def markdown_card(ui: UI, slug: str, **open_args: Any) -> Page:
     )  # fmt: skip
     page = ui.open(room=None, **open_args)
     open_room(page, slug)
-    # the room's members frame rebuilds the board when it arrives, and on a slower store it can come after
-    # the card is open and its diagram drawn, which puts the code back: let it land first (#1059)
-    for agent in ("claude-1", "codex-1"):
-        member = page.locator(f'#buddy-list .member[data-name="{agent}"]')
-        expect(member).to_have_count(1)  # in the DOM, not visible: a phone hides the list
+    members_landed(page, ("claude-1", "codex-1"))
     show_board(page)
     page.click('#board .board-card[data-item="F1"]')
     expect(page.locator("#board .board-detail")).to_be_visible()
@@ -3778,6 +3782,7 @@ def test_a_broken_diagram_in_a_card_shows_its_source_and_why(ui: UI) -> None:
          detail=f"{FENCE}mermaid\nflowchart LR\n  A -->\n{FENCE}")  # fmt: skip
     page = ui.open(room=None)
     open_room(page, "e2e-board-md-broken")
+    members_landed(page, ("claude-1", "codex-1"))
     show_board(page)
     page.click('#board .board-card[data-item="F1"]')
     box = page.locator("#board .board-detail .md-pre")
