@@ -84,7 +84,7 @@ def test_the_cap_is_asked_each_time_so_a_host_can_change_it(capped: tuple[InProc
     assert refused(admin, "dave").status_code == 200
     box[0] = 1
     r = refused(admin, "erin")
-    assert r.status_code == 409 and r.json()["message"] == "This workspace can have at most 1 people."
+    assert r.status_code == 409 and r.json()["message"] == "This workspace can have at most 1 person."
     assert len(names(b)) == 3
 
 

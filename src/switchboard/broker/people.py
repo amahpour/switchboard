@@ -121,7 +121,7 @@ def cap_problem(state: "BrokerState") -> str | None:
     if not ok:
         return "This workspace can't have more people right now."
     if limit is not None and 1 + len(state.store.people()) >= limit:  # 1: the owner
-        return f"This workspace can have at most {limit} people."
+        return f"This workspace can have at most {limit} {'person' if limit == 1 else 'people'}."
     return None
 
 

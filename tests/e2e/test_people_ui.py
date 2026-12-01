@@ -306,12 +306,14 @@ def test_the_people_page_says_the_workspace_is_full_and_removing_someone_makes_r
     add_one("Bob")
     expect(page.locator("#invite-text")).to_be_visible()
     page.click("#invite-done")
-    add_one("Carol")
+    # the refused add's 409 is the page's one console error (the browser reports the failed request): wait for
+    # that event, not for time to pass, then check it is the only problem
+    with page.expect_console_message(lambda m: m.type == "error" and "409" in m.text):
+        add_one("Carol")
     expect(page.locator("#people-result-add")).to_have_text("This workspace can have at most 2 people.")
     expect(page.locator(".person-card")).to_have_count(2)
     assert [p.name for p in capped.on_loop(lambda: capped.state.store.people())] == ["bob"]
-    page.wait_for_timeout(300)
-    assert all("409" in p and "/api/people" in p for p in ui.problems), ui.problems
+    assert ui.problems and all("409" in p and "/api/people" in p for p in ui.problems), ui.problems
     ui.problems.clear()
 
     page.locator(".person-card").nth(1).get_by_role("button", name="Remove").click()
