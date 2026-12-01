@@ -44,7 +44,10 @@ SDIST_MAY = (
     "LICENSE",
     ".gitignore",
 )
-SDIST_MAX_BYTES = 4_000_000  # it was 11 MB with docs/media and the tests in it
+# It was 11 MB with docs/media and the tests in it. The cap was 4 MB until the package's own runtime
+# files (the vendored Mermaid and whiteboard bundles, app.js) outgrew it; 5 MB with the maintainer's
+# yes of 2026-12-01.
+SDIST_MAX_BYTES = 5_000_000
 
 
 def fail(msg: str) -> None:

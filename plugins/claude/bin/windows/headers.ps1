@@ -10,7 +10,8 @@
 # signed-in connection can make the key count; the key itself never leaves this machine except in those
 # scripts' requests to the server, and it opens nothing but their two routes.
 # Whatever goes wrong, it prints {} and exits 0: the connection then has no key and the scripts do nothing,
-# exactly as before. The data folder is its one argument (Claude Code fills it in on the command line; the
+# exactly as before. The plugin's second switchboard entry passes a second argument, 2 (section 49.18, #1082): its
+# key goes to listener-key2-<pid>, so the two entries' keys never meet. The data folder is its first argument (Claude Code fills it in on the command line; the
 # helper's environment has none of the plugin's settings).
 # Claude Code's pid is found from this script's ancestors, since the helper's own CLAUDE_PID is whoever
 # started Claude Code's: the first one that is not a shell (seen: claude.exe, then cmd.exe, then this script),
@@ -106,6 +107,8 @@ function MakePrivate([string]$path) { # readable by the user only: 0600, or on W
     }
 }
 
+$prefix = 'listener-key-'
+if ($args.Count -gt 1 -and $args[1] -ceq '2') { $prefix = 'listener-key2-' }
 $dir = $args[0]
 if (-not $dir) { $dir = $env:CLAUDE_PLUGIN_DATA }
 $home_dir = [Environment]::GetFolderPath('UserProfile')
@@ -132,11 +135,11 @@ $tmp = Join-Path $dir ('.listener-key.' + [Guid]::NewGuid().ToString('N').Substr
 MakePrivate $tmp
 [IO.File]::WriteAllBytes($tmp, [Text.Encoding]::ASCII.GetBytes($key + "`n"))
 # a rename, so a reader never sees half a key, and a link planted at the name is replaced, never followed
-Move-Item -LiteralPath $tmp -Destination (Join-Path $dir "listener-key-$claude") -Force
+Move-Item -LiteralPath $tmp -Destination (Join-Path $dir "$prefix$claude") -Force
 $tmp = ''
 # the keys of Claude Codes that have gone, so the folder holds only live ones
-foreach ($file in [IO.Directory]::GetFiles($dir, 'listener-key-*')) {
-    $owner = [IO.Path]::GetFileName($file).Substring('listener-key-'.Length)
+foreach ($file in [IO.Directory]::GetFiles($dir, "$prefix*")) {
+    $owner = [IO.Path]::GetFileName($file).Substring($prefix.Length)
     if ($owner -cmatch '^[0-9]{1,9}\z' -and [int]$owner -ne $claude -and -not (Alive ([int]$owner))) {
         Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
     }

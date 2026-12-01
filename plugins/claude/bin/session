@@ -12,10 +12,12 @@
 # reports the session then; the server takes a key for one session only.
 # Git for Windows' sh (Git Bash) is where Claude Code runs this on Windows when Git is installed; there
 # the PowerShell version does the job (windows/session.ps1, #440). Windows without Git runs session.cmd instead.
+# "session 2" reports to the plugin's second switchboard (docs/DESIGN.md §49.18, #1082), with that slot's own address,
+# token and listener key; with no second address it does nothing.
 case $(uname -s) in
   MINGW* | MSYS* | CYGWIN*)
     [ -f "${0%/*}/windows/session.ps1" ] &&
-      exec powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${0%/*}/windows/session.ps1" ;;
+      exec powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${0%/*}/windows/session.ps1" "$@" ;;
 esac
 input=$(cat)
 field() {
@@ -28,14 +30,21 @@ event=$(plain "$(field hook_event_name)")
 sid=$(plain "$(field session_id)")
 case $event in SessionStart | SessionEnd) ;; *) exit 0 ;; esac
 [ -n "$sid" ] || exit 0
-url=${CLAUDE_PLUGIN_OPTION_SERVER_URL:-$SWITCHBOARD_URL}
+keyname=listener-key-
+if [ "${1:-}" = 2 ]; then
+  url=${CLAUDE_PLUGIN_OPTION_SECOND_SERVER_URL:-$SWITCHBOARD_URL_2}
+  token=${CLAUDE_PLUGIN_OPTION_SECOND_TOKEN:-$SWITCHBOARD_AGENT_TOKEN_2}
+  keyname=listener-key2-
+else
+  url=${CLAUDE_PLUGIN_OPTION_SERVER_URL:-$SWITCHBOARD_URL}
+  token=${CLAUDE_PLUGIN_OPTION_TOKEN:-$SWITCHBOARD_AGENT_TOKEN}
+fi
 url=${url%/}
-token=${CLAUDE_PLUGIN_OPTION_TOKEN:-$SWITCHBOARD_AGENT_TOKEN}
 [ -n "$url" ] || exit 0
 if [ -z "$token" ]; then # no typed token: the key bin/headers made for this Claude Code, in the plugin's data folder
   dir=${CLAUDE_PLUGIN_DATA:-${HOME:+$HOME/.cache/switchboard}}
   [ -n "$dir" ] || exit 0
-  token=$(cat "$dir/listener-key-${CLAUDE_PID:-$PPID}" 2>/dev/null)
+  token=$(cat "$dir/$keyname${CLAUDE_PID:-$PPID}" 2>/dev/null)
   case $token in sbl_*) ;; *) exit 0 ;; esac
   case ${token#sbl_} in '' | *[!0-9a-f]*) exit 0 ;; esac
   [ "${#token}" -eq 68 ] || exit 0

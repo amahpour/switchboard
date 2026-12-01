@@ -29,9 +29,17 @@ $event = Plain 'hook_event_name'
 $sid = Plain 'session_id'
 if ($event -cne 'SessionStart' -and $event -cne 'SessionEnd') { exit 0 }
 if (-not $sid) { exit 0 }
-$url = First $env:CLAUDE_PLUGIN_OPTION_SERVER_URL $env:SWITCHBOARD_URL
+# "session 2" is the plugin's second switchboard slot (docs/DESIGN.md section 49.18, #1082): its own address, token and key
+$keyname = 'listener-key-'
+if ($args.Count -gt 0 -and $args[0] -ceq '2') {
+    $url = First $env:CLAUDE_PLUGIN_OPTION_SECOND_SERVER_URL $env:SWITCHBOARD_URL_2
+    $token = First $env:CLAUDE_PLUGIN_OPTION_SECOND_TOKEN $env:SWITCHBOARD_AGENT_TOKEN_2
+    $keyname = 'listener-key2-'
+} else {
+    $url = First $env:CLAUDE_PLUGIN_OPTION_SERVER_URL $env:SWITCHBOARD_URL
+    $token = First $env:CLAUDE_PLUGIN_OPTION_TOKEN $env:SWITCHBOARD_AGENT_TOKEN
+}
 if ($url -and $url.EndsWith('/')) { $url = $url.Substring(0, $url.Length - 1) }
-$token = First $env:CLAUDE_PLUGIN_OPTION_TOKEN $env:SWITCHBOARD_AGENT_TOKEN
 if (-not $url) { exit 0 }
 if (-not $token) { # no typed token: the key bin/headers.cmd made for this Claude Code, in the plugin's data folder
     $profile_dir = [Environment]::GetFolderPath('UserProfile')
@@ -39,7 +47,7 @@ if (-not $token) { # no typed token: the key bin/headers.cmd made for this Claud
     if (-not $dir -or $env:CLAUDE_PID -cnotmatch '^[0-9]{1,9}\z') { exit 0 }
     try {
         # shared for reading, writing and deleting, so the helper can replace the file while this reads it
-        $fs = [IO.File]::Open((Join-Path $dir "listener-key-$env:CLAUDE_PID"), [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+        $fs = [IO.File]::Open((Join-Path $dir "$keyname$env:CLAUDE_PID"), [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
         try {
             $buffer = New-Object byte[] 256
             $text = [Text.Encoding]::ASCII.GetString($buffer, 0, $fs.Read($buffer, 0, 256)).Trim()
