@@ -7,7 +7,7 @@ moment it stopped. A shot that passes keeps nothing, so the artifact holds only 
 for 20 s, once in 40 failed runs, and never again locally. A call log alone can't say what the page was
 doing; a trace can.
 
-Loaded by ``ui_shots.py`` (run by hand and by CI's ``frontend`` job) and by its unit test. It needs no
+Loaded by ``ui_shots.py`` (run by hand and by CI's ``screenshots`` job) and by its unit test. It needs no
 Playwright of its own: it wraps the browser it is given."""
 
 from __future__ import annotations
