@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import re
 import shutil
+import time
 from collections.abc import Iterator
 from typing import Any, NamedTuple
 
@@ -68,10 +69,20 @@ def logo_shown(avatar: Locator, platform: str, where: str = "") -> None:
         # these expectations resolve the current node on each retry, at the same exact tile size.
         expect(avatar).to_have_css("width", f"{TILE[where]}px")
         expect(avatar).to_have_css("height", f"{TILE[where]}px")
+    # the logo comes from a stylesheet the page fetches from the broker, and on a slower store it can land
+    # after the tile is drawn at its size: wait for the image, not for the tile (#1059)
+    expect(avatar).to_have_css("background-image", re.compile(r"^url\("))
+    # a frame that comes in between draws the avatar again, and the new node is measured on its own: ask the
+    # node that is there until it has its image, so a node drawn just now is not read as a missing logo
     got = avatar.evaluate(PIXEL)
+    deadline = time.monotonic() + 15
+    while got is None and time.monotonic() < deadline:
+        avatar.page.wait_for_timeout(50)
+        got = avatar.evaluate(PIXEL)
     assert got is not None and got["url"] == path and got["width"] == width, (where, platform, got)
-    look = avatar.evaluate("el => { const s = getComputedStyle(el); return [s.backgroundColor, s.color]; }")
-    assert look == [WHITE, NO_TEXT], (where, platform, look)
+    # (expectations read the node on the page at each retry: a node a late frame replaced has no style)
+    expect(avatar).to_have_css("background-color", WHITE)
+    expect(avatar).to_have_css("color", NO_TEXT)
     expect(avatar.locator("svg")).to_have_count(0)
 
 
@@ -215,9 +226,11 @@ def open_page(ui: UI, b: InProcBroker, room: str, *, cookie: str | None = None, 
     tab.or_(page.locator("#rooms-toggle")).filter(
         visible=True
     ).first.wait_for()  # the sidebar draws late (#1042)
-    if not tab.is_visible():
+    if page.locator("#rooms-toggle").is_visible() and not tab.is_visible():
         page.click("#rooms-toggle")
-    tab.click()
+    # the sidebar rebuilds its rows on every frame, and a real click that lands between a row's removal and
+    # its replacement is lost: the page's own click handler runs on the row that is there now (#1059)
+    tab.dispatch_event("click")
     expect(page.locator("#room-title")).to_have_text(room)
     return page
 
@@ -490,11 +503,9 @@ def test_a_call_that_does_not_say_its_platform_keeps_the_sound_wave_drawing(
     ):
         expect(avatar).to_have_class(re.compile(r"\bh-call\b"))
         expect(avatar.locator("svg.ic-call")).to_have_count(1)
-        look = avatar.evaluate(
-            "el => { const s = getComputedStyle(el); return [s.backgroundImage, s.backgroundColor]; }"
-        )
-        # the neutral tile, no image
-        assert look[0] == "none" and look[1] == "rgb(236, 236, 240)", (where, look)
+        # the neutral tile, no image (expectations read the node that is on the page on each retry, #1059)
+        expect(avatar).to_have_css("background-image", "none")
+        expect(avatar).to_have_css("background-color", "rgb(236, 236, 240)")
         ink = avatar.locator("svg.ic").evaluate(
             "el => { const s = getComputedStyle(el); return [s.fill, s.stroke]; }"
         )

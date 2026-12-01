@@ -157,6 +157,9 @@ def test_show_older_pages_back_and_posting_returns_to_all(ui: UI) -> None:
     hidden under a filter."""
     ids = seed(ui.world)
     page = ui.open(MANY)
+    # the room's backlog is in the log first: lines that come after the filter was asked for are merged under
+    # it and count as shown, not as the newest 50 (#1059)
+    expect(page.locator(f'#log .line[data-id="{ids["many52"]}"]')).to_have_count(1)
     button(page, "mentions").click()
     expect(page.locator("#room-filter-note")).to_have_text("The newest 50 messages addressed to you")
     expect(page.locator("#log .filter-older")).to_be_visible()
@@ -253,9 +256,12 @@ def test_a_live_match_keeps_the_focus_on_show_older(ui: UI) -> None:
     the focus is on the new Show older, not dropped to the page. Fails if the redraw removes the focused
     button without giving the focus back."""
     room = "e2e-filters-focus"
-    fresh_room(ui.world, room, mentions=53, agent="scout")
+    planted = fresh_room(ui.world, room, mentions=53, agent="scout")
     try:
         page = ui.open(room)
+        # the room's backlog is in the log before the filter is asked for: lines that come after it are
+        # merged under the filter and count as shown, not as the newest 50 (#1059)
+        expect(page.locator(f'#log .line[data-id="{planted[-1]}"]')).to_have_count(1)
         button(page, "mentions").click()
         expect(page.locator("#room-filter-note")).to_have_text("The newest 50 messages addressed to you")
         older = page.locator("#log .filter-older")

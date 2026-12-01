@@ -126,9 +126,11 @@ def _open(ui: UI, broker: InProcBroker, *, room: str = "calls", **options: Any) 
     tab.or_(page.locator("#rooms-toggle")).filter(
         visible=True
     ).first.wait_for()  # the sidebar draws late (#1042)
-    if not tab.is_visible():
+    if page.locator("#rooms-toggle").is_visible() and not tab.is_visible():
         page.click("#rooms-toggle")
-    tab.click()
+    # the sidebar rebuilds its rows on every frame, and a real click that lands between a row's removal and
+    # its replacement is lost: the page's own click handler runs on the row that is there now (#1059)
+    tab.dispatch_event("click")
     expect(page.locator("#room-title")).to_have_text(room)
     return page
 
@@ -468,6 +470,63 @@ def _plant_agents(broker: InProcBroker, room: str, modes: dict[str, str]) -> Non
     broker.on_loop(plant)
 
 
+def test_the_call_bar_gets_its_listening_switches_when_the_members_frame_comes_after_the_call(
+    ui: UI, calls: InProcBroker
+) -> None:
+    """The bar's Listening switches are one for each agent in the room. A room frame that carries the call can
+    come before the members frame (it did on Postgres, #1059): the switches must appear when the members come,
+    not wait for the next room frame. Fails if the bar keeps no switches after the members frame arrives."""
+    import json
+
+    from playwright.sync_api import WebSocketRoute
+
+    broker = calls
+    assert _post(broker, "/api/rooms", {"name": "#late-members"}).status_code == 200
+    _plant_agents(broker, "#late-members", {"claude-1": "prompting"})
+
+    def start_call() -> None:
+        room = broker.state.store.get_room("#late-members")
+        assert room is not None
+        row = broker.state.store.insert_meeting(room.id, started_by="alice", platform="meet")
+        broker.state.store.set_meeting_live(row.id)
+        broker.state.service.publish_settings(room.id)
+
+    broker.on_loop(start_call)
+    held: list[str | bytes] = []
+    sockets: list[WebSocketRoute] = []
+
+    def route(ws: WebSocketRoute) -> None:
+        sockets.append(ws)
+        server = ws.connect_to_server()
+
+        def from_server(message: str | bytes) -> None:
+            frame = json.loads(message)
+            if frame.get("t") == "members" and frame.get("room") == "#late-members":
+                held.append(message)
+            else:
+                ws.send(message)
+
+        server.on_message(from_server)
+
+    ctx = ui.context()
+    ctx.route_web_socket("**/ws", route)
+    page = ctx.new_page()
+    page.goto(broker.login_url())
+    expect(page.locator("#st-conn")).to_have_text("Connected")
+    tab = page.locator('#tabs .room[data-room="#late-members"]')
+    tab.wait_for()
+    tab.dispatch_event("click")
+    expect(page.locator("#room-title")).to_have_text("late-members")
+    expect(page.locator("#banner-meeting")).to_be_visible()
+    deadline = time.monotonic() + 15
+    while not held and time.monotonic() < deadline:
+        page.evaluate("() => new Promise(r => requestAnimationFrame(() => r(true)))")
+    assert held, "the room's members frame must be held before the release"
+    expect(page.get_by_role("switch", name="Listening: claude-1")).to_have_count(0)
+    sockets[-1].send(held.pop(0))
+    expect(page.get_by_role("switch", name="Listening: claude-1")).to_have_attribute("aria-checked", "false")
+
+
 def test_the_call_bar_turns_an_agents_listening_on_and_off(ui: UI, calls: InProcBroker) -> None:
     """Each agent has a Listening switch in the call bar. It is named for its agent, reachable by Tab, and
     sends the person's own /meeting listen command: on shows "listening" in Members and a Listening chip in
@@ -694,6 +753,12 @@ def test_the_call_bar_shows_no_speaker_it_does_not_recognize(
         settings["meeting"] = {**settings["meeting"], "voice": True, **extra}
         broker.state.hub.room_settings(room, settings)
 
+    # The frame is sent once and stored nowhere, so the page has to be subscribed to the room first: that
+    # is its hello, which on a slower store comes after the room is on screen (#1059).
+    def subscribed() -> bool:
+        return any(room in getattr(s, "rooms", ()) for s in broker.state.hub.subs)
+
+    _until(lambda: broker.on_loop(subscribed), "the page to subscribe to the room", timeout=15)
     broker.on_loop(send)
     expect(bar).to_contain_text("agents can speak")  # the frame arrived
     expect(bar).not_to_contain_text("has the mic")
