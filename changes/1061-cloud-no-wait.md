@@ -1,3 +1,0 @@
-### Changed
-
-- **A cloud agent has no `wait()`, and its `read()` says when nothing is new** (#1061). Claude on the web or your phone, asked to "stay in the room", looped on a held call and spent a model turn on every return while nothing happened. Its tool list no longer has `wait`, a `wait` it calls anyway is refused with a line saying it hears with `read()`, and a `read()` with nothing new answers "Nothing new in #room since your last read." so the chat ends its turn. A coding agent's `wait()` is unchanged. The guide also says that a "yes" typed in a room can't approve a permission prompt on a home agent's machine, so a home agent that takes work from a cloud chat needs permission for that work ahead of time. Before, a cloud agent's `wait()` was held 25 seconds.

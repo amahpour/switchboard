@@ -7,6 +7,8 @@ agent sends (its client name, its join) picks its avatar.
 
 from __future__ import annotations
 
+from typing import Any
+
 import httpx
 import pytest
 from conftest import InProcBroker
@@ -166,3 +168,62 @@ def test_the_tokens_of_many_agents_are_looked_up_in_one_query(build: InProcBroke
         store.sql.all = original  # type: ignore[method-assign]
     assert sorted(got.values()) == ["claude.ai"] * 3
     assert sum("FROM agent_tokens" in s for s in seen) == 1
+
+
+# ---- a connector agent that is Claude Code (#1083)
+def one_member(web: httpx.Client, name: str) -> dict[str, Any]:
+    return next(m for m in web.get("/api/rooms/build/members").json()["members"] if m["name"] == name)
+
+
+def test_a_cloud_connection_whose_client_is_claude_code_shows_as_claude_code(
+    build: InProcBroker, web: httpx.Client
+) -> None:
+    """A cloud token's connection whose clientInfo name is Claude Code's (``agent_http.CLIENTS``) says
+    ``shown_as: claude`` and the client it reported; one with any other name does not. The tier, the harness
+    and the avatar do not move: it is still a cloud agent, pull only. Fails if the name is not carried to
+    Members, if any other name shows as Claude Code, or if the claim changes the harness or the tier."""
+    token = typed_token(build, "typed")
+    post(build, token, "cc-1", client="claude-code")
+    post(build, typed_token(build, "typed-2"), "other-1", client="Cursor-lookalike")
+    cc, other = one_member(web, "cc-1"), one_member(web, "other-1")
+    assert cc["shown_as"] == "claude" and other["shown_as"] is None
+    # the client it reported goes to the Inspector's detail, never into the broadcast members list
+    client_keys = {"client_name", "client_version"}
+    assert not client_keys & set(cc) and not client_keys & set(other)
+    # and the tile stays #1072's: a token made in Settings keeps the cloud tile whatever its client says
+    assert cc["harness"] == "cloud" and cc["tier"] == "cloud" and cc.get("avatar") is None
+    detail = web.get("/api/rooms/build/members/cc-1").json()["member"]
+    got = (detail["client_name"], detail["client_version"], detail["shown_as"])
+    assert got == ("claude-code", "1.0", "claude")
+    other_detail = web.get("/api/rooms/build/members/other-1").json()["member"]
+    assert other_detail["client_name"] == "Cursor-lookalike"
+
+
+def test_a_client_name_is_cut_and_never_makes_a_cloud_agent_more_than_one(
+    build: InProcBroker, web: httpx.Client
+) -> None:
+    """The name a cloud client reports is a claim cut to 80 characters (``client_info``), and a long name that
+    starts with Claude Code's still isn't Claude Code's. Fails if the cut is missing or a prefix matches."""
+    post(build, typed_token(build, "typed"), "long-1", client="claude-code" + "x" * 200)
+    m = one_member(web, "long-1")
+    detail = web.get("/api/rooms/build/members/long-1").json()["member"]
+    assert len(detail["client_name"]) == 80 and m["shown_as"] is None and m["tier"] == "cloud"
+
+
+def test_who_text_says_unread_for_a_cloud_agent_not_a_poke(build: InProcBroker, web: httpx.Client) -> None:
+    """``/who`` shows what waits for a pull-only cloud agent as "N unread: it reads when you ask it to", never
+    "parked — needs a poke" (#1083). Fails if the poke flag or the old "queued" count comes back."""
+    chat = Cloud(build, typed_token(build, "typed"), client="example-chat-connector").start()
+    try:
+        assert chat.call("join", room="#build", screen_name="helper")["ok"] is True
+        build.call("human.say", {"room": "#build", "text": "@helper take the parser?"})
+    finally:
+        chat.close()
+
+    def who() -> str:
+        svc = build.state.service
+        return svc.who_text(svc.room("#build"))
+
+    text = build.on_loop(who)
+    assert "1 unread: it reads when you ask it to" in text, text
+    assert "poke" not in text and "parked" not in text and "queued" not in text

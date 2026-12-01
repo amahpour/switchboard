@@ -71,14 +71,15 @@ def test_the_admin_turns_cloud_agents_on_and_makes_a_cloud_agents_token(
     _admin(calls, False)
 
 
-def test_a_rooms_wake_settings_let_cloud_agents_in_only_while_the_admin_has_them_on(
+def test_a_rooms_wake_settings_close_it_to_cloud_agents_only_while_the_admin_has_them_on(
     ui: UI,
     calls: InProcBroker,  # noqa: F811
 ) -> None:
-    """With the admin's switch off, Wake settings has no Cloud agents box. On, the box is there, unticked,
-    with its hint; Save types the person's own command, the room's log names who did it, and a second page
-    sees the box ticked. On a phone the dialog with the box stays inside the screen. Fails if a room can be
-    opened to cloud agents while they are off, or the box doesn't follow the room."""
+    """With the admin's switch off, Wake settings has no Cloud agents box. On, the box is there, ticked
+    (a room is open by default, #1077), with its hint; unticking it and Save types the person's own command,
+    the room's log names who did it, and a second page sees the box unticked. On a phone the dialog with the
+    box stays inside the screen. Fails if the box is offered while they are off, a new room shows closed, or
+    the box doesn't follow the room."""
     _admin(calls, False)
     assert _post(calls, "/api/rooms", {"name": "#handoff"}).status_code == 200
     page = _open(ui, calls, room="handoff")
@@ -93,17 +94,17 @@ def test_a_rooms_wake_settings_let_cloud_agents_in_only_while_the_admin_has_them
     dialog = page.locator("#app-dialog")
     page.get_by_role("button", name="Wake settings").click()
     box = dialog.get_by_label("Cloud agents may join")
-    expect(box).not_to_be_checked()
+    expect(box).to_be_checked()
     expect(box).to_have_attribute("aria-describedby", "app-dialog-cloud-hint")
-    box.check()
+    box.uncheck()
     dialog.get_by_role("button", name="Save").click()
-    expect(page.locator("#log")).to_contain_text("alice turned on cloud agents")
+    expect(page.locator("#log")).to_contain_text("alice turned off cloud agents")
     room = calls.on_loop(calls.state.store.get_room, "#handoff")
-    assert room is not None and room.cloud_agents is True
+    assert room is not None and room.cloud_agents is False
 
     other = _open(ui, calls, room="handoff")
     other.get_by_role("button", name="Wake settings").click()
-    expect(other.locator("#app-dialog").get_by_label("Cloud agents may join")).to_be_checked()
+    expect(other.locator("#app-dialog").get_by_label("Cloud agents may join")).not_to_be_checked()
     other.keyboard.press("Escape")
 
     phone = _open(ui, calls, room="handoff", **PHONE)

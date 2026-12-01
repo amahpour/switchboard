@@ -120,11 +120,13 @@ def members(b: InProcBroker, room: str) -> dict[str, tuple[str, str | None]]:
     return {m.name: (m.harness, m.host) for m in b.on_loop(b.state.store.members, r.id)}
 
 
-def test_both_switches_and_the_token_default_off(build: InProcBroker) -> None:
-    """A new broker has cloud agents off, every room has them off, and a token is a coding agent's unless made
-    as a cloud agent's. Fails if any of the three defaults on, or a missing setting reads as on."""
+def test_the_admin_switch_and_the_token_default_off_and_a_room_defaults_open(build: InProcBroker) -> None:
+    """A new broker has cloud agents off, a room is open to them once the admin turns them on (#1077), and a
+    token is a coding agent's unless made as a cloud agent's. Fails if the admin switch or the token defaults
+    on, a room is created closed, or a missing setting reads as on."""
     assert not cloud_agents.enabled(build.state.store)
-    assert build.on_loop(build.state.store.get_room, "#build").cloud_agents is False
+    room = build.on_loop(build.state.store.get_room, "#build")
+    assert room.cloud_agents is True and not cloud_agents.room_open(build.state.store, room)
     assert not build.on_loop(agent_tokens.listing, build.state, None)["tokens"]
     with pytest.raises(agent_tokens.ServiceError) as e:
         make_token(build, "phone-chat", cloud=True)
@@ -134,11 +136,14 @@ def test_both_switches_and_the_token_default_off(build: InProcBroker) -> None:
         assert not cloud_agents.enabled(build.state.store), value
 
 
-def test_a_cloud_agent_is_refused_until_both_switches_are_on(build: InProcBroker, web: httpx.Client) -> None:
-    """Admin off: the first real call is refused, as any unknown client's is today. Admin on and the room off:
-    a join reads exactly as a room that isn't there, and rooms() lists nothing. Both on: it joins as a
-    ``cloud`` member on its token's device. Fails if a cloud token reaches a room before both said yes, or the
-    refusal of a closed-off room differs from a missing one's."""
+def test_a_cloud_agent_is_refused_while_the_admin_switch_is_off_or_the_room_is_off(
+    build: InProcBroker, web: httpx.Client
+) -> None:
+    """Admin off: the first real call is refused, as any unknown client's is today, in every room. Admin on: a
+    new room admits it with nothing set (#1077) as a ``cloud`` member on its token's device. A room turned off
+    reads exactly as a room that isn't there, and rooms() leaves it out; turned on again, it admits. Fails if
+    a cloud token reaches a room with the admin's switch off, a new room is closed, or the refusal of a
+    closed-off room differs from a missing one's."""
     admin_switch(build, True)
     token = make_token(build, "phone-chat", cloud=True)
     admin_switch(build, False)
@@ -149,6 +154,8 @@ def test_a_cloud_agent_is_refused_until_both_switches_are_on(build: InProcBroker
         assert members(build, "#build") == {}
 
         admin_switch(build, True)
+        for name in ("#build", "#ops"):
+            assert room_switch(web, build, name, False)["status"] == 200
         shut = cloud.call("join", room="#build", screen_name="chat-1")
         missing = cloud.call("join", room="#nowhere", screen_name="chat-1")
         assert not shut["ok"] and shut["code"] == "not_found", shut
@@ -168,6 +175,25 @@ def test_a_cloud_agent_is_refused_until_both_switches_are_on(build: InProcBroker
         assert "#build" in listed and "#ops" not in listed
         # the other room is still shut to it, and says so as a missing room does
         assert cloud.call("join", room="#ops", screen_name="chat-1")["code"] == "not_found"
+    finally:
+        cloud.close()
+
+
+def test_a_new_room_admits_a_cloud_agent_with_nothing_set(build: InProcBroker, web: httpx.Client) -> None:
+    """With the admin's switch on, a room made now, and the two the fixture made, admit a cloud agent without
+    anyone touching a room setting (#1077); with the switch off none does. Fails if a new room starts closed
+    to cloud agents or the admin's switch stops gating every room."""
+    admin_switch(build, True)
+    token = make_token(build, "phone-chat", cloud=True)
+    made = web.post("/api/rooms", json={"name": "#fresh"}, headers=build.write_headers())
+    assert made.status_code in (200, 201), made.text
+    cloud = Cloud(build, token).start()
+    try:
+        for name in ("#build", "#ops", "#fresh"):
+            assert cloud.call("join", room=name, screen_name="chat-1")["ok"], name
+        admin_switch(build, False)
+        assert not cloud.call("say", room="#fresh", text="still here?")["ok"]
+        assert members(build, "#fresh") == {}
     finally:
         cloud.close()
 
@@ -314,21 +340,76 @@ def test_every_call_checks_the_room_again(build: InProcBroker, web: httpx.Client
         cloud.close()
 
 
-def test_a_cloud_agent_runs_no_command(build: InProcBroker, web: httpx.Client) -> None:
-    """A person can't name a cloud agent the room's coordinator, and its ``command`` tool is refused. Fails if
-    a cloud agent, which reads the web, could be handed a room action."""
+def test_a_cloud_agent_the_person_names_coordinator_runs_a_coordinator_action(
+    build: InProcBroker, web: httpx.Client
+) -> None:
+    """A person names a cloud agent coordinator (#1079); its ``command`` call, with its ``screen_name``, runs
+    a ticked action, is refused before it is named and again after it is un-named. Fails if a cloud agent
+    can't be named, or keeps ``command`` once un-named."""
     admin_switch(build, True)
     room_switch(web, build, "#build", True)
     cloud = Cloud(build, make_token(build, "phone-chat", cloud=True)).start()
     try:
         assert cloud.call("join", room="#build", screen_name="chat-1")["ok"]
+        room = build.on_loop(build.state.store.get_room, "#build")
+
+        def quiet() -> bool:
+            return build.on_loop(build.state.store.get_room, "#build").quiet
+
+        def run(text: str) -> dict[str, Any]:
+            return cloud.call("command", room="#build", text=text, screen_name="chat-1")
+
+        got = run("/room quiet on")
+        assert not got["ok"] and "not the coordinator" in got["error"], got
+        assert not quiet()
+
         body = {"text": "/coordinator chat-1 quiet"}
         r = web.post("/api/rooms/build/command", json=body, headers=build.write_headers())
-        assert r.status_code == 403 and "can't be a coordinator" in r.json()["message"], r.text
+        assert r.status_code == 200, r.text
+        assert build.on_loop(build.state.store.coordinator, room.id).name == "chat-1"
+        got = run("/room quiet on")
+        assert got["ok"], got
+        assert quiet()
+
+        r = web.post(
+            "/api/rooms/build/command", json={"text": "/coordinator off"}, headers=build.write_headers()
+        )
+        assert r.status_code == 200, r.text
+        got = run("/room quiet off")
+        assert not got["ok"] and "not the coordinator" in got["error"], got
+        assert quiet()
+    finally:
+        cloud.close()
+
+
+def test_a_cloud_agent_that_is_coordinator_still_can_not_turn_cloud_agents_on_or_off(
+    build: InProcBroker, web: httpx.Client
+) -> None:
+    """Coordinator or not, a cloud agent's ``command`` runs only what the table of §50.2 allows: not
+    ``/room cloud``, ``/coordinator`` or a command outside it, and the room's switch and its own place stay.
+    Fails if naming it coordinator gave it a setting a person alone holds."""
+    admin_switch(build, True)
+    room_switch(web, build, "#build", True)
+    cloud = Cloud(build, make_token(build, "phone-chat", cloud=True)).start()
+    try:
+        assert cloud.call("join", room="#build", screen_name="chat-1")["ok"]
+        body = {"text": "/coordinator chat-1 quiet,boards,pins,calls,budget"}
+        assert (
+            web.post("/api/rooms/build/command", json=body, headers=build.write_headers()).status_code == 200
+        )
+        for text in (
+            "/room cloud off",
+            "/room cloud on",
+            "/coordinator chat-1 quiet",
+            "/coordinator off",
+            "/close",
+        ):
+            got = cloud.call("command", room="#build", text=text, screen_name="chat-1")
+            assert not got["ok"], (text, got)
         room = build.on_loop(build.state.store.get_room, "#build")
-        assert build.on_loop(build.state.store.coordinator, room.id) is None
-        got = cloud.call("command", room="#build", text="/room quiet on")
-        assert not got["ok"] and "runs no command" in got["error"], got
+        assert room.cloud_agents
+        assert build.on_loop(build.state.store.coordinator, room.id).name == "chat-1"
+        assert members(build, "#build") == {"chat-1": ("cloud", "phone-chat")}
     finally:
         cloud.close()
 

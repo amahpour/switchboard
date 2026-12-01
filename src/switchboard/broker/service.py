@@ -226,6 +226,10 @@ def _member_dict(m: Member) -> dict[str, Any]:
         "inflight": m.inflight,
         "parked": m.parked,
         "parked_reason": m.parked_reason,
+        # a cloud agent's waiting messages, neutral (§8.5, §49.16); ``shown_as`` is "claude" for a Claude Code
+        # client name: the text label only, never the tile. The client name and version stay in the detail
+        "unread_note": m.unread_note,
+        "shown_as": m.shown_as,
         # the member's device (§49.1): '' only for a scripted test agent
         "host": m.host,
         # whose agent it is, by display name (#496, §29.10), or None: the page then shows no owner
@@ -335,6 +339,8 @@ class RoomService:
         self.attachments: Any = None  # files a room holds (files.py, §53)
         # participant id -> the plugin version its last MCP call reported (None: none that parses), §49.13
         self.plugin_seen: dict[int, str | None] = {}
+        # participant id -> the client name and version a cloud agent's last call reported (a claim, §49.16)
+        self.client_seen: dict[int, dict[str, str]] = {}
         hub.set_members_source(self._members_snapshot)
         hub.set_settings_source(self._settings_snapshot)
 
@@ -775,6 +781,24 @@ class RoomService:
             return  # an MCP call of a plugin whose MCP connection can't carry it: not a plugin without one
         self.plugin_seen[p.id] = plugin_versions.parse(raw)
 
+    def note_client(self, p: Participant, info: dict[str, str] | None) -> None:
+        """A cloud agent's call carried this ``clientInfo`` (cut as ``agent_http.client_info`` cuts it). Kept
+        in memory, last call wins, and used only for what Members shows (§49.16): never for what it may do."""
+        if p.harness != cloud_agents.HARNESS or not info or not info.get("name"):
+            return
+        self.client_seen[p.id] = {"name": info["name"], "version": info.get("version", "")}
+
+    def client_fields(self, participant_id: int) -> dict[str, Any]:
+        """A cloud agent's reported client, and the harness a Claude Code name shows it as (label and tile
+        only: a cloud token is only ever a cloud agent, so its tier is still cloud)."""
+        from switchboard.broker.agent_http import harness_of  # late: agent_http imports this module
+
+        seen = self.client_seen.get(participant_id)
+        if seen is None:
+            return {}
+        shown = "claude" if harness_of(seen["name"]) == "claude" else None
+        return {"client_name": seen["name"], "client_version": seen["version"], "shown_as": shown}
+
     def plugin_check(self, participant_id: int, harness: str) -> plugin_versions.PluginCheck | None:
         if participant_id not in self.plugin_seen:
             return None
@@ -835,12 +859,15 @@ class RoomService:
                     routine=self.routine_status(m.participant_id) if m.harness == "cloud" else None,
                     avatar=avatars.get(m.membership_id),
                     **self.plugin_fields(m.participant_id, m.harness),
+                    **(self.client_fields(m.participant_id) if m.harness == "cloud" else {}),
                 )
             )
         if self.delivery is None:
             return rows
         out = []
         for m in rows:
+            if m.harness == cloud_agents.HARNESS:
+                m = dataclasses.replace(m, unread_note=cloud_agents.unread_line(m.queued, m.routine))
             why = self.delivery.parked_reason(m.membership_id)
             if why:
                 m = dataclasses.replace(m, parked=True, parked_reason=why)
@@ -877,6 +904,9 @@ class RoomService:
                 # scrubbed here too: the Inspector shows it in full, in a note box
                 "parked_reason": _text(m.parked_reason, 200),
                 "joined_at": m.joined_at,
+                # what a cloud connection said its client is (a claim, #1083): the detail's only
+                "client_name": m.client_name,
+                "client_version": m.client_version,
                 "held_at": t.get("held_at"),
                 "status_at": t.get("status_at"),
                 "status_src": _text(t.get("status_src"), 40),
@@ -1931,12 +1961,14 @@ class RoomService:
                 flags.append("quiet")
             if m.coordinator is not None:
                 flags.append(f"coordinator: {', '.join(m.coordinator) or 'no actions'}")
-            if m.queued:
+            if m.queued and not m.unread_note:
                 flags.append(f"{m.queued} queued")
             if m.inflight:
                 flags.append(f"{m.inflight} in flight")
             if m.parked:
                 flags.append(f"parked — needs a poke ({m.parked_reason or 'no wake path'})")
+            if m.unread_note:
+                flags.append(m.unread_note)
             if m.plugin_note:
                 flags.append(f"⚠ {m.plugin_note}")
             if m.name in sessions:

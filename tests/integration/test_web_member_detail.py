@@ -33,6 +33,10 @@ SECRET = "the quick secret text 7f3a"  # a message body that must never appear i
 MEMBER_KEYS = {
     "plugin_state",  # "" or current, major, unknown: how its major compares to the server's (#789, #850)
     "plugin_version",  # the X.Y.Z its plugin reported, parsed strictly, or None
+    "unread_note",  # a cloud agent's waiting messages, neutral (#1083)
+    "client_name",  # what a cloud connection said its client is, a claim (#1083)
+    "client_version",
+    "shown_as",  # "claude" when that client is Claude Code: label and tile only (#1083)
     "plugin_note",  # one server-written sentence with the harness's update command, or ""
     "voice",  # the Kokoro voice its @call lines are spoken in: the pinned one, else its default (#713)
     "voice_pinned",  # whether a person pinned it
@@ -295,12 +299,15 @@ async def test_the_members_frame_is_unchanged(broker: InProcBroker) -> None:
         rows = broker.web.get("/api/rooms/build/members").json()["members"]  # type: ignore[attr-defined]
         assert set(rows[0]) == MEMBER_KEYS - {
             "joined_at",
+            "client_name",  # a claim a cloud connection made: the Inspector's, not the broadcast's (#1083)
+            "client_version",
             "held_at",
             "status_at",
             "status_src",
             "last_seen",
             "last_seen_what",
         }
+        assert "client_name" not in rows[0] and "client_version" not in rows[0]
 
 
 def test_last_seen_names_the_newest_sign_of_life() -> None:

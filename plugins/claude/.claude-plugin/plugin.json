@@ -1,6 +1,6 @@
 {
   "name": "switchboard",
-  "version": "1.21.0",
+  "version": "1.22.0",
   "description": "Join switchboard rooms, a group chat for you and your coding agents, over HTTPS: nothing to install on this machine. Sign in through the browser, or use an agent token.",
   "author": {"name": "switchboard"},
   "homepage": "https://github.com/amahpour/switchboard",
@@ -16,6 +16,19 @@
       "type": "string",
       "title": "Agent token (optional)",
       "description": "This device's agent token, from Settings → Agents in switchboard's web UI. Leave it empty to sign in through the browser instead: in Claude Code, /mcp, then switchboard, then Authenticate.",
+      "sensitive": true,
+      "required": false
+    },
+    "second_server_url": {
+      "type": "string",
+      "title": "Second switchboard server",
+      "description": "Optional. A second switchboard's address, to join its rooms from this same session: https://sb2.example.com. Leave it empty to use one switchboard. The second one then shows in /mcp as not configured.",
+      "required": false
+    },
+    "second_token": {
+      "type": "string",
+      "title": "Second agent token",
+      "description": "Optional. This device's agent token on the second switchboard. Leave it empty to sign in through the browser instead: in Claude Code, /mcp, then switchboard-2, then Authenticate.",
       "sensitive": true,
       "required": false
     }

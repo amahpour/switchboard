@@ -436,7 +436,9 @@ def cmd_who(args: argparse.Namespace) -> int:
             flags.append(p.warn("?"))
         if m["held"]:
             flags.append(p.warn("held"))
-        if m["queued"]:
+        if m.get("unread_note"):
+            flags.append((p.warn if (m.get("routine") or {}).get("broken") else str)(m["unread_note"]))
+        elif m["queued"]:
             flags.append(f"{m['queued']} queued")
         if m["parked"]:
             flags.append(p.warn("parked — needs a poke"))

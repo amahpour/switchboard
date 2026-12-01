@@ -444,6 +444,7 @@ class AgentService:
         if credential_error is not None:
             raise ServiceError("unauthorized", credential_error)
         self.svc.note_plugin(p, conn.agent.plugin_header)
+        self.svc.note_client(p, conn.agent.client_info)
         self.run(self.engine.touch(p))  # any call is proof it is there (#814, §49.14)
         if next_call:
             self.run(self.engine.before_call(p))
@@ -534,8 +535,9 @@ class AgentService:
                         "not_found", f"{n} was renamed to {alias.name}: join {alias.name} instead"
                     ) from None
                 if any(self.svc.visible(r, person) for r in self.store.closed_rooms(n)):
+                    closer = envelope.closer_phrase(self.cfg.human_name, has_people=bool(self.store.people()))
                     raise ServiceError(
-                        "not_found", f"{n} was closed by {self.cfg.human_name}: ask your user to reopen it"
+                        "not_found", f"{n} was closed by {closer}: ask your user to reopen it"
                     ) from None
                 raise ServiceError("not_found", f"no such room {clean(n)[:40]}: {NO_ROOM_HINT}") from None
             raise
@@ -619,6 +621,7 @@ class AgentService:
         nonce = secrets.token_hex(8)
         p = self.store.upsert_participant(h, key, **fields)
         self.svc.note_plugin(p, mc.plugin_header)
+        self.svc.note_client(p, mc.client_info)
         if mc.ack_mode is not None:
             self.engine.ack_modes[p.id] = mc.ack_mode
         rejoined = cur is not None
@@ -753,9 +756,6 @@ class AgentService:
         who named it. ``RoomService.coordinator_command`` checks that it is the coordinator, that a ticked
         action allows the command and the hourly limit; its reply never holds the command's text."""
         p, m, room = self._member(conn, params)
-        if p.harness == cloud_agents.HARNESS:
-            # a cloud agent runs no command (§49.16), whatever role it was once given
-            raise ServiceError("forbidden", "a cloud agent runs no command")
         text = params.get("text")
         if not isinstance(text, str) or not text.strip() or len(text) > 500:
             raise ServiceError("bad_request", "text is one command, such as /room quiet on (500 characters)")
@@ -1525,15 +1525,61 @@ class AgentService:
         delay = max(0.0, s.deadline - self.state.clock.now()) if s is not None else 0.0
         loop = asyncio.get_running_loop()
         handle = loop.call_later(delay, lambda: self.run(self.engine.sink_timeout(sink_id)))
+        self._log_park_start(sink_id, s, conn, delay)
+        res: dict[str, Any] = {}
         try:
             res = await fut
         finally:
             handle.cancel()
             runner.drop_future(sink_id)
+            self._log_park_end(sink_id, s, res)
         text, bid, ack = res.get("text"), res.get("batch_id"), res.get("ack")
         if res.get("status") != "messages" or not isinstance(text, str) or not isinstance(bid, int):
             return {"out": None, "ended": res.get("status")} if ended else {"out": None}
         return {"out": {"kind": "continue", "text": text}, "batch_id": bid, "ack": ack}
+
+    def _log_park_start(self, sink_id: int, s: Any, conn: "HttpConn", secs: float) -> None:
+        """One INFO line when a Stop park is open (#1073): ids, harness and names, never text."""
+        if s is None:
+            return
+        try:
+            p = self.store.get_participant(s.participant_id)
+            names = ",".join(m.screen_name for m in self.store.participant_memberships(s.participant_id))
+            log.info(
+                "park %d open: participant %d (%s, %s), conn %s, held up to %.0f s",
+                sink_id,
+                s.participant_id,
+                p.harness if p is not None else "?",
+                names or "?",
+                conn.id,
+                secs,
+            )
+        except Exception:  # a log line never breaks a hook
+            log.debug("park start line failed", exc_info=True)
+
+    def _log_park_end(self, sink_id: int, s: Any, res: dict[str, Any]) -> None:
+        """One INFO line when a Stop park ends, however it ends (#1073): why, from the sink's own
+        ``close_reason``; a filled one says its batch and item count. Never the text."""
+        if s is None:
+            return
+        try:
+            held = max(0.0, self.state.clock.now() - s.opened_at)
+            reason = s.close_reason
+            if reason is None:
+                reason = "no-close (task ended before the park closed)"
+            extra = ""
+            if reason == "filled":
+                extra = ", batch %s, %s item(s)" % (s.batch_id, res.get("count"))
+            log.info(
+                "park %d end: participant %d, held %.1f s, %s%s",
+                sink_id,
+                s.participant_id,
+                held,
+                reason,
+                extra,
+            )
+        except Exception:  # a log line never breaks a hook
+            log.debug("park end line failed", exc_info=True)
 
     def http_continue(self, conn: "HttpConn", sid: str, bid: int, ack: str, *, queued: bool) -> None:
         """OpenCode's exact listener receipt (§49.12): queue admission confirms; a drop expires.

@@ -68,6 +68,8 @@ wakechips-{before,after}-{fresh,capped}-{light,dark,phone-light} (the header wit
 limits, #965; ``--only wake_chips``, ``SB_WAKE_CHIPS=before`` on the commit before),
 cloud-avatar-{built-in,upload}-{light,dark,phone-light} (a Claude cloud agent beside one made in Settings,
 without and with an uploaded Claude icon, #1072; ``--only cloud_avatar``),
+cloud-status-{members,inspector}-{light,dark,phone-light} (cloud agents with messages waiting, one of them a Claude
+Code connection, #1083; ``--only cloud_status``),
 opencode-avatar-{log,members}-phone-light, closed-light, inspector-light, inspector-claude-{light,dark,phone-light} (Claude Code's
 bubble with its name written under it, #62), inspector-device-light, inspector-dark-parked,
 room-rename-before-{light,dark,phone-light}, room-rename-after-{light,dark,phone-light} (#316),
@@ -475,6 +477,77 @@ def shoot_claude_avatar(browser: Any, out: Path, world: Any) -> None:
             phone_ctx.close()
     finally:
         desk.close()
+
+
+def shoot_cloud_status(browser: Any, out: Path, world: Any) -> None:
+    """#1083: Members with three cloud agents (``pull-chat``, a pull-only one; ``wake-bot``, one a routine wakes;
+    ``code-chat``, a connection whose client says it is Claude Code), each with a message waiting, and the
+    Inspector of ``code-chat``: ``cloud-status-members-{light,dark,phone-light}`` and
+    ``cloud-status-inspector-{light,dark,phone-light}``. Runs on any commit: before the change the three read
+    "Parked — needs a poke" and ``code-chat`` is a "Cloud agent"."""
+    from pg_suite import raw
+    from playwright.sync_api import expect
+
+    from switchboard.broker import agent_tokens, cloud_agents
+    from switchboard.models import session_key
+
+    b = world.broker
+    room = "#cloud-status"
+    names = ("pull-chat", "wake-bot", "code-chat")
+    world.create_room(room)
+    world.add_agents(room, names)
+    b.on_loop(cloud_agents.set_enabled, b.state, True, "alice")
+    made = b.on_loop(lambda: agent_tokens.make(b.state, None, "chat-device", "alice", cloud=True))
+
+    def rewrite() -> None:
+        s = b.state.store
+        for name in names:
+            member = s.find_member(s.get_room(room).id, name)
+            key = session_key("cloud", "", f"token-{made['id']}:{name}")
+            with s.tx():
+                raw(s).execute(
+                    "UPDATE participants SET harness='cloud', session_key=?, tier='cloud', tier_note='pull only',"
+                    " status='idle' WHERE id=?",
+                    (key, member.participant_id),
+                )
+            pid = member.participant_id
+            if name == "wake-bot":
+                b.state.service.routine_status = lambda p, _w=pid: (
+                    {"at": None, "ok": None, "result": None, "broken": None} if p == _w else None
+                )
+            if name == "code-chat" and hasattr(b.state.service, "client_seen"):
+                b.state.service.client_seen[pid] = {"name": "claude-code", "version": "2.1.0"}
+        b.state.hub.members_changed(room)
+
+    b.on_loop(rewrite)
+    for name in names:
+        b.call("human.say", {"room": room, "text": f"@{name} can you take a look at the parser?"})
+    base = {"timezone_id": "UTC", "locale": "en-US"}
+    for theme, ctx_args in (
+        ("light", {**DESKTOP, "color_scheme": "light"}),
+        ("dark", {**DESKTOP, "color_scheme": "dark"}),
+        ("phone-light", {**PHONE, "color_scheme": "light"}),
+    ):
+        ctx = browser.new_context(**base, **ctx_args)
+        ctx.set_default_timeout(WAIT_MS)
+        try:
+            page = ctx.new_page()
+            sign_in(page, b)
+            tab = page.locator(f'#tabs .room[data-room="{room}"]')
+            if not tab.is_visible():
+                page.click("#rooms-toggle")
+            tab.click()
+            if theme == "phone-light":
+                page.click("#buddy-toggle")
+            expect(page.locator("#buddy-list .member")).to_have_count(3, timeout=WAIT_MS)
+            settle(page)
+            shot(page, out, f"cloud-status-members-{theme}.png")
+            page.click('#buddy-list .member[data-name="code-chat"] .m-open')
+            expect(page.locator("#insp-body")).to_be_visible()
+            settle(page)
+            shot(page, out, f"cloud-status-inspector-{theme}.png")
+        finally:
+            ctx.close()
 
 
 def shoot_opencode_avatar(browser: Any, out: Path, world: Any, stem: str = "opencode-avatar") -> None:
@@ -5601,6 +5674,7 @@ def shoot_room_filters(browser: Any, out: Path, world: Any) -> None:
 
 
 ONLY: dict[str, Any] = {
+    "cloud_status": shoot_cloud_status,
     "cloud_avatar": shoot_cloud_avatar,
     "agents": shoot_agents,
     "redact": shoot_redact,

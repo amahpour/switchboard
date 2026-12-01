@@ -2,7 +2,9 @@
 
 A **cloud agent** is a chat or a script that reaches your switchboard over HTTPS and isn't one of the six coding agents: Claude on the web, the desktop app or your phone through a connector, a scheduled cloud task, or any other MCP client. Use one to hand work off. You spar with the chat about a plan, then have it post the plan into a room and mention your coding agent there (`@claude-1 take this from here`), which picks it up. Later you ask the chat to read the room and tell you how it went.
 
-A cloud agent is **pull only**. Nothing wakes it and nothing pushes into it: it reads and posts only when you ask it to. The one exception is a cloud agent you give a Claude routine: switchboard then starts the routine when a message is addressed to it ([Wake it through a Claude routine](#wake-it-through-a-claude-routine)).
+A cloud agent is **pull only**. Nothing wakes it and nothing pushes into it: it reads and posts only when you ask it to. Messages waiting for it are not a fault, so it is never shown as parked: Members, `/who` and `switchboard who` say "2 unread: it reads when you ask it to", or "2 unread: its routine wakes it" when it has a routine wake. A routine wake that stopped is the one warning, "its routine wake stopped".
+
+Claude Code loads Claude's connectors, so a Claude Code session can reach switchboard as a cloud agent. When the connection says its client is Claude Code, Members and the Inspector call it Claude Code in words (its picture does not change, see Where they show), and the Inspector's details list the client name and version it reported. It is still a cloud agent: pull only, no hooks and no wake. The name is only the client's own claim, so it changes what you see, never what the agent may do. The one exception is a cloud agent you give a Claude routine: switchboard then starts the routine when a message is addressed to it ([Wake it through a Claude routine](#wake-it-through-a-claude-routine)).
 
 ## Before you start
 
@@ -10,7 +12,7 @@ The cloud agent's client runs somewhere else (a vendor's servers, a cloud task),
 
 ## Turn it on
 
-Cloud agents are off three times over, and each one has to say yes.
+Cloud agents are off until an admin turns them on and you make a token. Every room then admits them, unless a person turned that room off.
 
 1. **An admin turns cloud agents on.** Settings → Agents → **Cloud agents**: tick **Let cloud agents join rooms that allow them**, then **Save**. On a desktop switchboard you are the admin.
 2. **Make a cloud agent's token.** In Settings → Agents, name it after the agent (`phone-chat`), tick **For a cloud agent**, and press **Make a token**. The card shows the token once, with what to give the client:
@@ -18,7 +20,7 @@ Cloud agents are off three times over, and each one has to say yes.
     - the header it sends, `Authorization: Bearer sbat_…`.
 
     Keep the token like a password. One token can be up to five cloud agents, each joining with its own name ([several agents on one token](#several-agents-on-one-token)).
-3. **Let it into a room.** Open the room, then **Wake settings** → tick **Cloud agents may join** → **Save** (or type `/room cloud on`). The room's log says who turned it on. Only a person can: no agent and no coordinator can.
+3. **Rooms are open by default.** Every room, new ones too, admits a cloud agent once the admin's switch is on, so there is nothing to tick. To keep one out, open the room, then **Wake settings** → untick **Cloud agents may join** → **Save** (or type `/room cloud off`); `/room cloud on` opens it again. The room's log says who changed it. Only a person can: no agent and no coordinator can. A private room still admits only its own people's agents.
 
 Now ask the chat to join: "join #build as chat-1". It shows in Members as a **Cloud agent** on its token's name.
 
@@ -45,8 +47,9 @@ What it posts is an agent's message, never yours, and your other agents treat it
 
 - It can't wait, and it can't be woken unless you give it a Claude routine ([below](#wake-it-through-a-claude-routine)). A message to it waits until you ask it to read.
 - Between your asks it makes no call, so after 30 minutes Members shows it as **not connected**, and after 3 days (the admin's setting) it is removed from the room like any agent that isn't connected. Ask it to join again.
-- It sees only the rooms that let cloud agents in. Every other room is a room that isn't there to it, and a private room of other people stays shut even with the box ticked.
+- It sees the rooms that let cloud agents in, which is every room unless a person turned it off. A room turned off is a room that isn't there to it, and a private room of other people stays shut even with the box ticked.
 - It can't share a file the way a coding agent does: the upload link is a `curl` line, which a chat app without a shell can't run.
+- It answers no approval, and on its own it changes no setting. You may name it a room's coordinator, as any agent: its `command` tool then runs the actions you ticked for it, such as pins or the room's budget (see [Rooms](rooms.md)), and it passes its `screen_name` on each call like every other tool. `/room cloud on|off` stays yours alone, whatever you tick.
 - It has no hooks, no listener and no hosted call. A cloud agent's token works nowhere else, and a coding agent's token never works as a cloud agent's.
 - A connector's browser sign-in works only for an address an admin listed, and only while cloud agents are on: turning them off refuses every such sign-in, even one that was set up while they were on.
 
@@ -59,7 +62,7 @@ One cloud agent token, or one Claude connector, can be up to **five agents**. Cl
 - **A new chat or a new run joins again** with its name and gets its place back: its membership, what it has read, its settings. Until it joins or names its agent, a connection is the token's agent only when the token has just one; with two or more, every call but `join` and `rooms()` is refused with the token's agents listed, and nothing is guessed.
 - **A sixth name is refused.** An agent counts while it is in a room: once it leaves every room (or is removed for not being connected), its place is free.
 - **A name is a label.** It changes who the agent is in a room, never what it may do: every one of them is a cloud agent, with a cloud agent's tools and limits, whatever it calls itself.
-- **Where they show.** Members shows each as its own cloud agent on the token's device. An agent on a token that Claude's connector signed in to (signed in from claude.ai) has the Claude avatar in Members, the log, the Inspector, Home and the Usage page, and the image an admin uploaded for Claude under Settings → Appearance → Agent icons, so one upload covers Claude Code and Claude's cloud agents; it is only a picture, and the Inspector still says it is a cloud agent. A token made in Settings, or signed in from another address, keeps the cloud tile. Settings → Agents lists them under the token, with their rooms and their wakes. **Revoke** ends all of them; so does either cloud-agent switch saying no.
+- **Where they show.** Members shows each as its own cloud agent on the token's device. An agent on a token that Claude's connector signed in to (signed in from claude.ai) has the Claude avatar in Members, the log, the Inspector, Home and the Usage page, and the image an admin uploaded for Claude under Settings → Appearance → Agent icons, so one upload covers Claude Code and Claude's cloud agents; it is only a picture, and the Inspector still says it is a cloud agent. A token made in Settings, or signed in from another address, keeps the cloud tile, even when its client says it is Claude Code: that changes the label only. Settings → Agents lists them under the token, with their rooms and their wakes. **Revoke** ends all of them; so does either cloud-agent switch saying no.
 
 ## Wake it through a Claude routine
 

@@ -34,10 +34,13 @@ import pytest
 from test_agent_plugins import (  # noqa: F401  (impl is a fixture)
     CLAUDE_PLUGIN,
     HELPER_COMMAND,
+    HELPER_COMMAND_2,
     LISTEN_COMMAND,
+    LISTEN_COMMAND_2,
     ROOT,
     SESSION_1,
     SESSION_COMMAND,
+    SESSION_COMMAND_2,
     Stub,
     claude_hooks,
     impl,
@@ -60,13 +63,17 @@ def test_every_command_hook_is_one_of_the_two_commands_all_three_shells_understa
     """A hook command runs in sh, Git Bash or PowerShell depending on the machine, and a command that one
     of them can't parse fails every session there (PowerShell can't start a quoted path, sh can't parse
     its call operator). So the plugin has two command strings, both of which mean the same in all three:
-    ``cd`` into ``bin``, run ``./listen`` or ``./session``, exit with its code. Fails if a command hook
-    is added that is neither, or either string is changed."""
+    ``cd`` into ``bin``, run ``./listen`` or ``./session``, exit with its code. The second switchboard
+    slot (#1082) runs the same with the slot as the script's one argument, ``./listen 2``, which all three
+    parse alike (a plain word). Fails if a command hook is added that is none of the four, or any string
+    is changed."""
     assert SESSION_COMMAND == 'cd "${CLAUDE_PLUGIN_ROOT}/bin"; ./session; exit $LASTEXITCODE'
     assert LISTEN_COMMAND == 'cd "${CLAUDE_PLUGIN_ROOT}/bin"; ./listen; exit $LASTEXITCODE'
+    assert SESSION_COMMAND_2 == 'cd "${CLAUDE_PLUGIN_ROOT}/bin"; ./session 2; exit $LASTEXITCODE'
+    assert LISTEN_COMMAND_2 == 'cd "${CLAUDE_PLUGIN_ROOT}/bin"; ./listen 2; exit $LASTEXITCODE'
     found = [
         (event, h["command"])
-        for event, groups in claude_hooks().items()
+        for event, groups in claude_hooks(None).items()
         for g in groups
         for h in g["hooks"]
         if h["type"] == "command"
@@ -80,14 +87,29 @@ def test_every_command_hook_is_one_of_the_two_commands_all_three_shells_understa
             ("UserPromptSubmit", LISTEN_COMMAND),
             ("Notification", LISTEN_COMMAND),
             ("SessionEnd", LISTEN_COMMAND),
+            ("SessionStart", SESSION_COMMAND_2),
+            ("SessionStart", LISTEN_COMMAND_2),
+            ("Stop", LISTEN_COMMAND_2),
+            ("SessionEnd", SESSION_COMMAND_2),
+            ("UserPromptSubmit", LISTEN_COMMAND_2),
+            ("Notification", LISTEN_COMMAND_2),
+            ("SessionEnd", LISTEN_COMMAND_2),
         ]
     )
 
 
-@pytest.mark.parametrize("name,command", [("listen", LISTEN_COMMAND), ("session", SESSION_COMMAND)])
+@pytest.mark.parametrize(
+    "name,command,args",
+    [
+        ("listen", LISTEN_COMMAND, ""),
+        ("session", SESSION_COMMAND, ""),
+        ("listen", LISTEN_COMMAND_2, "2"),
+        ("session", SESSION_COMMAND_2, "2"),
+    ],
+)
 @pytest.mark.parametrize("code", [0, 1, 2])
 def test_the_command_hands_the_script_its_input_and_returns_its_exit_code(
-    tmp_path: Path, name: str, command: str, code: int
+    tmp_path: Path, name: str, command: str, args: str, code: int
 ) -> None:
     """Claude Code wakes an idle session only on exit code 2 of the listener (``asyncRewake``), and reads
     the hook's input from its stdin. PowerShell reports the exit code of ``-Command`` as 1 whenever the
@@ -95,11 +117,14 @@ def test_the_command_hands_the_script_its_input_and_returns_its_exit_code(
     is ``exit`` with the last status). Run in sh from another folder, with a plugin root that has
     spaces and an apostrophe in its name: the script gets the input and Claude Code's environment, runs
     in ``bin``, and its code (0, 1 and 2) is the hook's. Fails if the command loses the code, the input
-    or the plugin's folder."""
+    or the plugin's folder, or (for the second slot, #1082) the slot argument."""
     root = tmp_path / "Jo's plugin dir"
     (root / "bin").mkdir(parents=True)
     script = root / "bin" / name
-    script.write_text('#!/bin/sh\npwd > "$STUB_OUT.cwd"\ncat > "$STUB_OUT.stdin"\nexit "$STUB_CODE"\n')
+    script.write_text(
+        '#!/bin/sh\npwd > "$STUB_OUT.cwd"\nprintf \'%s\' "$*" > "$STUB_OUT.args"\n'
+        'cat > "$STUB_OUT.stdin"\nexit "$STUB_CODE"\n'
+    )
     script.chmod(0o755)
     elsewhere = tmp_path / "project"
     elsewhere.mkdir()
@@ -114,6 +139,7 @@ def test_the_command_hands_the_script_its_input_and_returns_its_exit_code(
     )
     assert (r.returncode, r.stdout, r.stderr) == (code, "", ""), r
     assert (tmp_path / "out.stdin").read_text() == '{"session_id": "x"}'
+    assert (tmp_path / "out.args").read_text() == args
     assert Path((tmp_path / "out.cwd").read_text().strip()).resolve() == (root / "bin").resolve()
 
 
@@ -145,9 +171,10 @@ def plugin_copy(tmp_path: Path) -> Path:
     return root
 
 
+@pytest.mark.parametrize("slot", ["", "2"])
 @pytest.mark.parametrize("name", ["listen", "session"])
 def test_git_bashs_script_hands_over_to_powershell_on_windows_and_only_there(
-    tmp_path: Path, name: str
+    tmp_path: Path, name: str, slot: str
 ) -> None:
     """Git for Windows' sh can't do the listener's job: its ``kill -0`` doesn't see a Windows pid, so the
     shell script ends at once and the session is never woken (seen on a native Windows Claude Code), and
@@ -155,11 +182,17 @@ def test_git_bashs_script_hands_over_to_powershell_on_windows_and_only_there(
     ``windows/<name>.ps1`` in Windows PowerShell with the execution policy lifted for that run, passing
     on its stdin and its exit code, and no argument is anything but the script's path. Elsewhere it
     doesn't touch PowerShell, and where the PowerShell script isn't beside it (hooks set up by hand) it
-    runs as the shell script it is. Fails if Linux or macOS starts PowerShell, Windows doesn't, or the
-    token reaches a command line."""
+    runs as the shell script it is. The second slot's ``2`` (#1082) is handed on as the one argument after the
+    script's path, and the first slot's has none. Fails if Linux or macOS starts PowerShell, Windows doesn't,
+    the slot is lost, or the token reaches a command line."""
     root = plugin_copy(tmp_path)
     payload = json.dumps({"session_id": SESSION_1, "hook_event_name": "Stop"})
-    command = command_in(root, LISTEN_COMMAND if name == "listen" else SESSION_COMMAND)
+    command = command_in(
+        root,
+        {("listen", ""): LISTEN_COMMAND, ("session", ""): SESSION_COMMAND}.get(
+            (name, slot), LISTEN_COMMAND_2 if name == "listen" else SESSION_COMMAND_2
+        ),
+    )
 
     env = stub_windows_tools(tmp_path, "MINGW64_NT-10.0-26100")
     r = subprocess.run(command, input=payload, env=env, capture_output=True, text=True)
@@ -172,6 +205,7 @@ def test_git_bashs_script_hands_over_to_powershell_on_windows_and_only_there(
         "Bypass",
         "-File",
         f"./windows/{name}.ps1",
+        *([slot] if slot else []),
     ]
     assert (tmp_path / "out.stdin").read_text() == payload  # the hook's input is still unread
     assert TOKEN not in " ".join(argv)
@@ -226,15 +260,16 @@ def test_the_cmd_file_starts_the_powershell_script_and_returns_its_code(name: st
     starts the script of the same name in Windows PowerShell 5.1 (the one every Windows has), with the
     profile skipped and the execution policy lifted for that run only (Claude Code's own documentation
     does the same for its PowerShell hooks), and ends with the script's exit code, which is how an exit 2
-    wakes the session. The arguments are the script's path, from the file's own folder. CRLF line endings,
-    which ``cmd.exe`` wants. Fails if the code is lost, a flag is dropped, or the path depends on the
-    folder Claude Code runs in."""
+    wakes the session. The arguments are the script's path, from the file's own folder, then ``%*``: what the
+    hook passed, which is the second slot's ``2`` (#1082) and nothing for the first. CRLF line endings,
+    which ``cmd.exe`` wants. Fails if the code is lost, a flag is dropped, the slot is lost, or the path
+    depends on the folder Claude Code runs in."""
     raw = (BIN / f"{name}.cmd").read_bytes()
     assert raw.isascii() and b"\r\n" in raw and b"\n" not in raw.replace(b"\r\n", b""), "ASCII, CRLF only"
     lines = raw.decode().splitlines()
     assert lines[0] == "@echo off"
     assert [ln for ln in lines if not ln.lower().startswith("rem ")][1:] == [
-        f'{POWERSHELL_LINE} "%~dp0windows\\{name}.ps1"',
+        f'{POWERSHELL_LINE} "%~dp0windows\\{name}.ps1" %*',
         "exit /b %ERRORLEVEL%",
     ]
 
@@ -297,6 +332,8 @@ def test_the_powershell_scripts_keep_the_token_off_every_command_line(name: str)
     mentions = [ln.strip() for ln in lines if "$token" in ln]
     allowed = (  # the token, or with none typed the listener key (#499): read, checked, put in the header
         "$token = First $env:CLAUDE_PLUGIN_OPTION_TOKEN $env:SWITCHBOARD_AGENT_TOKEN",
+        # the second slot's
+        "$token = First $env:CLAUDE_PLUGIN_OPTION_SECOND_TOKEN $env:SWITCHBOARD_AGENT_TOKEN_2",
         "if (-not $token) {",
         "while (-not ($token = ReadKey)) {",
         "if ($keyfile) { $newest = ReadKey; if ($newest) { $token = $newest } }",
@@ -348,10 +385,11 @@ def test_the_helpers_command_is_read_the_same_by_sh_and_cmd_exe() -> None:
     fail in 45 ms on Windows and #500 shipped it.) Fails if anything but that shape is in the command."""
     plain = HELPER_COMMAND.replace("${CLAUDE_PLUGIN_ROOT}", "ROOT").replace("${CLAUDE_PLUGIN_DATA}", "DATA")
     assert re.fullmatch(r'"ROOT/bin/headers" "DATA"', plain), HELPER_COMMAND
-    assert (
-        json.loads((CLAUDE_PLUGIN / ".mcp.json").read_text())["mcpServers"]["switchboard"]["headersHelper"]
-        == HELPER_COMMAND
-    )
+    # the second entry's (#1082) adds the slot as a bare word, which both read as one more argument
+    assert HELPER_COMMAND_2 == HELPER_COMMAND + " 2"
+    servers = json.loads((CLAUDE_PLUGIN / ".mcp.json").read_text())["mcpServers"]
+    assert servers["switchboard"]["headersHelper"] == HELPER_COMMAND
+    assert servers["switchboard-2"]["headersHelper"] == HELPER_COMMAND_2
 
 
 def test_headers_cmd_starts_the_powershell_helper_with_the_data_folder() -> None:
@@ -360,13 +398,19 @@ def test_headers_cmd_starts_the_powershell_helper_with_the_data_folder() -> None
     execution policy lifted for that one run, passing the data folder, the helper's one argument, in quotes
     (the folder is Claude Code's, and may have spaces). The script is found from the file's own folder, and
     the file's code is the script's. CRLF line endings, ASCII, as ``cmd.exe`` wants. Fails if the argument is
-    dropped or unquoted, or the path depends on the folder Claude Code runs in."""
+    dropped or unquoted, the slot of the second entry is lost, or the path depends on the folder Claude Code
+    runs in."""
     raw = (BIN / "headers.cmd").read_bytes()
     assert raw.isascii() and b"\r\n" in raw and b"\n" not in raw.replace(b"\r\n", b""), "ASCII, CRLF only"
     lines = [ln for ln in raw.decode().splitlines() if not ln.lower().startswith("rem ")]
     assert lines == [
         "@echo off",
-        f'{POWERSHELL_LINE} "%~dp0windows\\headers.ps1" "%~1"',
+        # the first slot's entry passes the folder alone, the second's adds the slot (#1082)
+        'if "%~2"=="" (',
+        f'  {POWERSHELL_LINE} "%~dp0windows\\headers.ps1" "%~1"',
+        ") else (",
+        f'  {POWERSHELL_LINE} "%~dp0windows\\headers.ps1" "%~1" "%~2"',
+        ")",
         "exit /b %ERRORLEVEL%",
     ]
 

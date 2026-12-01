@@ -1,7 +1,0 @@
-### Added
-
-- **A server can keep its data in Postgres.** Set `SWITCHBOARD_STORE_URL` (or `store_url` in `config.toml`) to `postgresql+psycopg://<user>:<password>@<host>:5432/<database>`, and the broker creates its tables at its first start and brings them up to date at each upgrade. It is for a team that wants a managed database with its own backups and point-in-time recovery, or data that outlives the container's disk. SQLite stays the default and is unchanged: leave the setting unset and a home keeps its `switchboard.db`. Postgres 16 or newer. The image has the driver; from PyPI it is `pip install 'switchboard-chat[postgres]'`. The Helm chart takes the URL from a Secret of yours (`store.existingSecret`). [DEPLOY.md, "A Postgres store"](https://github.com/amahpour/switchboard/blob/main/docs/DEPLOY.md#a-postgres-store) has the steps.
-
-### Known limitations
-
-- **On a Postgres store, switchboard's backups, restore and deleting a room are refused, each with a message that says so.** `switchboard backup`, `switchboard restore` and an archive in `restore/` work only on SQLite's file; **Settings → Backups** isn't shown. Back up the database with its own tools (`pg_dump`, your provider's snapshots) and the home's `files/` beside it. `switchboard rooms delete` takes a verified backup first, so it is refused too; closing a room works. A broker given a Postgres URL starts from an empty database: moving a SQLite home's data into Postgres isn't built yet, and the old file is left untouched.

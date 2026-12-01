@@ -24,7 +24,7 @@ your agents ──https──▶ Render's router, Caddy, an ingress           th
 ```bash
 docker run -d --name switchboard -p 127.0.0.1:7419:7419 -v switchboard:/data \
   -e SWITCHBOARD_PUBLIC_URL=http://switchboard.localhost:7419 \
-  ghcr.io/amahpour/switchboard:1.21.0
+  ghcr.io/amahpour/switchboard:1.22.0
 docker logs switchboard
 ```
 
@@ -190,7 +190,7 @@ own storage and CPU before relying on either limit.
 
 ## Deploy it
 
-Each example pins a release (`ghcr.io/amahpour/switchboard:1.21.0`). Every release moves these pins, and `:latest` follows the newest release.
+Each example pins a release (`ghcr.io/amahpour/switchboard:1.22.0`). Every release moves these pins, and `:latest` follows the newest release.
 
 ### A VM with Docker Compose
 
@@ -219,7 +219,7 @@ What the manifest relies on:
 - **Replacing the pod is stop-then-start.** A StatefulSet with one replica stops its pod before it starts the new one, as a Deployment's `Recreate` strategy would.
 - **The Ingress passes the browser's Host and Origin through**, which ingress-nginx and most controllers do by default. The WebSocket needs no timeout annotation, because the broker pings the UI's every 20 seconds.
 - **The Ingress keeps a quiet request open for 16 minutes** (`proxy-read-timeout` and `proxy-send-timeout`, 960 s), for agents over HTTPS: Claude Code's listener waits up to 15 minutes at `/mcp/listen` before it starts its next wait, and ingress-nginx's own default closes a quiet request after 60 seconds. An agent's tool calls and Codex's Stop hook need nothing, because the broker sends them a keepalive every 15 seconds. If a proxy cuts a Claude Code or OpenCode listener round after at least 10 seconds, the listener starts its next round immediately and resets its two-minute outage clock. A shorter timeout can interrupt every round and cause extra requests. Another controller has its own setting for this, such as a load balancer's idle timeout.
-- **A Gateway API route needs its timeouts set by hand.** Kubernetes' Gateway API has no annotations: set `timeouts: {request: 960s, backendRequest: 960s}` on the `HTTPRoute` rule that serves `/mcp`. An Envoy-based gateway ends a request that runs longer than its route's timeout whatever is being sent on it, and the default can be much shorter than one of Claude Code's 15-minute listener rounds. `wait()` runs into the same limit: it is one request too, held up to 60 seconds by default for Claude Code and Codex (`wait_cap_s` in `config.toml` changes that, but never past what each harness's own client allows, [USAGE.md](USAGE.md) has the limits, and a route's timeout has to stay above whatever it is set to), and a route that cuts sooner fails it with `upstream request timeout`. The same listener retry rules apply to gateway cuts. Set the timeout above the round length so the listener can finish each wait normally. If an idle agent over HTTPS stops being woken, the broker's log has a warning for a listener it turned away (`listener refused for session …`, with the reason), and the plugin's `listen.log` (in its data folder, or `~/.cache/switchboard`) has a line for each time the listener stopped on something unexpected (#436).
+- **A Gateway API route needs its timeouts set by hand.** Kubernetes' Gateway API has no annotations: set `timeouts: {request: 960s, backendRequest: 960s}` on the `HTTPRoute` rule that serves `/mcp`. An Envoy-based gateway ends a request that runs longer than its route's timeout whatever is being sent on it, and the default can be much shorter than one of Claude Code's 15-minute listener rounds. `wait()` runs into the same limit: it is one request too, held up to 60 seconds by default for Claude Code and Codex (`wait_cap_s` in `config.toml` changes that, but never past what each harness's own client allows, [USAGE.md](USAGE.md) has the limits, and a route's timeout has to stay above whatever it is set to), and a route that cuts sooner fails it with `upstream request timeout`. The same listener retry rules apply to gateway cuts. Set the timeout above the round length so the listener can finish each wait normally. If an idle agent over HTTPS stops being woken, the broker's log has a start and an end line at INFO for each Stop park (`park 3 open: …`, `park 3 end: … held 41.2 s, filled, batch 9, 1 item(s)`), and the end says why it ended (`filled`, `timeout`, `paused`, `disconnect`, `superseded`, `restart`); no line has a message's text. It also has a warning for a listener it turned away (`listener refused for session …`, with the reason), and the plugin's `listen.log` (in its data folder, or `~/.cache/switchboard`) has a line for each time the listener stopped on something unexpected (#436).
 - **Use a block-storage class** (the default on EKS, GKE and AKS), not an NFS or EFS one.
 - **Following live calls adds a second container to the pod:** a patch of this StatefulSet in [deploy/kubernetes/meetings/](https://github.com/amahpour/switchboard/tree/main/deploy/kubernetes/meetings/), which leaves this manifest as it is. See [Meetings on Kubernetes](#meetings-on-kubernetes), or `meetings.enabled` in [the Helm chart](#helm).
 
@@ -362,8 +362,8 @@ Remove `prerollFix` once a joinly release has the fix too. It is independent of 
 **A voice for each line.** The voice patch (two files, [described above](#a-meeting-bot)) is one ConfigMap with two keys. Make it first:
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/amahpour/switchboard/v1.21.0/deploy/joinly/server.py
-curl -fsSLO https://raw.githubusercontent.com/amahpour/switchboard/v1.21.0/deploy/joinly/kokoro.py
+curl -fsSLO https://raw.githubusercontent.com/amahpour/switchboard/v1.22.0/deploy/joinly/server.py
+curl -fsSLO https://raw.githubusercontent.com/amahpour/switchboard/v1.22.0/deploy/joinly/kokoro.py
 kubectl -n switchboard create configmap joinly-voice-patch --from-file=server.py --from-file=kokoro.py
 ```
 
@@ -977,8 +977,8 @@ switchboard sends joinly nothing for it: the new `utterance_preroll_seconds` arg
 **A voice for each line (#713).** joinly 0.5.4 takes one voice when a bot session starts, and its `speak_text` tool has no voice argument, so every agent that speaks on a call has the same voice. The patch is two files of joinly (`server.py` and the Kokoro voice, `kokoro.py`): `speak_text` takes an optional `voice` for that line, and Kokoro uses it, falling back to the session's voice when it is not given or Kokoro has no voice of that name. Without a `voice` joinly behaves as 0.5.4, so the patch changes nothing on its own: it is the base for a voice per agent. The files are in this repository ([deploy/joinly](https://github.com/amahpour/switchboard/tree/main/deploy/joinly), with joinly's MIT licence and a NOTICE saying what changed); until a joinly release has the argument, mount them over the image's copies, read-only, in the same `docker run` as the other files (use any or all):
 
 ```bash
-curl -fsSLo server.py https://raw.githubusercontent.com/amahpour/switchboard/v1.21.0/deploy/joinly/server.py
-curl -fsSLo kokoro.py https://raw.githubusercontent.com/amahpour/switchboard/v1.21.0/deploy/joinly/kokoro.py
+curl -fsSLo server.py https://raw.githubusercontent.com/amahpour/switchboard/v1.22.0/deploy/joinly/server.py
+curl -fsSLo kokoro.py https://raw.githubusercontent.com/amahpour/switchboard/v1.22.0/deploy/joinly/kokoro.py
 docker run -d --name joinly -p 127.0.0.1:8010:8000 \
   -v "$PWD/server.py:/app/.venv/lib/python3.12/site-packages/joinly/server.py:ro" \
   -v "$PWD/kokoro.py:/app/.venv/lib/python3.12/site-packages/joinly/services/tts/kokoro.py:ro" \
@@ -994,8 +994,8 @@ The URL names a release tag, which does not move; the link works from the releas
 **Captions (#764).** The bot reads the call's own captions by default, so no speech model is loaded or run and no GPU is needed. It needs a new file of joinly, `captions.py` (the three small parts joinly builds a session from: a transcription controller that reads Zoom's caption box, and a speech-to-text and a voice-activity service that do nothing), and the patched `server.py` above, which points joinly at them when the broker asks for `captions` and answers whether the captions could be turned on. Both are in [deploy/joinly](https://github.com/amahpour/switchboard/tree/main/deploy/joinly); `captions.py` is switchboard's own, MIT licensed like the rest. Mount them with the same `docker run` as the other files:
 
 ```bash
-curl -fsSLo server.py https://raw.githubusercontent.com/amahpour/switchboard/v1.21.0/deploy/joinly/server.py
-curl -fsSLo captions.py https://raw.githubusercontent.com/amahpour/switchboard/v1.21.0/deploy/joinly/captions.py
+curl -fsSLo server.py https://raw.githubusercontent.com/amahpour/switchboard/v1.22.0/deploy/joinly/server.py
+curl -fsSLo captions.py https://raw.githubusercontent.com/amahpour/switchboard/v1.22.0/deploy/joinly/captions.py
 docker run -d --name joinly -p 127.0.0.1:8010:8000 \
   -v "$PWD/server.py:/app/.venv/lib/python3.12/site-packages/joinly/server.py:ro" \
   -v "$PWD/captions.py:/app/.venv/lib/python3.12/site-packages/joinly/captions.py:ro" \
@@ -1170,8 +1170,8 @@ Drop this patch once a joinly release has the fix too, and move the image to tha
 **A voice for each line.** The voice patch (#713, [described above](#a-meeting-bot)) is a fourth patch, [joinly-voice-patch.yaml](https://github.com/amahpour/switchboard/blob/main/deploy/kubernetes/meetings/joinly-voice-patch.yaml): one ConfigMap with the two files of this repository as its keys, each mounted over joinly's copy with `subPath`, so a pod can't start without the ConfigMap. Make it first:
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/amahpour/switchboard/v1.21.0/deploy/joinly/server.py
-curl -fsSLO https://raw.githubusercontent.com/amahpour/switchboard/v1.21.0/deploy/joinly/kokoro.py
+curl -fsSLO https://raw.githubusercontent.com/amahpour/switchboard/v1.22.0/deploy/joinly/server.py
+curl -fsSLO https://raw.githubusercontent.com/amahpour/switchboard/v1.22.0/deploy/joinly/kokoro.py
 kubectl -n switchboard create configmap joinly-voice-patch --from-file=server.py --from-file=kokoro.py
 kubectl -n switchboard patch statefulset switchboard --patch-file deploy/kubernetes/meetings/joinly-voice-patch.yaml
 ```
@@ -1272,7 +1272,7 @@ The key and the link are files in `calls/<fingerprint>/` of the plugin's data fo
 
 ## The image
 
-- **Where:** `ghcr.io/amahpour/switchboard:<version>` and `:latest`, for linux/amd64 and linux/arm64. The release job builds it from the release's tag, with a provenance attestation and an SBOM. Inspect them with `docker buildx imagetools inspect ghcr.io/amahpour/switchboard:1.21.0 --format '{{json .Provenance}}'` (or `.SBOM`).
+- **Where:** `ghcr.io/amahpour/switchboard:<version>` and `:latest`, for linux/amd64 and linux/arm64. The release job builds it from the release's tag, with a provenance attestation and an SBOM. Inspect them with `docker buildx imagetools inspect ghcr.io/amahpour/switchboard:1.22.0 --format '{{json .Provenance}}'` (or `.SBOM`).
 - **What's in it:** Python 3.13 (Debian slim) with switchboard installed from its wheel and the exact dependencies in `uv.lock`, plus tini. No uv, compiler, git, ssh or shell tools beyond the base image's.
 - **Who it runs as:** the `switchboard` user (uid and gid 10001), always.
   - Started as root, as Render and plain `docker run` do, the image's `switchboard` command ([deploy/image/switchboard.sh](https://github.com/amahpour/switchboard/blob/main/deploy/image/switchboard.sh)) first makes `$SWITCHBOARD_HOME` that user's private directory. It then drops to that user with no capabilities and no way back through setuid.
