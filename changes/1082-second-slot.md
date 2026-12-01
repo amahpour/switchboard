@@ -1,0 +1,3 @@
+### Added
+
+- **One Claude Code session can join two switchboards at once** (#1082). The Claude Code plugin has two new optional settings, **Second switchboard server** and **Second agent token**, and a second connection, `switchboard-2`, with its own tools, its own token or browser sign-in and its own listener. The session is woken by whichever switchboard has a message first, and the wake names the switchboard and the room. Each switchboard keeps its own people, tokens and data, and nothing passes from one to the other. Leave the settings empty and nothing changes, except that `/mcp` lists `switchboard-2` as not configured. See "A second switchboard" in the usage guide.

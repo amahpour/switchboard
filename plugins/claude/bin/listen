@@ -17,13 +17,21 @@
 # has told the server about the key, so at SessionStart it waits up to a minute (SWITCHBOARD_LISTEN_GRACE_S) for
 # the key's file and, while the server answers unknown_key, asks again every second; a later Stop's listener
 # doesn't wait.
+# Two switchboards (docs/DESIGN.md §49.18, #1082): "listen 2" is the same listener for the plugin's second slot
+# (the "second switchboard server" and "second agent token" settings, the switchboard-2 MCP entry). The plugin
+# runs one listener per slot, each its own hook, rather than one that waits on both: each has its own session
+# file, key, markers and log (a "2" in their names), so neither can cancel or confuse the other, and a refused
+# token on one wakes the session once with that, as it does for a single slot. A slot with no address starts
+# nothing. A message wakes the session once, from the one switchboard it came from; when both slots are set the
+# wake names the switchboard (its address) first, and the room is in the message as always.
 # Git for Windows' sh (Git Bash) is where Claude Code runs this on Windows when Git is installed; there
 # the PowerShell version does the job (windows/listen.ps1, #440). Windows without Git runs listen.cmd instead.
 case $(uname -s) in
   MINGW* | MSYS* | CYGWIN*)
     [ -f "${0%/*}/windows/listen.ps1" ] &&
-      exec powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${0%/*}/windows/listen.ps1" ;;
+      exec powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${0%/*}/windows/listen.ps1" "$@" ;;
 esac
+case ${1:-} in 2) n=2 ;; *) n= ;; esac # the slot: nothing for the first, 2 for the second
 input=$(cat)
 field() {
   printf '%s' "$input" | grep -o "\"$1\": *\"[^\"]*\"" | head -n 1 | sed 's/.*"\([^"]*\)"$/\1/'
@@ -35,7 +43,7 @@ case $sid in '' | *[!A-Za-z0-9_-]*) exit 0 ;; esac
 # MCP status report. Invalidate the previous listener locally before it can repark.
 dir=${CLAUDE_PLUGIN_DATA:-${HOME:+$HOME/.cache/switchboard}}
 park_file=
-[ -z "$dir" ] || park_file="$dir/listening-$sid"
+[ -z "$dir" ] || park_file="$dir/listening$n-$sid"
 case $event in
   UserPromptSubmit | SessionEnd) [ -z "$park_file" ] || rm -f "$park_file" 2>/dev/null; exit 0 ;;
   Notification)
@@ -56,10 +64,26 @@ case $event in
   SessionStart) case $(field source) in startup | resume) ;; *) exit 0 ;; esac ;;
   *) exit 0 ;;
 esac
-url=${CLAUDE_PLUGIN_OPTION_SERVER_URL:-$SWITCHBOARD_URL}
+if [ -n "$n" ]; then
+  url=${CLAUDE_PLUGIN_OPTION_SECOND_SERVER_URL:-$SWITCHBOARD_URL_2}
+  token=${CLAUDE_PLUGIN_OPTION_SECOND_TOKEN:-$SWITCHBOARD_AGENT_TOKEN_2}
+  other=${CLAUDE_PLUGIN_OPTION_SERVER_URL:-$SWITCHBOARD_URL}
+  keyname=listener-key2-
+else
+  url=${CLAUDE_PLUGIN_OPTION_SERVER_URL:-$SWITCHBOARD_URL}
+  token=${CLAUDE_PLUGIN_OPTION_TOKEN:-$SWITCHBOARD_AGENT_TOKEN}
+  other=${CLAUDE_PLUGIN_OPTION_SECOND_SERVER_URL:-$SWITCHBOARD_URL_2}
+  keyname=listener-key-
+fi
 url=${url%/}
-token=${CLAUDE_PLUGIN_OPTION_TOKEN:-$SWITCHBOARD_AGENT_TOKEN}
-[ -n "$url" ] || exit 0
+[ -n "$url" ] || exit 0 # an unset slot starts nothing
+# with two switchboards, what wakes the session says which one it is: its address, with no scheme and no login
+label=
+if [ -n "$other" ]; then
+  label=${url#*://}
+  label=${label%%/*}
+  label=${label##*@}
+fi
 round=${SWITCHBOARD_LISTEN_S:-900}
 case $round in '' | *[!0-9]*) round=900 ;; esac
 [ "$round" -ge 10 ] || round=10
@@ -80,7 +104,7 @@ trap 'exit 0' HUP INT TERM
 keyfile=
 if [ -z "$token" ]; then
   [ -n "$dir" ] || exit 0
-  keyfile="$dir/listener-key-$owner"
+  keyfile="$dir/$keyname$owner"
 fi
 read_key() { # the key in the key file, if it holds one (sbl_ and 64 hex)
   k=$(cat "$keyfile" 2>/dev/null)
@@ -94,11 +118,12 @@ flat() { # what the server said, on one line and cut short: $1 is the body's fil
 }
 logline() { # one line in listen.log: when, the session, the round, the status, what the server said
   [ -n "$dir" ] && mkdir -p "$dir" 2>/dev/null || return 0
-  if [ -f "$dir/listen.log" ] && [ "$(wc -c <"$dir/listen.log")" -gt 65536 ]; then # a log that stays small
-    tail -n 100 "$dir/listen.log" 2>/dev/null >"$dir/listen.log.tmp" && mv "$dir/listen.log.tmp" "$dir/listen.log"
+  log="$dir/listen$n.log"
+  if [ -f "$log" ] && [ "$(wc -c <"$log")" -gt 65536 ]; then # a log that stays small
+    tail -n 100 "$log" 2>/dev/null >"$log.tmp" && mv "$log.tmp" "$log"
   fi
   printf '%s session=%s round=%s status=%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$sid" "$rounds" "$1" "$2" \
-    2>/dev/null >>"$dir/listen.log"
+    2>/dev/null >>"$log"
   return 0
 }
 again=0
@@ -118,21 +143,28 @@ if [ -n "$keyfile" ]; then
 fi
 if [ -n "$keyfile" ]; then
   fix='Sign in to switchboard again from Claude Code (/mcp, then Authenticate).'
+  [ -z "$n" ] || fix='Sign in to the second switchboard again from Claude Code (/mcp, then switchboard-2, then Authenticate).'
 else
   fix='Check the plugin settings, the server address and the agent token.'
+  [ -z "$n" ] || fix='Check the plugin settings, the second server address and the second agent token.'
 fi
+tag="[switchboard${label:+ $label}]"
+named() { # a wake from the server's body, naming the switchboard when there are two
+  [ -z "$label" ] || printf '%s\n' "$tag" >&2
+  cat "$1" >&2
+}
 stopped() { # a reason nobody expects, such as a token that was refused: log it, and wake the session once
   logline "$status" "$said"
   # only switchboard's own error word goes to the model, never the rest of the body: whatever
   # stood in the way (a proxy's page) is in the log
   what=$(printf '%s' "$said" | grep -o '"error": *"[A-Za-z0-9_-]*"' | head -n 1 | sed 's/.*"\([^"]*\)"$/\1/')
   reason="$status $what"
-  notice_once "$reason" "[switchboard] The listener for this session stopped, so room messages can no longer wake it while it is idle: the server answered $status${what:+ ($what)}. $fix The listener starts again at the end of this session's next turn. Details: $dir/listen.log"
+  notice_once "$reason" "$tag The listener for this session stopped, so room messages can no longer wake it while it is idle: the server answered $status${what:+ ($what)}. $fix The listener starts again at the end of this session's next turn. Details: $dir/listen$n.log"
 }
 notice_once() {
   # The same reason at the next Stop must stay quiet, or it could loop the session awake.
   [ -n "$dir" ] && mkdir -p "$dir" 2>/dev/null || exit 0
-  marker="$dir/stopped-$sid"
+  marker="$dir/stopped$n-$sid"
   [ "$(cat "$marker" 2>/dev/null)" = "$1" ] && exit 0
   printf '%s' "$1" 2>/dev/null >"$marker" || exit 0
   printf '%s\n' "$2" >&2
@@ -171,8 +203,8 @@ while active; do
   # The broker has already acknowledged a wake by the time its text arrives.
   # A local hook may cancel the next park, but the completed wake still belongs to this session.
   if [ "$status" = 200 ]; then
-    [ -n "$dir" ] && rm -f "$dir/stopped-$sid" 2>/dev/null
-    cat "$body" >&2
+    [ -n "$dir" ] && rm -f "$dir/stopped$n-$sid" 2>/dev/null
+    named "$body"
     exit 2
   fi
   active || exit 0
@@ -182,16 +214,16 @@ while active; do
     410) # someone else ended the session: say so once, or it goes deaf without a word
       logline 410 "$said"
       [ -n "$dir" ] && mkdir -p "$dir" 2>/dev/null || exit 0
-      seen="$dir/ended-$sid"
+      seen="$dir/ended$n-$sid"
       [ "$(cat "$seen" 2>/dev/null)" = "$(cat "$body")" ] && exit 0
       cp "$body" "$seen" 2>/dev/null || exit 0 # no marker, no wake: it could loop the session awake
-      cat "$body" >&2
+      named "$body"
       exit 2
       ;;
     408)
       unreachable_since=
-      if [ -n "$dir" ] && [ "$(cat "$dir/stopped-$sid" 2>/dev/null)" = unreachable ]; then
-        rm -f "$dir/stopped-$sid" 2>/dev/null
+      if [ -n "$dir" ] && [ "$(cat "$dir/stopped$n-$sid" 2>/dev/null)" = unreachable ]; then
+        rm -f "$dir/stopped$n-$sid" 2>/dev/null
       fi
       backoff=1; sleep 1
       ;;
@@ -208,9 +240,9 @@ while active; do
           unreachable_since=${unreachable_since:-$now}
           remaining=$((outage_limit - now + unreachable_since))
           if [ "$remaining" -le 0 ]; then
-            note="Switchboard has been unreachable for at least 2 minutes. The listener stopped. It tries again at the end of this session's next turn."
+            note="Switchboard${label:+ $label} has been unreachable for at least 2 minutes. The listener stopped. It tries again at the end of this session's next turn."
             logline unreachable "$note"
-            notice_once unreachable "[switchboard] $note"
+            notice_once unreachable "$tag $note"
           fi
           [ "$delay" -le "$remaining" ] || delay=$remaining
         fi
