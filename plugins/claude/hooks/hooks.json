@@ -44,17 +44,6 @@
             "timeout": 10
           },
           {
-            "type": "mcp_tool",
-            "server": "plugin:switchboard:switchboard-2",
-            "tool": "hook",
-            "input": {
-              "event": "${hook_event_name}",
-              "session_id": "${session_id}",
-              "permission_mode": "${permission_mode}"
-            },
-            "timeout": 10
-          },
-          {
             "type": "command",
             "command": "cd \"${CLAUDE_PLUGIN_ROOT}/bin\"; ./listen; exit $LASTEXITCODE",
             "timeout": 2
@@ -163,24 +152,6 @@
             "timeout": 2
           }
         ]
-      },
-      {
-        "matcher": "^(?!mcp__plugin_switchboard_switchboard(-2)?__)",
-        "hooks": [
-          {
-            "type": "mcp_tool",
-            "server": "plugin:switchboard:switchboard-2",
-            "tool": "hook",
-            "input": {
-              "event": "${hook_event_name}",
-              "session_id": "${session_id}",
-              "agent_id": "${agent_id}",
-              "tool_use_id": "${tool_use_id}",
-              "tool_name": "${tool_name}"
-            },
-            "timeout": 2
-          }
-        ]
       }
     ],
     "PostToolUseFailure": [
@@ -237,24 +208,6 @@
             "timeout": 2
           }
         ]
-      },
-      {
-        "matcher": "^(?!mcp__plugin_switchboard_switchboard(-2)?__)",
-        "hooks": [
-          {
-            "type": "mcp_tool",
-            "server": "plugin:switchboard:switchboard-2",
-            "tool": "hook",
-            "input": {
-              "event": "${hook_event_name}",
-              "session_id": "${session_id}",
-              "agent_id": "${agent_id}",
-              "tool_use_id": "${tool_use_id}",
-              "tool_name": "${tool_name}"
-            },
-            "timeout": 2
-          }
-        ]
       }
     ],
     "Notification": [
@@ -264,18 +217,6 @@
           {
             "type": "mcp_tool",
             "server": "plugin:switchboard:switchboard",
-            "tool": "hook",
-            "input": {
-              "event": "${hook_event_name}",
-              "session_id": "${session_id}",
-              "agent_id": "${agent_id}",
-              "notification_type": "${notification_type}"
-            },
-            "timeout": 2
-          },
-          {
-            "type": "mcp_tool",
-            "server": "plugin:switchboard:switchboard-2",
             "tool": "hook",
             "input": {
               "event": "${hook_event_name}",

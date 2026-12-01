@@ -331,7 +331,11 @@ def test_every_hook_calls_the_hook_tool_with_fields_it_takes(slot: int) -> None:
                     assert "agent_id" not in h["input"], event
     assert [g["matcher"] for g in hooks["PreToolUse"]] == [own]  # only says who makes a switchboard call
     for event in ("PostToolUse", "PostToolUseFailure"):
-        # switchboard's own tools carry their result; every other tool doesn't
+        # switchboard's own tools carry their result; every other tool doesn't (the first slot's only: an
+        # mcp_tool hook of the second slot on any other tool would show an error while it is unset, #1082)
+        if slot == 2:
+            assert [g["matcher"] for g in hooks[event]] == [own], event
+            continue
         [theirs, others] = hooks[event]
         assert theirs["matcher"] == own, event
         assert others["matcher"] == OTHERS, event
@@ -353,25 +357,59 @@ def test_every_hook_calls_the_hook_tool_with_fields_it_takes(slot: int) -> None:
 
 
 def test_the_second_slots_hooks_are_the_firsts_aimed_at_its_own_entry() -> None:
-    """Each slot reports to its own switchboard and to nowhere else (#1082): the second slot's hooks equal the
-    first's with the server, the tool matcher and the script's slot argument changed, event for event and
-    field for field, so the second sends nothing the first doesn't and the first sends what it always did.
-    Fails if a hook is in one slot and not the other, differs in anything but its slot, or is aimed at the
-    other slot's entry (a report that would cross from one switchboard to the other)."""
+    """Each slot reports to its own switchboard and to nowhere else (#1082): every command hook and every
+    tool-matched report of the second slot equals the first's with the server, the tool matcher and the
+    script's slot argument changed, and the second has no other hook. Fails if the second has a hook the
+    first doesn't, differs in anything but its slot, or is aimed at the other slot's entry."""
     one, two = claude_hooks(1), claude_hooks(2)
-    assert set(one) == set(two)
     flat = json.dumps(one)
     assert "switchboard-2" not in flat and " 2;" not in flat  # the first slot knows nothing of the second
-    mapped = (
+    mapped = json.loads(
         flat.replace(SLOT_ONE, SLOT_TWO)
         .replace("mcp__plugin_switchboard_switchboard__.*", SLOTS[2][1])
         .replace("./listen;", "./listen 2;")
         .replace("./session;", "./session 2;")
     )
-    assert json.loads(mapped) == two
-    for groups in two.values():
-        for h in (h for g in groups for h in g["hooks"]):
-            assert h.get("server", SLOT_TWO) == SLOT_TWO
+    for event, groups in two.items():
+        for group in groups:
+            same = [g for g in mapped[event] if g.get("matcher") == group.get("matcher")]
+            firsts = [h for g in same for h in g["hooks"]]
+            for h in group["hooks"]:
+                assert h in firsts, (event, group.get("matcher"))
+                assert h.get("server", SLOT_TWO) == SLOT_TWO
+
+
+def second_slot_can_fire_without_its_tools(event: str, group: dict[str, Any]) -> bool:
+    """Whether a hook group may fire with no tool of the second slot running: its event has no tool, or its
+    matcher isn't the second slot's own tools."""
+    if event not in ("PreToolUse", "PostToolUse", "PostToolUseFailure"):
+        return True
+    return group.get("matcher") != SLOTS[2][1]
+
+
+def test_the_second_slot_has_no_mcp_tool_hook_that_can_fire_while_it_is_unset() -> None:
+    """Claude Code's mcp_tool hook can only report a failure (there is no quiet setting), so one aimed at
+    the unset second entry shows "MCP server 'plugin:switchboard:switchboard-2' not connected" on every
+    event that fires without it, which a maintainer saw on screen (#1082). Every mcp_tool hook aimed at the
+    second entry must be on a tool event matched to the second slot's own tools, which can't run unless it
+    is set. Fails at UserPromptSubmit, Notification and the every-other-tool PostToolUse groups."""
+    found = 0
+    for event, groups in claude_hooks(2).items():
+        for group in groups:
+            for h in group["hooks"]:
+                if h["type"] == "mcp_tool":
+                    found += 1
+                    quiet = not second_slot_can_fire_without_its_tools(event, group)
+                    assert quiet, (event, group.get("matcher"))
+    assert found == 3  # PreToolUse, PostToolUse, PostToolUseFailure on its own tools
+
+
+def test_the_second_slots_tool_reports_carry_the_permission_mode() -> None:
+    """The approval mode still reaches the second server (the server reads permission_mode from any hook):
+    its PostToolUse report of its own tool sends it, as the first slot's does. Fails if it is dropped."""
+    [group] = claude_hooks(2)["PostToolUse"]
+    [h] = group["hooks"]
+    assert h["input"]["permission_mode"] == "${permission_mode}"
 
 
 def test_a_tool_of_one_switchboard_is_reported_to_that_one_only() -> None:
@@ -388,7 +426,9 @@ def test_a_tool_of_one_switchboard_is_reported_to_that_one_only() -> None:
             assert groups_for(hooks, theirs) == [], (event, slot)
             if event == "PostToolUse":  # the tool's own call carries its result; another tool's never does
                 assert "tool_response" in groups_for(hooks, mine)[0]["hooks"][0]["input"], slot
-            if event != "PreToolUse":
+            if event != "PreToolUse" and slot == 2:  # no report of other tools to the second (#1082)
+                assert groups_for(hooks, "Bash") == [], (event, slot)
+            elif event != "PreToolUse":
                 [other] = groups_for(hooks, "Bash")
                 assert "tool_response" not in other["hooks"][0]["input"], (event, slot)
 
