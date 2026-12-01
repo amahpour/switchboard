@@ -20,6 +20,7 @@ from conftest import InProcBroker, make_tmp_home, sanitize_env
 from fakes.fake_joinly import FakeJoinly, tiny_png
 from playwright.sync_api import Browser, Page, expect
 from test_web_ui import PHASE_REPORTS, PHONE, UI
+from ui_world import next_frames
 
 from switchboard.config import Config, MeetingCfg
 from switchboard.meeting import keys
@@ -522,7 +523,7 @@ def test_the_call_bar_gets_its_listening_switches_when_the_members_frame_comes_a
     expect(page.locator("#banner-meeting")).to_be_visible()
     deadline = time.monotonic() + 15
     while not held and time.monotonic() < deadline:
-        page.evaluate("() => new Promise(r => requestAnimationFrame(() => r(true)))")
+        next_frames(page, 1)
     assert held, "the room's members frame must be held before the release"
     expect(page.get_by_role("switch", name="Listening: claude-1")).to_have_count(0)
     sockets[-1].send(held.pop(0))

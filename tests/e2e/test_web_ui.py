@@ -47,7 +47,7 @@ from playwright.sync_api import (
     WebSocketRoute,
     expect,
 )
-from ui_world import CI_URL, JS_SCHEME, PROFILE, UIWorld, wait_js
+from ui_world import CI_URL, JS_SCHEME, PROFILE, UIWorld, next_frames, wait_js
 
 pytestmark = pytest.mark.e2e
 
@@ -1866,7 +1866,7 @@ def test_mention_popover_fills_when_members_frame_arrives_after_typing(ui: UI) -
     # while the page waits, so the page's own clock does the waiting.
     deadline = time.monotonic() + 15
     while not held and time.monotonic() < deadline:
-        page.evaluate("() => new Promise(r => requestAnimationFrame(() => r(true)))")
+        next_frames(page, 1)
     assert held, "the room's members frame must be held before the release"
 
     # The same input and caret remain; only the WebSocket frame changes.

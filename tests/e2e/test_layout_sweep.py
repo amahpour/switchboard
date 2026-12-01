@@ -27,7 +27,7 @@ from typing import Any
 import pytest
 from playwright.sync_api import Page, expect
 from test_web_ui import PHONE, UI, open_room, open_settings, review_room, tap_more, ui, world  # noqa: F401
-from ui_world import wait_js
+from ui_world import next_frames, wait_js
 
 pytestmark = pytest.mark.e2e
 
@@ -136,7 +136,7 @@ MEASURE = """({scope, phone}) => {
 
 def set_size(page: Page, size: str) -> None:
     page.evaluate("s => { document.documentElement.dataset.textSize = s; }", size)
-    page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+    next_frames(page)
 
 
 def to_rooms_list(page: Page, phone: bool) -> None:

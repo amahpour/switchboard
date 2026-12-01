@@ -137,6 +137,28 @@ def wait_js(page: Any, expression: str, arg: Any = None, timeout_ms: float = 15_
         page.wait_for_timeout(50)
 
 
+# n frames, or false once the timer fires first. The timer still fires when the page draws nothing,
+# so the wait ends either way.
+NEXT_FRAMES_JS = """([n, ms]) => new Promise(resolve => {
+  let left = n, done = false;
+  const finish = drawn => { if (!done) { done = true; resolve(drawn); } };
+  const step = () => (--left <= 0 ? finish(true) : requestAnimationFrame(step));
+  requestAnimationFrame(step);
+  setTimeout(() => finish(false), ms);
+})"""
+
+
+def next_frames(page: Any, n: int = 2, timeout_ms: float = 5_000) -> None:
+    """Wait until the page has drawn ``n`` more frames, and fail after ``timeout_ms`` if it hasn't.
+
+    Use this, never a bare ``page.evaluate`` of a Promise that resolves in ``requestAnimationFrame``.
+    Playwright gives ``evaluate`` no deadline, so a page that stopped drawing held its test, and the
+    whole job, until CI's timeout killed it, and the log was lost with it (#1094's layout sweep hung
+    for 15 minutes). ``tests/unit/test_e2e_waits.py`` holds every browser script to this."""
+    if not page.evaluate(NEXT_FRAMES_JS, [n, timeout_ms]):
+        raise TimeoutError(f"the page drew no {n} frame(s) within {timeout_ms:.0f} ms")
+
+
 def start_broker(home: Path) -> InProcBroker:
     """A test-mode in-process broker in ``home``, with no say() rate limit and a loop guard
     and a wake budget that are on (30 and 60: the built-in ones are off, #406, #965), so the
