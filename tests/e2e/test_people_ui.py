@@ -264,3 +264,59 @@ def test_the_admin_sets_up_adds_bob_and_bob_joins(ui: UI, hosted: InProcBroker) 
         "You sign in with your email, robert@example.com, and this password."
     )
     expect(again.locator('#password-form input[name="username"]')).to_have_value("robert@example.com")
+
+
+@pytest.fixture
+def capped(playwright: Any, tmp_path_factory: pytest.TempPathFactory) -> Iterator[InProcBroker]:
+    """A hosted broker nobody has set up, whose host lets the workspace have two people (#1099)."""
+    with pytest.MonkeyPatch.context() as mp:
+        sanitize_env(mp, tmp_path_factory)
+        home = make_tmp_home()
+        b = InProcBroker(
+            home,
+            web_origin=lambda port: WebOrigin.parse(f"http://sb.localhost:{port}"),
+            app_kw={"people_cap": lambda: 2},
+        ).start()
+        try:
+            yield b
+        finally:
+            b.stop()
+            shutil.rmtree(home, ignore_errors=True)
+
+
+def test_the_people_page_says_the_workspace_is_full_and_removing_someone_makes_room(
+    ui: UI, capped: InProcBroker
+) -> None:
+    """With a cap of two (the admin and one more), the second Add shows the refusal where the admin
+    tried, adds nobody, and works again once bob is removed. Without the cap the card would show an invite."""
+    origin = capped.state.web_origin.origin
+    page = ui.context().new_page()
+    page.goto(origin + "/")
+    one_time = capped.paths.test_claim_link.read_text().strip().split("#t=", 1)[1]
+    sign_in(page, "admin", one_time)
+    choose(page, ADMIN_PW, "alice@example.com")
+    page.click("#open-people")
+
+    def add_one(first: str) -> None:
+        page.fill("#person-first", first)
+        page.fill("#person-last", "Tester")
+        page.fill("#person-email", f"{first.lower()}@example.com")
+        page.click("#person-add")
+
+    add_one("Bob")
+    expect(page.locator("#invite-text")).to_be_visible()
+    page.click("#invite-done")
+    add_one("Carol")
+    expect(page.locator("#people-result-add")).to_have_text("This workspace can have at most 2 people.")
+    expect(page.locator(".person-card")).to_have_count(2)
+    assert [p.name for p in capped.on_loop(lambda: capped.state.store.people())] == ["bob"]
+    page.wait_for_timeout(300)
+    assert all("409" in p and "/api/people" in p for p in ui.problems), ui.problems
+    ui.problems.clear()
+
+    page.locator(".person-card").nth(1).get_by_role("button", name="Remove").click()
+    expect(page.locator("#app-dialog")).to_contain_text("Remove bob?")
+    page.click("#app-dialog .btn-danger, #app-dialog .danger")
+    expect(page.locator(".person-card")).to_have_count(1)
+    add_one("Carol")
+    expect(page.locator("#invite-text")).to_contain_text("carol@example.com")

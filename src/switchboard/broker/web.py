@@ -1155,7 +1155,8 @@ def install(app: FastAPI, state: "BrokerState") -> None:
         name = raw.strip().lower()
         one_time = one_time_password()
         try:
-            p = state.store.person_add(
+            p = people.add_person(
+                state,
                 name,
                 secrets.token_bytes(16),
                 hash_password(normalize_one_time(one_time) or ""),
@@ -1164,6 +1165,8 @@ def install(app: FastAPI, state: "BrokerState") -> None:
                 first_name=first,
                 last_name=last,
             )
+        except people.PeopleCapReached as e:
+            return _err(409, "people_cap", str(e))
         except Conflict as e:
             return _err(409, "taken", str(e))
         except ValueError as e:
