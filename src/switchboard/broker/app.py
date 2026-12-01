@@ -128,6 +128,8 @@ class BrokerState:
     # the most people the host lets this workspace have, asked each time one is made (#1099, §3.3)
     people_cap: Callable[[], Any] | None = None
     oidc_config: Any = None  # an oidc.OidcConfig from the host; None: no Sign in with Google
+    # a host's own Google sign-in (§38.6, #1098): ("google", "/path"), the sign-in page's button goes there
+    sign_in_with: tuple[str, str] | None = None
     sealer: Sealer = None  # type: ignore[assignment]
     used_challenges: UsedChallenges = None  # type: ignore[assignment]
     # per web session (its id hash): when it last passed a passkey or password check, and
@@ -255,6 +257,31 @@ def default_peer_policy(cfg: Config, test_trust_uds: bool = False) -> PeerPolicy
     return ProcessPeerPolicy(allow_ssh_cli=cfg.security.allow_ssh_cli)
 
 
+SIGN_IN_PATH_MAX = 200
+
+
+def _check_sign_in_with(v: tuple[str, str] | None) -> tuple[str, str] | None:
+    """``sign_in_with`` as given, or ValueError: the provider is ``google`` and the path one same-origin
+    absolute path (exactly one leading ``/``, no scheme or host, no backslash, at most 200 characters)."""
+    if v is None:
+        return None
+    if not isinstance(v, tuple) or len(v) != 2 or not all(isinstance(x, str) for x in v):
+        raise ValueError("sign_in_with must be (provider, path)")
+    provider, path = v
+    if provider != "google":
+        raise ValueError("sign_in_with: the provider must be 'google'")
+    if (
+        not path.startswith("/")
+        or path.startswith("//")
+        or "\\" in path
+        or len(path) > SIGN_IN_PATH_MAX
+        or not path.isprintable()
+        or " " in path
+    ):
+        raise ValueError("sign_in_with: the path must be one same-origin absolute path")
+    return provider, path
+
+
 def create_app(
     paths: Paths,
     cfg: Config,
@@ -273,6 +300,7 @@ def create_app(
     rpc: bool = True,
     hosted_calls: bool = True,
     people_cap: Callable[[], Any] | None = None,
+    sign_in_with: tuple[str, str] | None = None,
 ) -> FastAPI:
     """Build the broker app. It reads no environment and changes nothing about its process (#1019):
     what the daemon reads, it passes in. ``port`` is the real bound TCP port (default cfg.port);
@@ -286,9 +314,12 @@ def create_app(
     ``hosted_calls=False`` turns off calls hosted on a person's machine (§54, §3.3): anything but True is off;
     ``people_cap`` is asked each time a person would be made and answers the most people the workspace may
     have, the owner counted, or None for no limit (§3.3); anything else, or an exception, refuses the add;
+    ``sign_in_with=("google", "/path")`` has the sign-in page offer Google through the host, its button going
+    to that one same-origin path (§38.6); the app's own OIDC client wins, and a bad path raises here;
     ``on_stop`` is what ``sys.stop`` asks for (§3.2): the host stops this app, never the process.
     Run it with ``broker.lifecycle.AppRunner``, which also drains it."""
     clock = clock or SystemClock()
+    sign_in_with = _check_sign_in_with(sign_in_with)
     reset_owner = reset_owner or None
     port = cfg.port if port is None else port
     web_origin = web_origin or WebOrigin.local(port)
@@ -318,6 +349,7 @@ def create_app(
         people_cap=people_cap,
         hosted_calls_on=hosted_calls is True,  # fails closed: only True keeps them on
         oidc_config=oidc_config,
+        sign_in_with=sign_in_with,
     )
     if claim_out is not None:
         state.claim_out = claim_out
