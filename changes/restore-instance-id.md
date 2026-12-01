@@ -1,3 +1,0 @@
-### Changed
-
-- **Restore refuses an archive from another switchboard.** Each home now has an instance id, made at its first start and recorded in every backup. `switchboard restore` and a restore applied at start stop when the archive's id differs, since it would bring another server's sessions and agent tokens here. Moving a server to a new machine that has already started once needs `switchboard restore --from-another-server` (or `SWITCHBOARD_RESTORE_FROM_ANOTHER_SERVER=1` for a restore at start). A fresh home (no database yet) accepts any archive, and a backup made before this release restores with a warning.
