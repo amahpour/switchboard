@@ -137,8 +137,8 @@ path that says "on the sender's machine only", and a link back to the broker, bl
 confirm-light, signin-light, setup-person-light and
 signin-phone-dark (all .png).
 
-Every wait has a deadline (Playwright's auto-waiting ``expect`` and ``ui_world.wait_js``); a
-timeout exits non-zero. The agents, both brokers and the browser are stopped in ``finally``;
+Every wait has a deadline (Playwright's auto-waiting ``expect``, ``ui_world.wait_js`` and, for a
+frame, ``ui_world.next_frames``); a timeout exits non-zero. The agents, both brokers and the browser are stopped in ``finally``;
 the temp homes are removed unless ``--keep``.
 """
 
@@ -206,15 +206,15 @@ def isolate() -> Path:
 # ------------------------------------------------------------------ page helpers
 def settle(page: Any) -> None:
     """Fonts loaded, two frames drawn, and no CSS transition or animation still running."""
-    from ui_world import wait_js  # not page.wait_for_function: the page's CSP refuses its eval
+    from ui_world import next_frames, wait_js  # not page.wait_for_function: the page's CSP refuses its eval
 
     page.evaluate("document.fonts ? document.fonts.ready.then(() => true) : true")
+    next_frames(page)  # with a deadline: a bare evaluate of a frame's Promise could wait for ever
     wait_js(
         page,
-        "() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r("
         # an infinite one (a working agent's pulsing dot, #407) never ends: the shot disables it
-        "document.getAnimations().every(a => a.playState !== 'running'"
-        " || a.effect.getComputedTiming().iterations === Infinity)))))",
+        "() => document.getAnimations().every(a => a.playState !== 'running'"
+        " || a.effect.getComputedTiming().iterations === Infinity)",
         timeout_ms=10_000,
     )
 

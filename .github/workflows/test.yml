@@ -353,7 +353,13 @@ jobs:
           node-version: "22"
       - run: uv sync --frozen
       - run: uv run --frozen playwright install --with-deps chromium
-      - run: uv run --frozen pytest -q -p no:cacheprovider -m e2e -n 4 tests/e2e/test_layout_sweep.py
+      # The step stops before the job does: a job killed at its timeout loses its log (#1094's run hung
+      # here for 15 minutes and left none). A test that runs past 5 minutes dumps every thread's stack
+      # first, so the log says where it waited. The sweep takes 2 to 3 minutes.
+      - run: >-
+          uv run --frozen pytest -q -p no:cacheprovider -m e2e -n 4 -o faulthandler_timeout=300
+          tests/e2e/test_layout_sweep.py
+        timeout-minutes: 8
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         if: failure()
         with:

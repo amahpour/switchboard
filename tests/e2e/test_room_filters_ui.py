@@ -18,7 +18,7 @@ import pytest
 from conftest import PHASE_REPORTS, sanitize_env
 from playwright.sync_api import Browser, Page, expect
 from test_web_ui import PHONE, UI, no_horizontal_scroll
-from ui_world import UIWorld
+from ui_world import UIWorld, next_frames
 
 from switchboard.broker.web import WS_BACKLOG
 
@@ -551,7 +551,7 @@ def test_a_mention_under_a_review_board_is_seen_once_back_to_the_conversation_sh
         expect(toggle).to_have_attribute("title", "Back to the conversation")
         toggle.click()
         expect(page.locator(f'#log .line[data-id="{asked}"]')).to_be_visible()
-        page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+        next_frames(page)
         with page.expect_response(seen_covering(room, asked)) as seen:
             page.locator("#home-nav").click()
         assert seen.value.request.post_data_json["id"] >= asked
@@ -580,11 +580,11 @@ def test_a_mention_under_the_rename_dialog_is_seen_once_cancel_closes_it(ui: UI)
         assert page.evaluate("() => document.querySelector('#app-dialog').matches(':modal')")
         asked = ui.world.agent_say("#" + room, "asker", "@alice which runner should ship?")
         expect(page.locator(f'#log .line[data-id="{asked}"]')).to_have_count(1)  # held, under the modal
-        page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+        next_frames(page)
         dialog.get_by_role("button", name="Cancel").click()
         expect(dialog).not_to_have_attribute("open", "")
         expect(page.locator(f'#log .line[data-id="{asked}"]')).to_be_visible()
-        page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+        next_frames(page)
         with page.expect_response(seen_covering(room, asked)) as seen:
             page.locator("#home-nav").click()
         assert seen.value.request.post_data_json["id"] >= asked
