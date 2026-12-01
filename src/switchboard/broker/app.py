@@ -125,6 +125,8 @@ class BrokerState:
     host: HostPolicy = field(default_factory=HostPolicy)
     # calls hosted on people's machines (§54): a host may turn them off for this app (#1051)
     hosted_calls_on: bool = True
+    # the most people the host lets this workspace have, asked each time one is made (#1099, §3.3)
+    people_cap: Callable[[], Any] | None = None
     oidc_config: Any = None  # an oidc.OidcConfig from the host; None: no Sign in with Google
     # a host's own Google sign-in (§38.6, #1098): ("google", "/path"), the sign-in page's button goes there
     sign_in_with: tuple[str, str] | None = None
@@ -297,6 +299,7 @@ def create_app(
     claim_where: str = "",
     rpc: bool = True,
     hosted_calls: bool = True,
+    people_cap: Callable[[], Any] | None = None,
     sign_in_with: tuple[str, str] | None = None,
 ) -> FastAPI:
     """Build the broker app. It reads no environment and changes nothing about its process (#1019):
@@ -309,6 +312,8 @@ def create_app(
     ``claim_where`` is where the daemon put that line ("on stdout"); the log line says it only then;
     ``rpc=False`` binds no socket for the person's own CLI (§3.3);
     ``hosted_calls=False`` turns off calls hosted on a person's machine (§54, §3.3): anything but True is off;
+    ``people_cap`` is asked each time a person would be made and answers the most people the workspace may
+    have, the owner counted, or None for no limit (§3.3); anything else, or an exception, refuses the add;
     ``sign_in_with=("google", "/path")`` has the sign-in page offer Google through the host, its button going
     to that one same-origin path (§38.6); the app's own OIDC client wins, and a bad path raises here;
     ``on_stop`` is what ``sys.stop`` asks for (§3.2): the host stops this app, never the process.
@@ -341,6 +346,7 @@ def create_app(
         agent_search_limiter=SearchLimiter(clock),
         oauth=oauth.OAuthState(clock),
         host=host or HostPolicy(),
+        people_cap=people_cap,
         hosted_calls_on=hosted_calls is True,  # fails closed: only True keeps them on
         oidc_config=oidc_config,
         sign_in_with=sign_in_with,
