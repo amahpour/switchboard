@@ -1678,7 +1678,10 @@
       : 'Focus: collapse agent chat not addressed to you to one line';
   }
 
-  function appendMsg(r, m) {
+  // `replayed`: one the hello replays because the page missed it (#1092), drawn as history (renderRows), not as
+  // news: an @call after a card is its spoken row, and an old warning is no alert. A reload opens the room before
+  // the replay lands, so it took this path, and the room looked different after switching away and back.
+  function appendMsg(r, m, replayed) {
     if (m.id <= r.lastId) return;  // at-least-once: drop duplicates
     const prev = r.msgs.length ? r.msgs[r.msgs.length - 1] : null;
     r.msgs.push(m);
@@ -1708,9 +1711,9 @@
     const last = kids.length ? kids[kids.length - 1] : null;
     const above = !newDay && prev && last && last.dataset && last.dataset.id === String(prev.id) ? prev : null;
     const open = !newDay && last && last.classList && last.classList.contains('call-card') ? last : null;
-    const part = callPart(r, m, open, true);
+    const part = callPart(r, m, open, !replayed);
     if (part) placeInCard(r, m, part, open, log);
-    if (!part || part === 'spoken') log.append(renderMsg(r, m, above, true));
+    if (!part || part === 'spoken') log.append(renderMsg(r, m, above, !replayed));
     if (part) syncCallCards(r);
     if (m.kind === 'chat') updateRoomEmpty();
     if (stick) log.scrollTop = log.scrollHeight;
@@ -4182,7 +4185,7 @@
     }
     if (f.t === 'msg' && f.msg) {
       if (!r) return;
-      appendMsg(r, f.msg);
+      appendMsg(r, f.msg, f.replay === true);
       // the inspected agent spoke: its Last seen and timeline changed
       if (ins && !ins.call && ins.room === f.room && f.msg.from === ins.name && (f.msg.host || '') === (ins.host || '')) scheduleRefetch();
       // a line the call posted: its count of lines sent changed (#623)

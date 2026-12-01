@@ -3063,8 +3063,10 @@ def _ws_hello(state: "BrokerState", sub: WsSubscriber, frame: dict[str, Any]) ->
                     "text": f"{skipped} earlier message(s) not shown here; `switchboard tail` has them all",
                 }
             )
+        # `replay` marks what the page missed, as against news: it draws these as history, the same whether
+        # they land before or after the room is opened (a reload opens it first, from the address)
         for msg in state.service.message_frames(backlog):
-            sub.offer({"t": "msg", "room": name, "msg": msg})
+            sub.offer({"t": "msg", "room": name, "msg": msg, "replay": True})
         sub.offer({"t": "room", "room": name, "settings": state.service.settings(room)})
         sub.offer(
             {

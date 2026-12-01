@@ -302,6 +302,33 @@ def test_an_agents_at_call_line_is_a_spoken_row_in_its_colour_and_stays_in_the_c
     expect(page.locator("#log .call-spoken")).to_have_count(1)
 
 
+def test_a_reload_draws_an_earlier_at_call_line_as_its_spoken_row(
+    ui: UI,
+    calls: InProcBroker,  # noqa: F811
+) -> None:
+    """A page reloaded on a room opens that room from its address before the broker replays the room's
+    messages, so the replay is drawn into the open room. It is still history: an agent's ``@call`` after a
+    call line is its spoken row, as it is when the room is opened later. Fails if the reload draws the old
+    ``@call`` as a new message while Voice is off, as a chat row with no spoken row (#1092: the browser tests
+    on Postgres, where the replay lands later, caught it)."""
+    _plant(
+        calls,
+        "#reloaded",
+        [
+            ("meeting", "bob", "claude one, is it green", 0),
+            ("agent", "claude-1", "@call It is green.", 30),
+        ],
+    )
+    page = _open(ui, calls, room="reloaded")
+    spoken = page.locator("#log .call-card .call-spoken")
+    expect(spoken).to_have_count(1)
+    page.reload()
+    expect(page.locator("#room-title")).to_have_text("reloaded")
+    expect(page.locator("#log > .line.k-chat")).to_have_count(1)  # the replay is drawn
+    expect(spoken).to_have_count(1)
+    expect(spoken.locator(".call-said")).to_have_text("It is green.")
+
+
 def test_with_voice_on_a_live_at_call_line_joins_the_card_as_it_is_posted(
     ui: UI,
     voice_call: tuple[InProcBroker, FakeJoinly],  # noqa: F811
