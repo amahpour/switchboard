@@ -432,9 +432,12 @@ def test_a_font_that_loads_while_text_is_being_typed_does_not_take_the_text_away
     assert box is not None
     page.mouse.click(box["x"] + box["width"] * 0.3, box["y"] + box["height"] * 0.4)
     wait_js(board_frame, "() => window.sbBoard.api.getAppState().editingTextElement !== null")
-    board_frame.evaluate("() => document.fonts.dispatchEvent(new Event('loadingdone'))")
+    # the event as a browser sends it, with its list of fonts: Excalidraw's own listener reads that list, and a
+    # bare Event without one is a page error ("a is not iterable") that no real font load makes
+    loaded = "() => document.fonts.dispatchEvent(new FontFaceSetLoadEvent('loadingdone', {fontfaces: []}))"
+    board_frame.evaluate(loaded)
     page.keyboard.insert_text("typed after the font")
-    board_frame.evaluate("() => document.fonts.dispatchEvent(new Event('loadingdone'))")
+    board_frame.evaluate(loaded)
     wait_js(
         board_frame,
         "() => window.sbBoard.api.getSceneElements().some(e => e.type === 'text'"
