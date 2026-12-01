@@ -3,7 +3,8 @@
 # test suite (no live agent
 # CLIs, no perf timings) on Linux and macOS, split into three shards per OS, with line coverage
 # combined across all of them (the README badge, which release.yml publishes after the merge),
-# the web UI in a real browser (Playwright, the `frontend` job, and its layout sweep, the `layout` job),
+# the web UI in a real browser (Playwright, the `frontend` job, its layout sweep, the `layout` job, and
+# the screenshots, the `screenshots` job),
 # and the container image behind
 # a TLS proxy (the `image` job). A docs-only PR skips all that and runs the tree
 # scan alone. A release PR runs it all, on its merge commit: main as the release will ship it (#970). Every PR builds the documentation site (`docs site`). `CI`, the last job, sums it up for the ruleset. `gh workflow run test.yml` runs
@@ -282,10 +283,8 @@ jobs:
           --splits 3 --group ${{ matrix.shard }} --splitting-algorithm least_duration
 
   # The web UI in headless Chromium (Playwright): tests/e2e against a seeded test-mode broker
-  # (marker `e2e`, deselected from the default run above), then docs/media/ui_shots.py into a
-  # temp dir. The screenshots, any failed test's trace and screenshots, and the trace of any shot
-  # that fails (`--traces`, #1001) are uploaded as one artifact, pass or fail. Not part of the
-  # coverage figure.
+  # (marker `e2e`, deselected from the default run above). Any failed test's trace and screenshots
+  # are uploaded as an artifact, pass or fail. Not part of the coverage figure.
   frontend:
     name: frontend (Playwright)
     needs: changes
@@ -309,18 +308,44 @@ jobs:
       - run: uv run --frozen playwright install --with-deps chromium
       # the layout sweep (tests/e2e/test_layout_sweep.py) runs in its own job, `layout`, beside this one:
       # its 105 cases at about 6 s each would take this job past its timeout
+      # the screenshots run in their own job, `screenshots`, beside this one: the tests take 12 to 15
+      # minutes and the screenshots 4 to 5 more, which took this job past its timeout (#1094's run)
       - run: uv run --frozen pytest -q -p no:cacheprovider -m e2e tests/e2e --ignore=tests/e2e/test_layout_sweep.py
-      - name: Screenshots (docs/media/ui_shots.py, into the artifact rather than the tree)
-        if: success() || failure()
-        # --traces: a shot that hangs keeps the page's trace (console, DOM, screenshots) for the artifact
-        run: >-
-          uv run --frozen python docs/media/ui_shots.py --out frontend-artifacts/screenshots
-          --traces frontend-artifacts/shot-traces
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         if: always()
         with:
           name: frontend-artifacts
           path: frontend-artifacts/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # docs/media/ui_shots.py into a temp dir, never the tree: the screenshots, and the trace of any shot
+  # that fails (`--traces`, #1001), are uploaded as one artifact, pass or fail. Its own job, beside
+  # `frontend`, so neither runs into its timeout.
+  screenshots:
+    name: screenshots (Playwright)
+    needs: changes
+    if: needs.changes.outputs.tests == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      UV_PYTHON_PREFERENCE: only-managed
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-uv-python
+      - run: uv sync --frozen
+      - run: uv run --frozen playwright install --with-deps chromium
+      # --traces: a shot that hangs keeps the page's trace (console, DOM, screenshots) for the artifact
+      - run: >-
+          uv run --frozen python docs/media/ui_shots.py --out screenshot-artifacts/screenshots
+          --traces screenshot-artifacts/shot-traces
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        if: always()
+        with:
+          name: screenshot-artifacts
+          path: screenshot-artifacts/
           if-no-files-found: warn
           retention-days: 7
 
@@ -494,7 +519,7 @@ jobs:
   # test job passed or (docs only) the tree scan did.
   ci:
     name: CI
-    needs: [changes, docs, lint, test, postgres-suite, frontend, layout, image, coverage, site]
+    needs: [changes, docs, lint, test, postgres-suite, frontend, screenshots, layout, image, coverage, site]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -510,7 +535,7 @@ jobs:
           tests = needs["changes"].get("outputs", {}).get("tests")
           if needs["changes"]["result"] != "success" or tests not in ("true", "false"):
               sys.exit("`what changed` didn't decide whether to run the tests")
-          want = ("lint", "test", "postgres-suite", "frontend", "layout", "image", "coverage", "site") if tests == "true" else ("docs", "site")
+          want = ("lint", "test", "postgres-suite", "frontend", "screenshots", "layout", "image", "coverage", "site") if tests == "true" else ("docs", "site")
           if failed := [job for job in want if needs[job]["result"] != "success"]:
               sys.exit(f"not passed: {', '.join(failed)}")
           print("tests ran and passed" if tests == "true" else "tests skipped (docs only); tree scan and docs site passed")
