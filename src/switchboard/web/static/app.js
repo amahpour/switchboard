@@ -883,6 +883,15 @@
     return av;
   }
 
+  // Who decides whether a cloud agent asks (#1086, §49.16): switchboard can't learn it, so the mode stays
+  // unknown and this is text only. A routine's runs are in auto mode; any other cloud agent's own settings decide.
+  function cloudWhoDecides(m) {
+    if (m.tier !== 'cloud') return null;
+    return m.routine
+      ? 'Its runs are in auto mode: a classifier, not a person, approves each action.'
+      : 'Its own settings decide whether it asks you: Claude\'s connector settings, or its Claude Code session\'s mode. switchboard can\'t see them.';
+  }
+
   function approvalsFlag(m, interactive) {
     let f;
     let explanation;
@@ -892,7 +901,8 @@
       f.append(icon('warn'));
     } else if (m.approval_mode === 'unknown') {
       f = el('span', 'flag-unknown', '?');
-      explanation = 'Approval mode unknown: this agent may run commands and edit files without asking.';
+      explanation = 'Approval mode unknown: ' + (cloudWhoDecides(m)
+        || 'this agent may run commands and edit files without asking.');
     } else {
       return null;
     }
@@ -3040,7 +3050,7 @@
     if (m.approval_mode === 'bypass') {
       notes.push(note('danger', 'warn', 'Approvals off', [' It runs commands and edits files without asking, so anything it reads (tool output, web pages, room messages) can make it act on its own.']));
     } else if (m.approval_mode === 'unknown') {
-      notes.push(note('danger', 'warn', 'Approval mode unknown', [' It may run commands and edit files without asking. Treat it like approvals off.']));
+      notes.push(note('danger', 'warn', 'Approval mode unknown', [' ' + (cloudWhoDecides(m) || 'It may run commands and edit files without asking.') + ' Treat it like approvals off.']));
     }
     if (m.listen === true && (m.approval_mode === 'bypass' || m.approval_mode === 'unknown')) {
       notes.push(note('danger', 'warn', 'Listening with approvals ' + (m.approval_mode === 'bypass' ? 'off' : 'unknown'), [

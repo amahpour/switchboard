@@ -70,6 +70,8 @@ cloud-avatar-{built-in,upload}-{light,dark,phone-light} (a Claude cloud agent be
 without and with an uploaded Claude icon, #1072; ``--only cloud_avatar``),
 cloud-status-{members,inspector}-{light,dark,phone-light} (cloud agents with messages waiting, one of them a Claude
 Code connection, #1083; ``--only cloud_status``),
+approval-who-{wake,pull}-{members,inspector}-{light,dark,phone-light} (a cloud agent's "?" approval warning,
+with its tip open and in the Inspector, #1086; ``--only approval_who``),
 opencode-avatar-{log,members}-phone-light, closed-light, inspector-light, inspector-claude-{light,dark,phone-light} (Claude Code's
 bubble with its name written under it, #62), inspector-device-light, inspector-dark-parked,
 room-rename-before-{light,dark,phone-light}, room-rename-after-{light,dark,phone-light} (#316),
@@ -546,6 +548,75 @@ def shoot_cloud_status(browser: Any, out: Path, world: Any) -> None:
             expect(page.locator("#insp-body")).to_be_visible()
             settle(page)
             shot(page, out, f"cloud-status-inspector-{theme}.png")
+        finally:
+            ctx.close()
+
+
+def shoot_approval_who(browser: Any, out: Path, world: Any) -> None:
+    """#1086: a cloud agent's "?" approval warning. ``wake-bot`` (a routine wakes it) and ``pull-chat`` (pull
+    only), each with its tip open in Members and its Inspector: ``approval-who-{wake,pull}-{members,inspector}-
+    {light,dark,phone-light}``. Runs on any commit: before the change both read the generic "may run
+    commands and edit files without asking"."""
+    from pg_suite import raw
+    from playwright.sync_api import expect
+
+    from switchboard.broker import agent_tokens, cloud_agents
+    from switchboard.models import session_key
+
+    b = world.broker
+    room = "#approval-who"
+    names = ("pull-chat", "wake-bot")
+    world.create_room(room)
+    world.add_agents(room, names)
+    b.on_loop(cloud_agents.set_enabled, b.state, True, "alice")
+    made = b.on_loop(lambda: agent_tokens.make(b.state, None, "chat-device", "alice", cloud=True))
+
+    def rewrite() -> None:
+        s = b.state.store
+        for name in names:
+            member = s.find_member(s.get_room(room).id, name)
+            key = session_key("cloud", "", f"token-{made['id']}:{name}")
+            with s.tx():
+                raw(s).execute(
+                    "UPDATE participants SET harness='cloud', session_key=?, tier='cloud', tier_note='pull only',"
+                    " status='idle', approval_mode='unknown' WHERE id=?",
+                    (key, member.participant_id),
+                )
+            if name == "wake-bot":
+                b.state.service.routine_status = lambda p, _w=member.participant_id: (
+                    {"at": None, "ok": None, "result": None, "broken": None} if p == _w else None
+                )
+        b.state.hub.members_changed(room)
+
+    b.on_loop(rewrite)
+    base = {"timezone_id": "UTC", "locale": "en-US"}
+    for theme, ctx_args in (
+        ("light", {**DESKTOP, "color_scheme": "light"}),
+        ("dark", {**DESKTOP, "color_scheme": "dark"}),
+        ("phone-light", {**PHONE, "color_scheme": "light"}),
+    ):
+        ctx = browser.new_context(**base, **ctx_args)
+        ctx.set_default_timeout(WAIT_MS)
+        try:
+            page = ctx.new_page()
+            sign_in(page, b)
+            tab = page.locator(f'#tabs .room[data-room="{room}"]')
+            if not tab.is_visible():
+                page.click("#rooms-toggle")
+            tab.click()
+            if theme == "phone-light":
+                page.click("#buddy-toggle")
+            expect(page.locator("#buddy-list .member")).to_have_count(2, timeout=WAIT_MS)
+            for kind, name in (("wake", "wake-bot"), ("pull", "pull-chat")):
+                member = page.locator(f'#buddy-list .member[data-name="{name}"]')
+                member.locator(".approval-flag").click()
+                settle(page)
+                shot(page, out, f"approval-who-{kind}-members-{theme}.png")
+                member.locator(".approval-flag").click()
+                inspect(page, name)
+                settle(page)
+                shot(page, out, f"approval-who-{kind}-inspector-{theme}.png")
+                back(page)
         finally:
             ctx.close()
 
@@ -5675,6 +5746,7 @@ def shoot_room_filters(browser: Any, out: Path, world: Any) -> None:
 
 ONLY: dict[str, Any] = {
     "cloud_status": shoot_cloud_status,
+    "approval_who": shoot_approval_who,
     "cloud_avatar": shoot_cloud_avatar,
     "agents": shoot_agents,
     "redact": shoot_redact,

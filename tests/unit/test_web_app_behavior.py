@@ -357,6 +357,27 @@ def test_unknown_approval_mode_says_the_agent_may_act_without_asking() -> None:
     assert "It may run commands and edit files without asking" in out["inspector"]
 
 
+def test_a_cloud_agents_approval_warning_says_who_decides() -> None:
+    """#1086: Members' tip and the Inspector say who decides for each kind of cloud agent (a routine's runs
+    are in auto mode; any other one's own settings decide), and the mode stays unknown, treated like
+    approvals off. Fails if either kind still gets the generic "may run commands" text, if the two kinds
+    swap, or if the warning loses its "Treat it like approvals off"."""
+    out = run("cloud_approval_text")
+    auto = "Its runs are in auto mode: a classifier, not a person, approves each action."
+    own = (
+        "Its own settings decide whether it asks you: Claude's connector settings,"
+        " or its Claude Code session's mode. switchboard can't see them."
+    )
+    assert out["wake-1"]["flag"] == "Approval mode unknown: " + auto
+    assert out["pull-1"]["flag"] == "Approval mode unknown: " + own
+    assert auto in out["wake-1"]["inspector"] and own not in out["wake-1"]["inspector"]
+    assert own in out["pull-1"]["inspector"] and auto not in out["pull-1"]["inspector"]
+    for name in ("wake-1", "pull-1"):
+        assert "Approval mode unknown" in out[name]["inspector"]
+        assert "Treat it like approvals off" in out[name]["inspector"]
+        assert "may run commands and edit files" not in out[name]["inspector"]
+
+
 def test_the_status_chips_show_paused_and_each_limit_only_while_it_is_on() -> None:
     """#965: a hop limit or a wake budget of 0 is no limit, so its chip is hidden (no "loop guard off"
     warning, no Budget 0/0); a limit that is set shows its chip, and a chip comes back when the limit does.

@@ -808,6 +808,27 @@ const SCENARIOS = {
       alert: w.$('buddy-alert').textContent });
   },
 
+  // A cloud agent's approval warning says who decides (#1086): the same "?" flag and Inspector note, with
+  // the text for a routine-woken agent or for a pull-only one.
+  async cloud_approval_text() {
+    const cloud = { harness: 'cloud', status: 'idle', tier: 'cloud', tier_note: 'pull only', away: null,
+      approval_mode: 'unknown', held: false, inflight: 0, parked: false, parked_reason: null, host: 'phone', queued: 0 };
+    const members = [
+      { ...cloud, name: 'pull-1' },
+      { ...cloud, name: 'wake-1', routine: { at: TS, ok: true, result: 'started', broken: null } },
+    ];
+    const { w, ws } = await buildRoom(members);
+    const out = {};
+    for (const m of members) {
+      const li = findAll(w.$('buddy-list'), function (n) { return n.tag === 'li' && n.textContent.indexOf(m.name) > -1; })[0];
+      const flag = findAll(li, function (n) { return n.classList && n.classList.contains('flag-unknown'); })[0];
+      click(memberButton(w, m.name));
+      await settle();
+      out[m.name] = { flag: flag.attrs['aria-label'], inspector: w.$('insp-body').textContent };
+    }
+    return report(w, ws, out);
+  },
+
   // Header chips: Paused, and the loop guard off.
   async status_chips() {
     const { w, ws } = await buildRoom(MEMBERS);
