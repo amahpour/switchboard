@@ -127,6 +127,28 @@ def test_hello_backlog_settings_members_and_after(broker: InProcBroker, web: htt
         ws.close()
 
 
+def test_a_replayed_message_says_so_and_a_new_one_does_not(
+    broker: InProcBroker, web: httpx.Client, room: str
+) -> None:
+    """The messages a hello replays carry ``replay: true``, and one posted after it carries no ``replay``. The
+    page draws a replayed one as history; a reload opens the room before the replay lands, so without the mark
+    it drew the room's past as news: an agent's earlier @call line lost its spoken row (#1092). Fails if a
+    replayed frame is unmarked or a new message is marked."""
+    h = broker.write_headers()
+    assert web.post("/api/rooms/build/say", json={"text": "before"}, headers=h).status_code == 200
+    ws = ws_connect(broker, cookie_of(web))
+    try:
+        hello(ws, [room])
+        replayed = recv_until(ws, is_msg("before"))
+        assert replayed["replay"] is True
+        recv_until(ws, lambda f: f.get("t") == "board")  # the hello's last frame
+        assert web.post("/api/rooms/build/say", json={"text": "after"}, headers=h).status_code == 200
+        news = recv_until(ws, is_msg("after"))
+        assert "replay" not in news, news
+    finally:
+        ws.close()
+
+
 def test_room_settings_and_notices_are_pushed(broker: InProcBroker, web: httpx.Client, room: str) -> None:
     ws = ws_connect(broker, cookie_of(web))
     try:

@@ -33,11 +33,14 @@
     $('app').classList.remove('whiteboard-open');
     $('whiteboard-toggle').setAttribute('aria-pressed', 'false');
   }
+  // A held board change is the person's to send from that room. Navigating (another room, Home, Usage) keeps it;
+  // only really leaving the room, or the room going away, drops what waits (#1103).
+  function forgetBoard(room) { if (whiteboard && room) whiteboard.forget(room); }
   if (whiteboard) {
     whiteboard.configure({ host: $('whiteboard-host'), status: $('whiteboard-status'), result: function (room, request, result) {
       if (state.wsOpen && state.active === room) state.ws.send(JSON.stringify({ t: 'board', room, request, result }));
     }, send: function (room, elements) {
-      if (!state.wsOpen || !state.ws || state.active !== room) return false;
+      if (!state.wsOpen || !state.ws || !state.rooms.has(room)) return false;
       state.ws.send(JSON.stringify({ t: 'board', room, elements }));
       return true;
     } });
@@ -1678,7 +1681,10 @@
       : 'Focus: collapse agent chat not addressed to you to one line';
   }
 
-  function appendMsg(r, m) {
+  // `replayed`: one the hello replays because the page missed it (#1092), drawn as history (renderRows), not as
+  // news: an @call after a card is its spoken row, and an old warning is no alert. A reload opens the room before
+  // the replay lands, so it took this path, and the room looked different after switching away and back.
+  function appendMsg(r, m, replayed) {
     if (m.id <= r.lastId) return;  // at-least-once: drop duplicates
     const prev = r.msgs.length ? r.msgs[r.msgs.length - 1] : null;
     r.msgs.push(m);
@@ -1708,9 +1714,9 @@
     const last = kids.length ? kids[kids.length - 1] : null;
     const above = !newDay && prev && last && last.dataset && last.dataset.id === String(prev.id) ? prev : null;
     const open = !newDay && last && last.classList && last.classList.contains('call-card') ? last : null;
-    const part = callPart(r, m, open, true);
+    const part = callPart(r, m, open, !replayed);
     if (part) placeInCard(r, m, part, open, log);
-    if (!part || part === 'spoken') log.append(renderMsg(r, m, above, true));
+    if (!part || part === 'spoken') log.append(renderMsg(r, m, above, !replayed));
     if (part) syncCallCards(r);
     if (m.kind === 'chat') updateRoomEmpty();
     if (stick) log.scrollTop = log.scrollHeight;
@@ -2673,6 +2679,8 @@
     if (state.inspect && state.inspect.room !== name) closeInspector(false);
     closePop();
     if (state.active !== name) {
+      const left = activeRoom();
+      if (left) left.boardWanted = false;
       state.pastBoards = null;
       state.boardOpen = false;
       state.boardSel = null;
@@ -4182,7 +4190,7 @@
     }
     if (f.t === 'msg' && f.msg) {
       if (!r) return;
-      appendMsg(r, f.msg);
+      appendMsg(r, f.msg, f.replay === true);
       // the inspected agent spoke: its Last seen and timeline changed
       if (ins && !ins.call && ins.room === f.room && f.msg.from === ins.name && (f.msg.host || '') === (ins.host || '')) scheduleRefetch();
       // a line the call posted: its count of lines sent changed (#623)
@@ -7719,6 +7727,7 @@
         if (res.ok && verb.toLowerCase() === '/review' && r.name === state.active) {
           state.pastBoards = null;
           state.boardOpen = true;
+          r.boardWanted = true;  // kept open until the room's board arrives, whatever renders first
           r.boardUrl = text.split(/\s+/)[1];  // the board it opened, or brought back, is the one on show
           loadBoard(r);
         }
@@ -7828,6 +7837,7 @@
     }) : [];
     r.board = r.boards.find(function (x) { return x.url === r.boardUrl; }) || r.boards[0] || null;
     r.boardUrl = r.board ? r.board.url : null;
+    if (r.board) r.boardWanted = false;
     if (r.name === state.active && !state.pastBoards && r.boardUrl !== before) state.boardSel = null;
   }
 
@@ -8058,7 +8068,7 @@
     const pastToggle = $('past-boards-toggle');
     pastToggle.classList.toggle('hidden', !room);
     pastToggle.setAttribute('aria-pressed', String(!!past));
-    if (!room || !room.board) state.boardOpen = false;
+    if (!room || (!room.board && !room.boardWanted)) state.boardOpen = false;
     const open = !!(b && (state.boardOpen || past));
     // keyboard focus inside the open card (a drawn diagram's button, the drop reason) survives the
     // rebuild below along with the card itself (boardDetailFor)
@@ -8890,6 +8900,7 @@
     closePop();
     if (state.active) markRoomSeen(state.rooms.get(state.active), false);  // what came while it was open was seen
     state.home = true;
+    { const left = activeRoom(); if (left) left.boardWanted = false; }
     closeWhiteboard();
     state.active = null;
     state.pastBoards = null;
@@ -10038,6 +10049,7 @@
       closeWhiteboard();
       state.pastBoards = null;
       state.boardOpen = !state.boardOpen;
+      if (!state.boardOpen && activeRoom()) activeRoom().boardWanted = false;
       state.boardSel = null;
       renderBoard();
       if (state.boardOpen) loadBoard(activeRoom());  // recheck a fix's 24-hour deadline
@@ -11038,6 +11050,7 @@
         r.name = l.name;
         r.slug = l.slug;
         state.rooms.set(l.name, r);
+        if (whiteboard) whiteboard.rename(old, l.name);  // a rename keeps what the room holds (#1103)
         if (state.active === old) {
           closeWhiteboard();
           state.active = l.name;
@@ -11054,6 +11067,7 @@
       if (!l || l.id !== r.id || l.created_at !== r.createdAt) {
         state.rooms.delete(name);
         gone.add(name);
+        forgetBoard(name);
       }
     }
     const fresh = [];
@@ -11070,7 +11084,7 @@
       // whether this person is a member, pinged here, and the agent that made them one until they open it (§63)
       r.member = l.member !== false;
       r.joinedWith = r.member && typeof l.joined_with === 'string' ? l.joined_with : '';
-      if (!r.member) { r.unread = 0; r.quiet = false; }  // a room they left, or never joined, counts nothing
+      if (!r.member) { r.unread = 0; r.quiet = false; forgetBoard(l.name); }  // a room they left, or never joined, counts nothing, and they can't write there
       // how far this person has read the room, on any browser (§55.8): older messages the history replays
       // don't count toward the badge again, and the page doesn't post a mark it already has
       const seen = typeof l.seen === 'number' && l.seen > 0 ? l.seen : 0;
@@ -11546,6 +11560,7 @@
     if (state.home) leaveHome();
     if (state.active) markRoomSeen(state.rooms.get(state.active), false);
     state.usage = true;
+    { const left = activeRoom(); if (left) left.boardWanted = false; }
     closeWhiteboard();
     state.active = null;
     state.pastBoards = null;

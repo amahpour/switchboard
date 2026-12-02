@@ -3086,8 +3086,10 @@ def _ws_hello(state: "BrokerState", sub: WsSubscriber, frame: dict[str, Any]) ->
                     "text": f"{skipped} earlier message(s) not shown here; `switchboard tail` has them all",
                 }
             )
+        # `replay` marks what the page missed, as against news: it draws these as history, the same whether
+        # they land before or after the room is opened (a reload opens it first, from the address)
         for msg in state.service.message_frames(backlog):
-            sub.offer({"t": "msg", "room": name, "msg": msg})
+            sub.offer({"t": "msg", "room": name, "msg": msg, "replay": True})
         sub.offer({"t": "room", "room": name, "settings": state.service.settings(room)})
         sub.offer(
             {
@@ -3097,6 +3099,12 @@ def _ws_hello(state: "BrokerState", sub: WsSubscriber, frame: dict[str, Any]) ->
             }
         )
         sub.offer({"t": "board", "room": name, **state.room_board.snapshot(room)})
+        # the room's review boards as they are now (#1092): a `review` frame is sent once, to whoever follows
+        # the room, so a page that says hello after a board changed (a reconnect, or a page still loading)
+        # would keep the board it read before until the next move
+        boards = state.boards.boards(room)  # the room it holds: no second read
+        if boards:
+            sub.offer({"t": "review", "room": name, "boards": boards})
     return True
 
 

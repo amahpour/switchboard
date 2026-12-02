@@ -226,6 +226,7 @@ def open_room(page: Page, room: str) -> None:
     # The sidebar rebuilds its rows on every frame, and a real click that lands between a row's removal and
     # its replacement is lost (the title stays "Home"): the page's own click handler runs on the row that is
     # there now (#1059).
+    expect(tab).to_be_visible()  # a row that is hidden or covered fails as a real click would (#1092)
     tab.dispatch_event("click")
     expect(page.locator("#room-title")).to_have_text(room)
     if room == "build":
@@ -3596,9 +3597,18 @@ def test_a_contested_findings_sides_stack_in_a_narrow_card(ui: UI) -> None:
     sides = page.locator("#board .board-detail .board-side")
     expect(sides).to_have_count(2)
     assert _width(page.locator("#board .board-detail")) >= 440
-    first, second = sides.nth(0).bounding_box(), sides.nth(1).bounding_box()
-    assert first and second
-    assert abs(first["y"] - second["y"]) <= 1 and second["x"] > first["x"]  # side by side
+    # side by side: both sides measured in one read of the page, so a frame that draws the board again (the
+    # room's boards come with the page's hello, which on a slower store can be after the card is open, #1092)
+    # can't leave one box of the two to a node that has gone
+    wait_js(
+        page,
+        """() => {
+          const s = [...document.querySelectorAll('#board .board-detail .board-side')];
+          if (s.length !== 2) return false;
+          const a = s[0].getBoundingClientRect(), b = s[1].getBoundingClientRect();
+          return Math.abs(a.top - b.top) <= 1 && b.left > a.left;
+        }""",
+    )
     page.locator("#board-divider").focus()
     page.keyboard.press("Home")  # the card at its narrowest, 340 px
     # one above the other, each the card's width, once the card has its new width: a frame that redraws
@@ -3611,6 +3621,18 @@ def test_a_contested_findings_sides_stack_in_a_narrow_card(ui: UI) -> None:
           const a = s[0].getBoundingClientRect(), b = s[1].getBoundingClientRect();
           return b.top >= a.top + a.height && a.width > 280 && Math.abs(a.left - b.left) <= 1;
         }""",
+    )
+
+
+def board_boxes_hold(page: Page, test: str) -> None:
+    """Wait until ``test`` holds, a JavaScript condition on ``l`` and ``c``: the board's lanes and its open
+    card, both read at once in the page. The board is laid out again as late frames land and as the Members
+    pane closes, so two ``bounding_box()`` calls could see two different layouts (#1092)."""
+    wait_js(
+        page,
+        "() => { const L = document.querySelector('#board .board-lanes');"
+        " const C = document.querySelector('#board .board-detail'); if (!L || !C) return false;"
+        " const l = L.getBoundingClientRect(), c = C.getBoundingClientRect(); return " + test + "; }",
     )
 
 
@@ -3628,15 +3650,10 @@ def test_the_open_card_goes_under_the_lanes_when_both_cannot_fit(ui: UI) -> None
     )
     expect(detail).to_be_visible()
     expect(divider).to_be_hidden()
-    lanes_box, card_box = lanes.bounding_box(), detail.bounding_box()
-    assert lanes_box and card_box
-    assert card_box["y"] >= lanes_box["y"] + lanes_box["height"], (lanes_box, card_box)
-    assert lanes_box["width"] > 600 and abs(card_box["width"] - lanes_box["width"]) <= 1
+    board_boxes_hold(page, "c.y >= l.y + l.height && l.width > 600 && Math.abs(c.width - l.width) <= 1")
     page.click("#pane-toggle")  # Members closes: the board is wide enough for both
     expect(divider).to_be_visible()
-    lanes_box, card_box = lanes.bounding_box(), detail.bounding_box()
-    assert lanes_box and card_box
-    assert card_box["x"] >= lanes_box["x"] + lanes_box["width"] and lanes_box["width"] >= 420
+    board_boxes_hold(page, "c.x >= l.x + l.width && l.width >= 420")
 
 
 def test_a_person_answers_a_question_and_rules_on_a_finding(ui: UI) -> None:
@@ -3678,6 +3695,14 @@ CARD_DETAIL = (
 )
 
 
+def members_landed(page: Page, agents: tuple[str, ...]) -> None:
+    """Wait for the room's members frame. It rebuilds the board when it arrives, and on a slower store it
+    can come after a card is open and its diagram drawn, which puts the code back (#1059, #1092)."""
+    for agent in agents:
+        member = page.locator(f'#buddy-list .member[data-name="{agent}"]')
+        expect(member).to_have_count(1)  # in the DOM, not visible: a phone hides the list
+
+
 def markdown_card(ui: UI, slug: str, **open_args: Any) -> Page:
     """A board with one finding whose detail is Markdown with a list, code, a table and a Mermaid
     block, open on that card."""
@@ -3691,11 +3716,7 @@ def markdown_card(ui: UI, slug: str, **open_args: Any) -> Page:
     )  # fmt: skip
     page = ui.open(room=None, **open_args)
     open_room(page, slug)
-    # the room's members frame rebuilds the board when it arrives, and on a slower store it can come after
-    # the card is open and its diagram drawn, which puts the code back: let it land first (#1059)
-    for agent in ("claude-1", "codex-1"):
-        member = page.locator(f'#buddy-list .member[data-name="{agent}"]')
-        expect(member).to_have_count(1)  # in the DOM, not visible: a phone hides the list
+    members_landed(page, ("claude-1", "codex-1"))
     show_board(page)
     page.click('#board .board-card[data-item="F1"]')
     expect(page.locator("#board .board-detail")).to_be_visible()
@@ -3768,6 +3789,7 @@ def test_a_broken_diagram_in_a_card_shows_its_source_and_why(ui: UI) -> None:
          detail=f"{FENCE}mermaid\nflowchart LR\n  A -->\n{FENCE}")  # fmt: skip
     page = ui.open(room=None)
     open_room(page, "e2e-board-md-broken")
+    members_landed(page, ("claude-1", "codex-1"))
     show_board(page)
     page.click('#board .board-card[data-item="F1"]')
     box = page.locator("#board .board-detail .md-pre")
@@ -4670,6 +4692,72 @@ def test_a_person_starts_a_review_from_the_composer(ui: UI) -> None:
     expect(page.locator("#log .line.local").last).to_contain_text(
         f"opened the review board for {pr} and asked claude-1 and codex-1 to review it"
     )
+
+
+def test_a_review_opens_the_board_even_when_a_members_frame_comes_first(ui: UI) -> None:
+    """#1097: a person's /review opens the board once the room has one. A ``members`` frame that
+    renders the page after the /review reply and before the board arrives used to close the open
+    for good (renderBoard drops boardOpen while the room has no board), so the toggle showed and
+    the board stayed hidden, which a slower store made likely. The test holds the ``review`` frames
+    and the board's HTTP read, delivers a copy of the last members frame, then releases both."""
+    slug = "e2e-board-review-order"
+    pr = "https://github.com/example-org/shop/pull/8"
+    ui.world.create_room("#" + slug)
+    ui.world.add_agents("#" + slug, ("claude-1",))
+    armed = {"on": False}
+    held_frames: list[str | bytes] = []
+    held_reads: list[Route] = []
+    last_members: list[str | bytes] = []
+    page_sockets: list[WebSocketRoute] = []
+
+    def socket(ws: WebSocketRoute) -> None:
+        page_sockets.append(ws)
+        server = ws.connect_to_server()
+
+        def from_server(message: str | bytes) -> None:
+            frame = json.loads(message)
+            if frame.get("t") == "members" and frame.get("room") == "#" + slug:
+                last_members.append(message)
+            if armed["on"] and frame.get("t") == "review" and frame.get("room") == "#" + slug:
+                held_frames.append(message)
+            else:
+                ws.send(message)
+
+        server.on_message(from_server)
+
+    def board_read(route: Route) -> None:
+        if armed["on"] and route.request.method == "GET":
+            held_reads.append(route)
+        else:
+            route.continue_()
+
+    ctx = ui.context()
+    ctx.route_web_socket("**/ws", socket)
+    ctx.route(f"**/api/rooms/{slug}/review", board_read)
+    page = ctx.new_page()
+    page.goto(ui.world.broker.login_url())
+    expect(page.locator("#st-conn")).to_have_text("Connected")
+    open_room(page, slug)
+    expect(page.locator("#board-toggle")).to_be_hidden()
+    deadline = time.monotonic() + 15
+    while not last_members and time.monotonic() < deadline:
+        next_frames(page, 1)
+    assert last_members, "the room's members frame must have arrived"
+    armed["on"] = True
+    page.fill("#input", f"/review {pr}")
+    page.keyboard.press("Enter")
+    reply = page.locator("#log .line.local").last
+    expect(reply).to_contain_text("opened the review board")
+    expect(page.locator("#board")).to_be_hidden()  # nothing has reached the page yet
+    page_sockets[-1].send(last_members[-1])  # a render with no board yet
+    armed["on"] = False
+    for message in held_frames:
+        page_sockets[-1].send(message)
+    held_frames.clear()
+    while held_reads:
+        held_reads.pop().continue_()
+    expect(page.locator("#board")).to_be_visible()
+    expect(page.locator("#board .board-head a")).to_have_attribute("href", pr)
 
 
 def test_review_inside_a_sentence_says_how_to_start_one(ui: UI) -> None:

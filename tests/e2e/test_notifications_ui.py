@@ -81,7 +81,9 @@ def room_page(ui: UI) -> tuple[Page, str]:
     expect(page.locator("#st-conn")).to_have_text("Connected")
     # the sidebar rebuilds its rows on every frame, and a real click between a row's removal and its
     # replacement is lost: the page's own handler runs on the row that is there now (#1059)
-    page.locator(f'#tabs .room[data-room="#{room}"]').dispatch_event("click")
+    row = page.locator(f'#tabs .room[data-room="#{room}"]')
+    expect(row).to_be_visible()  # a row that is hidden or covered fails as a real click would (#1092)
+    row.dispatch_event("click")
     expect(page.locator("#room-title")).to_have_text(room)
     return page, room
 

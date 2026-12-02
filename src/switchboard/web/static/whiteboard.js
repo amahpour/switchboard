@@ -8,6 +8,10 @@
   const seqs = new Map(); // room -> the board's seq in the last frame from the broker
   const waiting = new Map(); // room -> an image task that came before the broker's frames caught up to it
   const pendingImages = new Set();
+  // room -> what the page could not send because its socket was down, by element id, newest version winning. The
+  // frame has already counted these as sent and will not offer them again, so they wait here until the socket is back
+  // and the broker's board has landed, and go out then (#1103).
+  const unsent = new Map();
   let playing = false, selected = null;
   const el = id => document.getElementById('whiteboard-' + id);
   // Match the summary's round-to-even row grouping, including negative coordinates and half rows.
@@ -85,20 +89,36 @@
     const m = ev.data;
     if (!m || typeof m !== 'object' || m.t !== 'sb-board' || typeof m.action !== 'string') return;
     if (m.action === 'ready' && Object.keys(m).every(k => ['t', 'action', 'session', 'room'].includes(k))) {
-      ready = true; init(); return;
+      ready = true; init(); flushHeld(current); return;
     }
     if (m.session !== session || m.room !== current) return;
     if (m.action === 'navigate' && Object.keys(m).length === 5 && ['ArrowRight','ArrowLeft','Escape'].includes(m.key)) { navigate(m.key);
     } else if (m.action === 'change' && Object.keys(m).every(k => ['t', 'action', 'session', 'room', 'elements'].includes(k))) {
       const elements = rules.batch(m.elements);
-      if (!elements || !elements.length) return;
-      const merged = rules.batch(rules.merge(cache.get(current) || [], elements), true);
-      if (!merged) return;
-      if (options.send(current, elements)) cache.set(current, merged);
-      else options.status.textContent = 'Disconnected. Reconnect before drawing.';
+      const merged = elements && elements.length ? rules.batch(rules.merge(cache.get(current) || [], elements), true) : null;
+      if (!merged) {
+        // The frame has counted this batch as sent. A refusal is told to it, so it offers the elements again, and to
+        // the person, who is not left looking at a drawing that is not stored (#1103). An empty batch says nothing.
+        if (elements && !elements.length) return;
+        post('refused', { ids: Array.isArray(m.elements) ? m.elements.map(e => e && e.id).filter(id => typeof id === 'string').slice(0, 1500) : [] });
+        options.status.textContent = 'This change could not be saved.';
+        return;
+      }
+      const waiting = unsent.get(current);
+      const batch = waiting ? rules.batch(rules.merge(Array.from(waiting.values()), elements), true) || elements : elements;
+      if (options.send(current, batch)) { cache.set(current, merged); unsent.delete(current); }
+      else {
+        const held = waiting || new Map();
+        for (const e of batch) held.set(e.id, e);
+        unsent.set(current, held);
+        cache.set(current, merged);  // the person's latest scene, so a pane reopened offline shows and builds on it
+        options.status.textContent = 'Disconnected. Reconnect before drawing.';
+      }
     } else if (m.action === 'rendered' && Object.keys(m).length === 4) {
       reveal(false);
       const count = (cache.get(current) || []).filter(e => !e.isDeleted).length;
+      // A change held back for a socket that is down is still unsent: a late render must not say "Live" over it.
+      if (unsent.has(current)) { options.status.textContent = 'Disconnected. Reconnect before drawing.'; return; }
       options.status.textContent = 'Live · ' + count + (count === 1 ? ' shape' : ' shapes');
     } else if (m.action === 'image' && Object.keys(m).length === 6 && typeof m.request === 'string' && pendingImages.has(m.request) && /^[0-9a-f]{32}$/.test(m.request) && m.bytes instanceof ArrayBuffer && m.bytes.byteLength <= 600000) {
       const bytes = new Uint8Array(m.bytes);
@@ -110,9 +130,19 @@
       pendingImages.delete(m.request);
       options.result(current, m.request, btoa(binary));
     } else if (m.action === 'error' && Object.keys(m).length === 5 && typeof m.text === 'string' && m.text.length <= 200) {
-      options.status.textContent = 'The drawing exceeds the board limits.';
+      options.status.textContent = m.text; // the frame's own words: the limits, or that it could not be sent
     }
   });
+  // Send what a room holds back, once the socket takes it. Called when the broker's board lands, and when the pane
+  // opens or starts; a socket still down leaves it held for the next call (#1103).
+  function flushHeld(room) {
+    const held = unsent.get(room);
+    if (!held || !options) return;
+    const batch = Array.from(held.values());
+    if (!options.send(room, batch)) return;
+    unsent.delete(room);
+    cache.set(room, rules.batch(rules.merge(cache.get(room) || [], batch), true) || cache.get(room) || []);
+  }
   function exportCommitted(room, request) {
     post('export', { request, elements: committed.get(room) || [] });
   }
@@ -131,8 +161,15 @@
       options.status.textContent = 'Opening whiteboard…';
       options.host.replaceChildren(frame);
       options.host.classList.remove('hidden');
+      flushHeld(room);
     },
     close,
+    forget(room) { unsent.delete(room); },
+    rename(old, name) {
+      if (old === name) return;
+      for (const m of [unsent, cache]) if (m.has(old)) { m.set(name, m.get(old)); m.delete(old); }
+      if (current === old) current = name;
+    },
     receive(room, raw, full, seq) {
       const elements = rules.batch(raw, true); // what the broker stored, as it is: only a write is refused
       if (!elements || typeof room !== 'string') return;
@@ -145,9 +182,15 @@
       if (held && (seqs.get(room) || 0) >= held.seq) { waiting.delete(room); if (pendingImages.has(held.id)) exportCommitted(room, held.id); }
       const merged = rules.batch(full ? elements : rules.adopt(cache.get(room) || [], elements), true);
       if (!merged) return;
-      cache.set(room, merged);
+      // What this tab drew while its socket was down is not in the broker's board, and the frame will not offer it
+      // again: keep it on the screen, and send it now that the broker is talking to this tab again (#1103).
+      const offline = unsent.get(room);
+      const kept = offline ? rules.batch(rules.merge(merged, Array.from(offline.values())), true) || merged : merged;
+      cache.set(room, kept);
+      // Held changes go whether or not the pane is open: it may have been closed while the socket was down.
+      flushHeld(room);
       if (current === room) {
-        post('elements', { elements: merged, full: full === true });
+        post('elements', { elements: kept, full: full === true });
         el('play').disabled = !frames().length;
         if (playing) showFrame(Math.max(0, frames().findIndex(f => f.id === selected)));
       }
