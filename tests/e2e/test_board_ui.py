@@ -313,14 +313,16 @@ def test_an_agent_elbow_arrow_follows_a_shape_a_person_drags(
         assert abs(p[0] - q[0]) < 1 or abs(p[1] - q[1]) < 1, after["points"]
 
 
-# The frame's `change` messages as the page receives them, and the page's `board` socket frames, kept so that a
-# failure says which side lost the text (#1103): the frame never sent it, or the broker's copy never came back.
+# The frame's `change` messages as the page receives them, and the page's `board` socket frames, kept so that
+# a failure says which side lost the text (#1103): the frame never sent it, or the broker's copy never came
+# back.
 RECORD_FRAME_CHANGES = """(() => { if (location.pathname === '/board') return;
           window.__changes = [];
           window.addEventListener('message', ev => {
             const m = ev.data;
-            if (m && m.t === 'sb-board' && m.action === 'change') window.__changes.push((m.elements || []).map(
-              e => [e.id, e.type, e.version, e.isDeleted, e.type === 'text' ? e.originalText : null]));
+            if (m && m.t === 'sb-board' && m.action === 'change')
+              window.__changes.push((m.elements || []).map(
+                e => [e.id, e.type, e.version, e.isDeleted, e.type === 'text' ? e.originalText : null]));
           });
         })();"""
 
@@ -357,8 +359,10 @@ def wait_with_evidence(frame: Any, evidence: BoardEvidence, expression: str) -> 
     except Exception as exc:
         try:
             live = frame.evaluate(
-                "() => window.sbBoard.api.getSceneElementsIncludingDeleted().map(e => [e.id, e.version, e.type === 'text' ? e.originalText.length : null, e.isDeleted])"
-                " .concat([[String(window.sbBoard.api.getAppState().editingTextElement && window.sbBoard.api.getAppState().editingTextElement.id)]])"
+                "() => { const api = window.sbBoard.api, open = api.getAppState().editingTextElement;"
+                " return api.getSceneElementsIncludingDeleted()"
+                ".map(e => [e.id, e.version, e.type === 'text' ? e.originalText.length : null, e.isDeleted])"
+                ".concat([[String(open && open.id)]]); }"
             )
         except Exception as inner:
             live = f"unreadable: {inner}"
@@ -480,10 +484,11 @@ def test_a_secret_typed_across_flushes_still_ends_redacted(
     world: UIWorld,  # noqa: F811
     flushes: tuple[int, ...],
 ) -> None:
-    """A slow cold browser pauses long enough mid-typing for the frame's debounce to send the open text (#1103).
-    Here the pause is forced: type up to a split, make the frame send, wait for the broker's copy to come back
-    (a board frame from it), then type the rest and press Escape. Whatever the split, the drawing tab must end
-    with the broker's redacted text and the store must hold no token. Fails if the tab keeps the secret."""
+    """A slow cold browser pauses long enough mid-typing for the frame's debounce to send the open text
+    (#1103). Here the pause is forced: type up to a split, make the frame send, wait for the broker's copy to
+    come back (a board frame from it), then type the rest and press Escape. Whatever the split, the drawing
+    tab must end with the broker's redacted text and the store must hold no token. Fails if the tab keeps the
+    secret."""
     room = "board-secret-split-" + "-".join(str(n) for n in flushes)
     world.create_room(room)
     page = ui.open(room)
@@ -873,18 +878,22 @@ def test_a_board_near_the_limits_opens_with_its_text_from_the_built_bundle(
     assert shown == [[1500, 1400]], shown
 
 
-# Counts the page's sockets and lets a test close them, so the page's socket can be down at the frame's flush (#1103).
+# Counts the page's sockets and lets a test close them, so the page's socket can be down at the frame's flush
+# (#1103).
 TRACK_SOCKETS = """(() => { if (location.pathname === '/board') return;
           const Native = window.WebSocket; window.__sockets = [];
-          window.WebSocket = function (...args) { const s = new Native(...args); window.__sockets.push(s); return s; };
+          window.WebSocket = function (...args) {
+            const s = new Native(...args); window.__sockets.push(s); return s;
+          };
           window.WebSocket.prototype = Native.prototype;
           for (const k of ['CONNECTING', 'OPEN', 'CLOSING', 'CLOSED']) window.WebSocket[k] = Native[k];
         })();"""
 
 
 class SocketGate:
-    """Closes the page's socket and keeps it closed: the page asks /api/me before it reconnects, and that answer
-    is held until `release`, so "the socket is down" is a state the test sets, not a moment it hopes for."""
+    """Closes the page's socket and keeps it closed: the page asks /api/me before it reconnects, and that
+    answer is held until `release`, so "the socket is down" is a state the test sets, not a moment it hopes
+    for."""
 
     def __init__(self, page: Page) -> None:
         self.page = page
@@ -911,13 +920,13 @@ class SocketGate:
         expect(self.page.locator("#banner-offline")).to_be_hidden()
 
 
-def stored_elements(world: UIWorld, room: str) -> list[dict[str, Any]]:
+def stored_elements(world: UIWorld, room: str) -> list[dict[str, Any]]:  # noqa: F811
     b = world.broker
     _, elements = b.on_loop(lambda: b.state.store.board_load(b.state.store.get_room("#" + room).id))
     return list(elements)
 
 
-def wait_stored(world: UIWorld, room: str, ok: Any, what: str) -> list[dict[str, Any]]:
+def wait_stored(world: UIWorld, room: str, ok: Any, what: str) -> list[dict[str, Any]]:  # noqa: F811
     """A bounded poll of the store (the broker has no event for "stored"), not a wait for "by now"."""
     deadline = time.monotonic() + 15
     elements = stored_elements(world, room)
@@ -932,10 +941,10 @@ def test_a_shape_drawn_while_the_socket_is_down_reaches_the_broker_when_it_comes
     ui: UI,  # noqa: F811
     world: UIWorld,  # noqa: F811
 ) -> None:
-    """The frame counts a change as sent before the page tries to send it, and the page dropped a batch it could
-    not send (#1103): the shape stayed on the person's screen, never reached the broker, and was never offered
-    again. Here the socket is closed and held closed, a rectangle is drawn and flushed, and then the socket
-    comes back. Fails if the broker never stores the rectangle, or the tab stops showing it."""
+    """The frame counts a change as sent before the page tries to send it, and the page dropped a batch it
+    could not send (#1103): the shape stayed on the person's screen, never reached the broker, and was never
+    offered again. Here the socket is closed and held closed, a rectangle is drawn and flushed, and then the
+    socket comes back. Fails if the broker never stores the rectangle, or the tab stops showing it."""
     room = "board-offline-shape"
     world.create_room(room)
     page = ui.open(room)
@@ -967,9 +976,9 @@ def test_a_secret_typed_while_the_socket_is_down_ends_redacted_when_it_comes_bac
     ui: UI,  # noqa: F811
     world: UIWorld,  # noqa: F811
 ) -> None:
-    """The board secret test with the socket down at the flush (#1103): the text is sent only after the socket is
-    back, and the broker's redacted copy then replaces the person's. Fails if the broker never gets the text,
-    which leaves the tab showing the secret and nothing stored."""
+    """The board secret test with the socket down at the flush (#1103): the text is sent only after the socket
+    is back, and the broker's redacted copy then replaces the person's. Fails if the broker never gets the
+    text, which leaves the tab showing the secret and nothing stored."""
     room = "board-offline-secret"
     world.create_room(room)
     page = ui.open(room)
@@ -1008,11 +1017,11 @@ def test_text_typed_after_a_board_copy_and_a_font_redraw_is_still_sent(
     ui: UI,  # noqa: F811
     world: UIWorld,  # noqa: F811
 ) -> None:
-    """#1103, the order that lost a typed secret about one run in forty: the frame sends a text mid-typing, the
-    broker's copy comes back while the editor is open and more is typed (the frame merges that into its own copy),
-    a font arrives, and the redraw after Escape rebuilt what the frame had "sent" from its own copy, so the text
-    typed since the last flush counted as sent and was never offered. Each step is made here by hand, not
-    waited for. Fails if the final text never reaches the broker."""
+    """#1103, the order that lost a typed secret about one run in forty: the frame sends a text mid-typing,
+    the broker's copy comes back while the editor is open and more is typed (the frame merges that into its
+    own copy), a font arrives, and the redraw after Escape rebuilt what the frame had "sent" from its own
+    copy, so the text typed since the last flush counted as sent and was never offered. Each step is made here
+    by hand, not waited for. Fails if the final text never reaches the broker."""
     room = "board-redraw-order"
     world.create_room(room)
     page = ui.open(room)
@@ -1029,8 +1038,8 @@ def test_text_typed_after_a_board_copy_and_a_font_redraw_is_still_sent(
     # the broker's board arrives (the page hands the frame what it has stored) while the editor is open
     page.evaluate("([room, els]) => window.SBWhiteboard.receive(room, els, true)", ["#" + room, first])
     board_frame.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
-    # a font arrives while the editor is open, and is drawn when it closes. The event is the one the browser sends
-    # (it carries `fontfaces`, which Excalidraw's own listener iterates), not a bare Event.
+    # a font arrives while the editor is open, and is drawn when it closes. The event is the one the browser
+    # sends (it carries `fontfaces`, which Excalidraw's own listener iterates), not a bare Event.
     board_frame.evaluate(
         "() => document.fonts.dispatchEvent(new FontFaceSetLoadEvent('loadingdone', { fontfaces: [] }))"
     )
@@ -1049,11 +1058,11 @@ def test_a_change_the_page_refuses_is_told_to_the_person_and_offered_again(
     ui: UI,  # noqa: F811
     world: UIWorld,  # noqa: F811
 ) -> None:
-    """#1103: the page can refuse a batch the frame already counted as sent (its strict write check is stricter than
-    the frame's own cleaning), and it said nothing, so the frame never offered the shapes again and the person
-    kept looking at a drawing the broker never got. The page now tells the person and the frame, and the frame
-    offers the shapes again with the next change. The refusal is made here by the page's own rule object, once.
-    Fails if the status stays "Live", or the rectangle never reaches the broker."""
+    """#1103: the page can refuse a batch the frame already counted as sent (its strict write check is
+    stricter than the frame's own cleaning), and it said nothing, so the frame never offered the shapes again
+    and the person kept looking at a drawing the broker never got. The page now tells the person and the
+    frame, and the frame offers the shapes again with the next change. The refusal is made here by the page's
+    own rule object, once. Fails if the status stays "Live", or the rectangle never reaches the broker."""
     room = "board-refused"
     world.create_room(room)
     page = ui.open(room)
@@ -1063,7 +1072,8 @@ def test_a_change_the_page_refuses_is_told_to_the_person_and_offered_again(
     board_frame = next(f for f in page.frames if f.url.endswith("/board"))
     page.evaluate(
         """() => { const rules = window.SBBoardRules, batch = rules.batch; let refused = false;
-          rules.batch = (raw, load) => { if (!load && !refused && Array.isArray(raw) && raw.length) { refused = true; return null; }
+          rules.batch = (raw, load) => {
+            if (!load && !refused && Array.isArray(raw) && raw.length) { refused = true; return null; }
             return batch(raw, load); }; }"""
     )
     frame.locator("label").filter(has=frame.locator('[data-testid="toolbar-rectangle"]')).click()
