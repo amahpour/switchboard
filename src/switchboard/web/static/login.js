@@ -90,7 +90,7 @@
       b.removeAttribute('aria-describedby');
       $('sso-soon').classList.add('hidden');
       $('sso-label').textContent = st.sso === 'google' ? 'Sign in with Google' : 'Sign in with SSO';
-      b.addEventListener('click', function () { location.assign('/auth/oidc/start'); });
+      b.addEventListener('click', function () { location.assign(st.sso_start || '/auth/oidc/start'); });
     }
     const why = SSO_FAILED[new URLSearchParams(location.search).get('sso') || ''];
     if (why) error(why);

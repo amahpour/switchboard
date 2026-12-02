@@ -250,9 +250,8 @@ def review_room(w: World, clock: FakeClock) -> tuple[Review, Any, Any]:
     dispatch_p, dispatch_m, dispatch_park = listener(w, "dispatch", "claude", status="idle")
     codex = session(w, "codex-review", "codex", status="busy")
     grok_p, grok_m, grok_park = listener(w, "grok-reviewer", "claude", status="idle")
-    state = SimpleNamespace(
-        store=w.store, clock=clock, cfg=w.cfg, service=Service(w), hub=SimpleNamespace(review=lambda *a: None)
-    )
+    hub = SimpleNamespace(review=lambda *a: None, board_read=lambda *a: None)
+    state = SimpleNamespace(store=w.store, clock=clock, cfg=w.cfg, service=Service(w), hub=hub)
     r = Review(
         w,
         Boards(state),
@@ -347,9 +346,8 @@ def test_when_the_board_knows_no_author_everyone_hears_and_the_first_answer_free
     dispatch_p, dispatch_m, _ = listener(w, "dispatch", "claude", status="idle")
     codex = session(w, "codex-review", "codex", status="busy")
     grok_p, grok_m = session(w, "grok-reviewer", "claude", status="busy")
-    state = SimpleNamespace(
-        store=w.store, clock=clock, cfg=w.cfg, service=Service(w), hub=SimpleNamespace(review=lambda *a: None)
-    )
+    hub = SimpleNamespace(review=lambda *a: None, board_read=lambda *a: None)
+    state = SimpleNamespace(store=w.store, clock=clock, cfg=w.cfg, service=Service(w), hub=hub)
     w.store.open_review(w.room.id, PR, "", "switchboard")
     r = Review(
         w,

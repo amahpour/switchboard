@@ -197,6 +197,8 @@ class Boards:
         """Every open board of the room to the pages showing it, and back to the caller."""
         boards = self.boards(room)
         self.state.hub.review(room.name, boards)
+        # A move's board is as of now, like a page's read: the next members flush sends the boards (#1107).
+        self.state.hub.board_read(room.name)
         return boards
 
     # --------------------------------------------------------- which board
@@ -759,8 +761,9 @@ class Boards:
     ) -> dict[str, Any]:
         """``actor``'s verdict: it reviewed commit ``head`` and has nothing more to raise. A notice, and
         it wakes no one. It settles none of the agent's open findings, and a newer verdict of the same
-        agent replaces it. Refused without a head, and from the author's side as the board always
-        records it (``reviews.sure_side``): its verdict would count for nothing."""
+        agent replaces it. Refused without a head, with a head that is no commit of this board (#1104), and
+        from the author's side as the board always records it (``reviews.sure_side``): its verdict would
+        count for nothing."""
         sha = reviews.head(params.get("head"))
         if not sha:
             raise ReviewError("verdict needs head: the commit you reviewed")
@@ -769,6 +772,21 @@ class Boards:
             raise ReviewError(
                 "a verdict is a reviewer's: you own a finding on this board or posted its link,"
                 " so you are on the author's side"
+            )
+        # a verdict names a commit this board was told (#1104): its head now, one it was opened or
+        # moved at, a fix's commit or a report's head. A call without ``url`` can land on another board.
+        told = [rv["head"]] + [str(e.get(k) or "") for e in events for k in ("head", "commit")]
+        known = []
+        for k in told:
+            try:
+                if reviews.head(k):
+                    known.append(k)
+            except ReviewError:
+                pass  # an old event's field that is not a commit
+        if known and not any(reviews.same_commit(sha, k) for k in known):
+            raise ReviewError(
+                f"{sha[:12]} is not a commit of the board for {rv['url']}"
+                f" (head {reviews.head(rv['head'])[:12]}): pass url= for the board you reviewed"
             )
         self._event(room, rv, verdict=sha, by=actor)
         notice = f"{actor} reviewed {sha[:12]}: nothing more to raise"

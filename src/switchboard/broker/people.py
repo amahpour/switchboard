@@ -10,6 +10,7 @@ An admin (the owner, or a person whose row says so) has the admin section (§51)
 
 from __future__ import annotations
 
+import logging
 import re
 import unicodedata
 from dataclasses import dataclass
@@ -19,6 +20,8 @@ from switchboard.models import NAME_REUSE_S, RESERVED_NAMES, SCREEN_NAME_RE, Per
 
 if TYPE_CHECKING:  # pragma: no cover
     from switchboard.broker.app import BrokerState
+
+log = logging.getLogger(__name__)
 
 ADMIN_ALIAS = "admin"  # the owner may sign in as "admin" too: the log's line says so (§32.4)
 ONE_TIME_TTL_S = 7 * 24 * 3600.0  # a person's one-time password works for a week
@@ -89,6 +92,50 @@ def account(state: "BrokerState", ident: str) -> tuple[str, "PersonRow | None"]:
     if n == ADMIN_ALIAS:
         return "owner", None
     return "none", None
+
+
+def people_cap(state: "BrokerState") -> tuple[bool, int | None]:
+    """The host's cap on people (#1099, §3.3), asked each time: ``(True, limit)``, limit None for no limit.
+    A cap that raises, or answers anything but None or a whole number of 0 or more, is ``(False, None)``:
+    fails closed, the add is refused."""
+    ask = state.people_cap
+    if ask is None:
+        return True, None
+    try:
+        got = ask()
+    except Exception:
+        log.warning("the host's people cap failed; the add is refused")
+        return False, None
+    if got is None:
+        return True, None
+    if type(got) is int and got >= 0:
+        return True, got
+    log.warning("the host's people cap answered something that isn't a count; the add is refused")
+    return False, None
+
+
+def cap_problem(state: "BrokerState") -> str | None:
+    """Why one more person may not be made, or None. Everyone who can sign in counts: the owner and every
+    person not removed. The one place every path that makes a person asks, before anything is written."""
+    ok, limit = people_cap(state)
+    if not ok:
+        return "This workspace can't have more people right now."
+    if limit is not None and 1 + len(state.store.people()) >= limit:  # 1: the owner
+        return f"This workspace can have at most {limit} {'person' if limit == 1 else 'people'}."
+    return None
+
+
+def add_person(state: "BrokerState", *args: Any, **kw: Any) -> "PersonRow":
+    """Make a person (``Store.person_add``) if the cap allows; raises ``PeopleCapReached`` first, with
+    nothing written. Every path that makes a person goes through here (#1099)."""
+    why = cap_problem(state)
+    if why is not None:
+        raise PeopleCapReached(why)
+    return state.store.person_add(*args, **kw)
+
+
+class PeopleCapReached(Exception):
+    """The workspace is at its cap; the message is the sentence the admin sees."""
 
 
 def clean_email(raw: Any) -> tuple[str | None, str | None]:

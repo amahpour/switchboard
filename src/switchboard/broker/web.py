@@ -458,7 +458,13 @@ def install(app: FastAPI, state: "BrokerState") -> None:
     @app.get("/login", include_in_schema=False)
     async def login(request: Request) -> Response:
         token = request.query_params.get("t")
-        if not state.login_tokens.consume(token):
+        ok, whose = state.login_tokens.redeem(token)
+        p = None
+        # a link made for a person who has been removed since is refused like any other bad link
+        if ok and whose is not None:
+            p = state.store.person(whose)
+            ok = p is not None and p.removed_at is None
+        if not ok:
             bad_tokens["n"] += 1
             now = state.clock.now()
             if now - bad_tokens["last"] >= BAD_TOKEN_EVENT_S:
@@ -470,8 +476,11 @@ def install(app: FastAPI, state: "BrokerState") -> None:
                 status_code=403,
                 headers=NO_STORE,
             )
-        sid = state.sessions.create("login-link")
-        state.store.add_event("login", data={"what": "session", "via": "web"})
+        sid = state.sessions.create("login-link", whose)
+        ev: dict[str, Any] = {"what": "session", "via": "web"}
+        if whose is not None and p is not None:
+            ev["person"] = p.name
+        state.store.add_event("login", data=ev)
         state.hub.notice(None, "warn", "new web login")
         resp = RedirectResponse("/", status_code=303, headers=NO_STORE)
         _set_cookie(resp, sid, secure=state.web_origin.secure, name=cn(COOKIE_NAME))
@@ -1155,7 +1164,8 @@ def install(app: FastAPI, state: "BrokerState") -> None:
         name = raw.strip().lower()
         one_time = one_time_password()
         try:
-            p = state.store.person_add(
+            p = people.add_person(
+                state,
                 name,
                 secrets.token_bytes(16),
                 hash_password(normalize_one_time(one_time) or ""),
@@ -1164,6 +1174,8 @@ def install(app: FastAPI, state: "BrokerState") -> None:
                 first_name=first,
                 last_name=last,
             )
+        except people.PeopleCapReached as e:
+            return _err(409, "people_cap", str(e))
         except Conflict as e:
             return _err(409, "taken", str(e))
         except ValueError as e:
@@ -1284,6 +1296,7 @@ def install(app: FastAPI, state: "BrokerState") -> None:
     @app.get("/api/auth/state")
     async def auth_state() -> Response:
         # for the sign-in page (no session): what applies here, and nothing about anyone
+        via_host = state.oidc is None and state.sign_in_with is not None
         return _ok(
             {
                 "hosted": state.web_origin.public,
@@ -1292,7 +1305,15 @@ def install(app: FastAPI, state: "BrokerState") -> None:
                 "passkeys_work": state.webauthn is not None,
                 "claim": claim_open(),
                 "password": state.hosted,
-                "sso": state.oidc.cfg.provider if state.oidc is not None else "coming soon",
+                "sso": (
+                    state.oidc.cfg.provider
+                    if state.oidc is not None
+                    else state.sign_in_with[0]
+                    if state.sign_in_with
+                    else "coming soon"
+                ),
+                # where the button goes, only when the host's path is in use (§38.6, #1098)
+                **({"sso_start": state.sign_in_with[1]} if via_host and state.sign_in_with else {}),
             }
         )
 
@@ -2272,7 +2293,9 @@ def install(app: FastAPI, state: "BrokerState") -> None:
             return unauthorized()
         try:
             room = state.service.room_for(slug, viewer(request))
-            return _ok({"boards": state.boards.boards(room)})
+            boards = state.boards.boards(room)
+            state.hub.board_read(room.name)  # the next members flush sends the boards again (#1107)
+            return _ok({"boards": boards})
         except ServiceError as e:
             return _svc_err(e)
 

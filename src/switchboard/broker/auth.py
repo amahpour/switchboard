@@ -75,23 +75,32 @@ class LoginTokens:
     def __init__(self, clock: Clock | None = None, ttl_s: float = LOGIN_TTL_S):
         self.clock = clock or SystemClock()
         self.ttl_s = ttl_s
-        self._tokens: dict[str, float] = {}  # sha256(token) -> expiry
+        # sha256(token) -> (expiry, whose: a person's id, None for the owner)
+        self._tokens: dict[str, tuple[float, int | None]] = {}
 
-    def mint(self) -> str:
+    def mint(self, person_id: int | None = None) -> str:
+        """A one-time link token, for the owner (``None``) or for a person (§38.6, #1098). Only code
+        calls this: no route mints one, so a host that already holds the database gains nothing."""
         self.purge()
         tok = secrets.token_urlsafe(32)
-        self._tokens[sha256_hex(tok)] = self.clock.now() + self.ttl_s
+        self._tokens[sha256_hex(tok)] = (self.clock.now() + self.ttl_s, person_id)
         return tok
 
-    def consume(self, token: str | None) -> bool:
+    def redeem(self, token: str | None) -> tuple[bool, int | None]:
+        """Use a token up: ``(True, whose)`` once, while it lives; ``(False, None)`` otherwise."""
         if not token or len(token) > 256:
-            return False
-        exp = self._tokens.pop(sha256_hex(token), None)
-        return exp is not None and exp > self.clock.now()
+            return False, None
+        got = self._tokens.pop(sha256_hex(token), None)
+        if got is None or got[0] <= self.clock.now():
+            return False, None
+        return True, got[1]
+
+    def consume(self, token: str | None) -> bool:
+        return self.redeem(token)[0]
 
     def purge(self) -> None:
         now = self.clock.now()
-        for k in [k for k, exp in self._tokens.items() if exp <= now]:
+        for k in [k for k, (exp, _) in self._tokens.items() if exp <= now]:
             del self._tokens[k]
 
     def __len__(self) -> int:

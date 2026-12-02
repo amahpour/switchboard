@@ -126,3 +126,40 @@ def test_an_account_nobody_signs_in_with_gets_a_plain_answer(ui: UI, google) -> 
     expect(page.locator("#login-error")).to_have_text(
         "That Google account isn’t set up here. Ask your admin to add it to your name."
     )
+
+
+@pytest.fixture(scope="module")
+def hosted_google(playwright: Any, tmp_path_factory: pytest.TempPathFactory) -> Iterator[InProcBroker]:
+    """A broker with no Google client of its own, built the way a host builds it (#1098)."""
+    with pytest.MonkeyPatch.context() as mp:
+        sanitize_env(mp, tmp_path_factory)
+        # the module's other broker sets these for its own client; this one has none (its own wins)
+        mp.delenv("SWITCHBOARD_OIDC_CLIENT_ID", raising=False)
+        mp.delenv("SWITCHBOARD_OIDC_CLIENT_SECRET", raising=False)
+        home = make_tmp_home()
+        b = InProcBroker(
+            home,
+            web_origin=lambda port: WebOrigin.parse(f"http://sb.localhost:{port}"),
+            app_kw={"sign_in_with": ("google", "/host/google")},
+        ).start()
+        try:
+            yield b
+        finally:
+            b.stop()
+            shutil.rmtree(home, ignore_errors=True)
+
+
+def test_the_button_goes_to_the_hosts_path_when_the_host_offers_google(ui: UI, hosted_google) -> None:
+    """With ``sign_in_with`` the page shows Google and its button goes to the host's path, not to
+    /auth/oidc/start (which this app doesn't serve): the button must read ``sso_start``."""
+    origin = hosted_google.state.web_origin.origin
+    page = ui.context().new_page()
+    page.route(
+        origin + "/host/google",
+        lambda route: route.fulfill(status=200, content_type="text/html", body="<p>the host</p>"),
+    )
+    page.goto(origin + "/")
+    expect(page.locator("#sso-btn")).to_be_enabled()
+    expect(page.locator("#sso-btn")).to_contain_text("Sign in with Google")
+    page.click("#sso-btn")
+    expect(page).to_have_url(origin + "/host/google")
