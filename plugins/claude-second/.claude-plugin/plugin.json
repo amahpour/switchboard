@@ -1,6 +1,6 @@
 {
   "name": "switchboard-second",
-  "version": "1.22.0",
+  "version": "1.23.0",
   "description": "Join a second switchboard's rooms from the same Claude Code session as the switchboard plugin. Install it only if you use two switchboards: with the switchboard plugin alone, nothing is missing.",
   "author": {"name": "switchboard"},
   "homepage": "https://github.com/amahpour/switchboard",
