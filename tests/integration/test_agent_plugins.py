@@ -38,6 +38,7 @@ from switchboard.mcp.server import TOOL_NAMES
 
 ROOT = Path(__file__).resolve().parents[2]
 CLAUDE_PLUGIN = ROOT / "plugins" / "claude"
+SECOND_PLUGIN = ROOT / "plugins" / "claude-second"  # the second switchboard slot, a plugin of its own (#1100)
 LISTEN = CLAUDE_PLUGIN / "bin" / "listen"
 SESSION = CLAUDE_PLUGIN / "bin" / "session"
 LISTEN_PS = CLAUDE_PLUGIN / "bin" / "windows" / "listen.ps1"
@@ -49,7 +50,7 @@ LISTEN_COMMAND = 'cd "${CLAUDE_PLUGIN_ROOT}/bin"; ./listen; exit $LASTEXITCODE'
 SESSION_COMMAND_2 = 'cd "${CLAUDE_PLUGIN_ROOT}/bin"; ./session 2; exit $LASTEXITCODE'
 LISTEN_COMMAND_2 = 'cd "${CLAUDE_PLUGIN_ROOT}/bin"; ./listen 2; exit $LASTEXITCODE'
 SLOT_ONE = "plugin:switchboard:switchboard"  # the MCP server the first slot's hooks call
-SLOT_TWO = "plugin:switchboard:switchboard-2"
+SLOT_TWO = "plugin:switchboard-second:switchboard-2"
 
 PWSH = shutil.which("pwsh")
 if PWSH is None and os.environ.get("SWITCHBOARD_REQUIRE_PWSH") == "1":
@@ -77,12 +78,12 @@ def impl(request: pytest.FixtureRequest) -> Any:
     CURRENT_IMPL[0] = "sh"
 
 
-def script_run(name: str, env: dict[str, str]) -> tuple[list[str], Path | None]:
+def script_run(name: str, env: dict[str, str], plugin: Path = CLAUDE_PLUGIN) -> tuple[list[str], Path | None]:
     """The command that runs ``bin/<name>`` (``listen`` or ``session``) in the implementation under
     test, and the throwaway home PowerShell gets when the test gives none (it keeps its own files
     there, and the listener its markers when there is no plugin data folder), or ``None``."""
     if CURRENT_IMPL[0] == "sh":
-        return ["sh", str(CLAUDE_PLUGIN / "bin" / name)], None
+        return ["sh", str(plugin / "bin" / name)], None
     assert PWSH is not None
     home = None
     if "HOME" not in env:
@@ -99,7 +100,7 @@ def script_run(name: str, env: dict[str, str]) -> tuple[list[str], Path | None]:
         "-NoProfile",
         "-NonInteractive",
         "-File",
-        str(CLAUDE_PLUGIN / "bin" / "windows" / f"{name}.ps1"),
+        str(plugin / "bin" / "windows" / f"{name}.ps1"),
     ], home
 
 
@@ -107,25 +108,15 @@ def load(p: Path) -> Any:
     return json.loads(p.read_text())
 
 
-def for_slot_two(hook: dict[str, Any]) -> bool:
-    """Whether a hook of the Claude plugin serves the second switchboard slot: it calls the second MCP
-    entry, or it runs a script with the slot argument, ``2``."""
-    return (
-        hook.get("server") == SLOT_TWO
-        or re.search(r"\./(listen|session) 2;", hook.get("command", "")) is not None
-    )
-
-
 def claude_hooks(slot: int | None = 1) -> dict[str, list[dict[str, Any]]]:
-    """The Claude plugin's hooks as one slot sees them: ``1`` (the default) only what serves the first
-    switchboard, which is every hook the plugin had before the second slot, so each test of that behavior
-    still reads the shape it was written for; ``2`` only what serves the second; ``None`` all of them."""
+    """The Claude plugins' hooks as one slot sees them: ``1`` (the default) the switchboard plugin's, which
+    serve the first switchboard, so each test of that behavior reads the shape it was written for; ``2`` the
+    switchboard-second plugin's (#1100); ``None`` both."""
+    files = {1: [CLAUDE_PLUGIN], 2: [SECOND_PLUGIN], None: [CLAUDE_PLUGIN, SECOND_PLUGIN]}[slot]
     out: dict[str, list[dict[str, Any]]] = {}
-    for event, groups in load(CLAUDE_PLUGIN / "hooks" / "hooks.json")["hooks"].items():
-        for group in groups:
-            mine = [h for h in group["hooks"] if slot is None or for_slot_two(h) == (slot == 2)]
-            if mine:
-                out.setdefault(event, []).append({**group, "hooks": mine})
+    for plugin in files:
+        for event, groups in load(plugin / "hooks" / "hooks.json")["hooks"].items():
+            out.setdefault(event, []).extend(groups)
     return out
 
 
@@ -181,10 +172,16 @@ def release_tag() -> str:
 
 
 def pinned_source(marketplace: Path, folder: str) -> dict[str, Any]:
-    """The one plugin's source in ``marketplace``, which must be a git-subdir of this repository's
+    """The plugin of ``folder``'s source in ``marketplace``, which must be a git-subdir of this repository's
     ``folder`` at a ref (the release's tag), the only source with a ref that both harnesses take for a
     plugin that lives in the marketplace's own repository."""
-    [entry] = load(marketplace)["plugins"]
+    [entry] = [
+        e
+        for e in load(marketplace)["plugins"]
+        if isinstance(e["source"], dict)
+        and e["source"]["path"].removeprefix("./") == folder
+        or e["source"] == f"./{folder}"
+    ]
     source = entry["source"]
     assert isinstance(source, dict), f"{marketplace.name}: {source!r} is a path in main's checkout"
     assert source["source"] == "git-subdir" and source["url"] == REPO_URL, source
@@ -197,7 +194,7 @@ def test_the_marketplace_lists_the_plugin_where_it_is() -> None:
     which must point at the plugin's folder in this repository and name it as its manifest does. Fails
     if the two drift apart."""
     mk = load(ROOT / ".claude-plugin" / "marketplace.json")
-    [entry] = mk["plugins"]
+    [entry] = [e for e in mk["plugins"] if e["name"] == "switchboard"]
     source = pinned_source(ROOT / ".claude-plugin" / "marketplace.json", "plugins/claude")
     assert (ROOT / source["path"]).resolve() == CLAUDE_PLUGIN.resolve()
     manifest = load(CLAUDE_PLUGIN / ".claude-plugin" / "plugin.json")
@@ -213,6 +210,7 @@ def test_the_marketplaces_serve_the_release_and_not_main() -> None:
     tag of another release."""
     for marketplace, folder in (
         (ROOT / ".claude-plugin" / "marketplace.json", "plugins/claude"),
+        (ROOT / ".claude-plugin" / "marketplace.json", "plugins/claude-second"),  # #1100
         (ROOT / ".agents" / "plugins" / "marketplace.json", "plugins/codex"),
     ):
         assert pinned_source(marketplace, folder)["ref"] == release_tag(), marketplace.name
@@ -230,8 +228,15 @@ def test_the_pinned_tag_holds_the_plugin_when_this_checkout_knows_it() -> None:
     ):
         source = pinned_source(marketplace, folder)
         shown = vcs(ROOT, "show", f"{source['ref']}:{folder}/{manifest}")
+        if shown is None and folder == "plugins/claude-second":
+            continue  # a new plugin (#1100) is in no tag until the release PR that moves the pin ships it
         assert shown is not None, f"{source['ref']} has no {folder}/{manifest}"
-        assert json.loads(shown)["name"] == load(marketplace)["plugins"][0]["name"]
+        name = next(
+            e["name"]
+            for e in load(marketplace)["plugins"]
+            if e["source"]["path"].removeprefix("./") == folder
+        )
+        assert json.loads(shown)["name"] == name
 
 
 # how .mcp.json starts the helper that makes the listener key (§49.11): a quoted path and a quoted argument
@@ -252,7 +257,7 @@ def test_the_claude_plugin_asks_for_the_server_and_an_optional_secret_token() ->
     assert cfg["server_url"]["required"] and not cfg["token"]["required"]
     assert cfg["token"]["sensitive"] is True and "sensitive" not in cfg["server_url"]
     servers = load(CLAUDE_PLUGIN / ".mcp.json")["mcpServers"]
-    assert list(servers) == ["switchboard", "switchboard-2"]
+    assert list(servers) == ["switchboard"]  # one server: a second one lives in its own plugin (#1100)
     server = servers["switchboard"]
     assert server["type"] == "http"
     assert server["url"] == "${user_config.server_url}" + PATH
@@ -262,33 +267,74 @@ def test_the_claude_plugin_asks_for_the_server_and_an_optional_secret_token() ->
     assert server["timeout"] == 1800000  # #558: measured 630 s and 1,230 s waits finish
 
 
-def test_the_claude_plugin_has_a_second_optional_slot_of_its_own() -> None:
-    """The second switchboard (#1082, §49.18): two settings, both optional so a person with one switchboard is
-    asked for nothing new, the token a secret as the first is; and its own MCP entry with its own address, its
-    own token header (never ``Authorization``, for the first's reason) and its own helper, which is told the
-    slot so its listener key is its own. The two entries share nothing: no setting, no header and no key.
-    Fails if the second slot is required, its token is not sensitive, it reads the first slot's settings or
-    the helper isn't given the slot."""
-    cfg = load(CLAUDE_PLUGIN / ".claude-plugin" / "plugin.json")["userConfig"]
-    assert list(cfg) == ["server_url", "token", "second_server_url", "second_token"]
+def test_the_second_slot_is_a_plugin_of_its_own_and_the_main_plugin_has_none_of_it() -> None:
+    """The second switchboard (#1082, §49.18) is its own plugin (#1100): Claude Code lists a plugin's MCP
+    server as failed when its URL setting is empty, and has no way to make a server optional, so a second
+    entry inside the main plugin showed a failed server to everyone who never set it. The main plugin declares
+    one server and
+    no second-slot setting; ``switchboard-second`` declares exactly the second slot's server and two settings:
+    the address (required, since installing the plugin means using it) and the token (a secret, optional: left
+    empty, Claude Code signs in through the browser), sent in ``X-Switchboard-Token`` and never in
+    ``Authorization`` (for the first's reason), with the helper told the slot so its listener key is its own.
+    Fails if the main plugin keeps any of the second slot, or the new one drifts from it."""
+    main = load(CLAUDE_PLUGIN / ".claude-plugin" / "plugin.json")
+    assert list(main["userConfig"]) == ["server_url", "token"]
+    assert list(load(CLAUDE_PLUGIN / ".mcp.json")["mcpServers"]) == ["switchboard"]
+    flat = json.dumps(load(CLAUDE_PLUGIN / "hooks" / "hooks.json"))
+    assert "switchboard-2" not in flat and "switchboard-second:" not in flat and " 2;" not in flat
+    second = load(SECOND_PLUGIN / ".claude-plugin" / "plugin.json")
+    assert second["name"] == "switchboard-second" and second["version"] == main["version"]
+    cfg = second["userConfig"]
+    assert list(cfg) == ["second_server_url", "second_token"]
     assert cfg["second_server_url"]["title"] == "Second switchboard server"
     assert cfg["second_token"]["title"] == "Second agent token"
-    assert not cfg["second_server_url"]["required"] and not cfg["second_token"]["required"]
+    assert cfg["second_server_url"]["required"] and not cfg["second_token"]["required"]
     assert cfg["second_token"]["sensitive"] is True and "sensitive" not in cfg["second_server_url"]
-    one, two = (load(CLAUDE_PLUGIN / ".mcp.json")["mcpServers"][n] for n in ("switchboard", "switchboard-2"))
-    assert two["type"] == "http" and two["timeout"] == one["timeout"]
+    servers = load(SECOND_PLUGIN / ".mcp.json")["mcpServers"]
+    assert list(servers) == ["switchboard-2"]
+    two = servers["switchboard-2"]
+    assert two["type"] == "http" and two["timeout"] == 1800000
     assert two["url"] == "${user_config.second_server_url}" + PATH
     assert two["headers"] == {"X-Switchboard-Token": "${user_config.second_token}"}
     assert two["headersHelper"] == HELPER_COMMAND_2
-    assert one["headersHelper"] == HELPER_COMMAND  # the first slot's is what it was
+
+
+def test_the_second_plugin_has_the_scripts_the_main_plugin_has() -> None:
+    """A plugin can only reach files under its own root, so ``switchboard-second`` carries copies of the
+    scripts its hooks and helper run. One copy plus a release step would be a second way a release can go
+    wrong, and the files change rarely, so the copies are kept identical and this test fails when they differ.
+    Fails if any script of ``bin/`` is missing from the second plugin or differs from the main plugin's."""
+    names = sorted(
+        p.relative_to(CLAUDE_PLUGIN / "bin").as_posix() for p in (CLAUDE_PLUGIN / "bin").rglob("*")
+    )
+    scripts = [n for n in names if (CLAUDE_PLUGIN / "bin" / n).is_file() and "meeting-host" not in n]
+    assert "listen" in scripts and "windows/session.ps1" in scripts and "headers.cmd" in scripts
+    for name in scripts:
+        a, b = CLAUDE_PLUGIN / "bin" / name, SECOND_PLUGIN / "bin" / name
+        assert b.is_file(), name
+        assert a.read_bytes() == b.read_bytes(), name
+        assert os.access(a, os.X_OK) == os.access(b, os.X_OK), name
+    extra = {p.relative_to(SECOND_PLUGIN / "bin").as_posix() for p in (SECOND_PLUGIN / "bin").rglob("*")}
+    assert {n for n in extra if (SECOND_PLUGIN / "bin" / n).is_file()} == set(scripts)
+
+
+def test_the_marketplace_lists_both_claude_plugins() -> None:
+    """The Claude Code marketplace installs the second slot's plugin from its own folder (#1100), pinned to
+    the release's tag like the main one. Fails if it is missing, points at the wrong folder or isn't
+    pinned."""
+    plugins = {p["name"]: p["source"] for p in load(ROOT / ".claude-plugin" / "marketplace.json")["plugins"]}
+    assert set(plugins) == {"switchboard", "switchboard-second"}
+    assert plugins["switchboard"]["path"] == "plugins/claude"
+    assert plugins["switchboard-second"]["path"] == "plugins/claude-second"
+    assert plugins["switchboard-second"]["ref"] == plugins["switchboard"]["ref"]
 
 
 SLOTS = {
     1: (SLOT_ONE, "mcp__plugin_switchboard_switchboard__.*", LISTEN_COMMAND, SESSION_COMMAND),
-    2: (SLOT_TWO, "mcp__plugin_switchboard_switchboard-2__.*", LISTEN_COMMAND_2, SESSION_COMMAND_2),
+    2: (SLOT_TWO, "mcp__plugin_switchboard-second_switchboard-2__.*", LISTEN_COMMAND_2, SESSION_COMMAND_2),
 }
 # every other tool: not either slot's own, so a switchboard hears the name of no tool of the other one
-OTHERS = "^(?!mcp__plugin_switchboard_switchboard(-2)?__)"
+OTHERS = "^(?!mcp__plugin_switchboard(-second)?_switchboard(-2)?__)"
 
 
 @pytest.mark.parametrize("slot", [1, 2])
@@ -389,7 +435,7 @@ def second_slot_can_fire_without_its_tools(event: str, group: dict[str, Any]) ->
 
 def test_the_second_slot_has_no_mcp_tool_hook_that_can_fire_while_it_is_unset() -> None:
     """Claude Code's mcp_tool hook can only report a failure (there is no quiet setting), so one aimed at
-    the unset second entry shows "MCP server 'plugin:switchboard:switchboard-2' not connected" on every
+    the unset second entry shows "MCP server 'plugin:switchboard-second:switchboard-2' not connected" on every
     event that fires without it, which a maintainer saw on screen (#1082). Every mcp_tool hook aimed at the
     second entry must be on a tool event matched to the second slot's own tools, which can't run unless it
     is set. Fails at UserPromptSubmit, Notification and the every-other-tool PostToolUse groups."""
@@ -418,7 +464,8 @@ def test_a_tool_of_one_switchboard_is_reported_to_that_one_only() -> None:
     passes from one switchboard to the other, which matters when one is inside a company network (#1082).
     Matched as Claude Code matches (a regular expression searched in the tool's name). Fails if a second-slot
     tool matches the first slot's hooks, or the reverse, or a Bash call misses either slot's."""
-    first, second = "mcp__plugin_switchboard_switchboard__say", "mcp__plugin_switchboard_switchboard-2__say"
+    first = "mcp__plugin_switchboard_switchboard__say"
+    second = "mcp__plugin_switchboard-second_switchboard-2__say"
     for event in ("PreToolUse", "PostToolUse", "PostToolUseFailure"):
         for slot, mine, theirs in ((1, first, second), (2, second, first)):
             hooks = claude_hooks(slot)[event]

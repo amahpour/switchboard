@@ -1,0 +1,23 @@
+{
+  "name": "switchboard-second",
+  "version": "1.22.0",
+  "description": "Join a second switchboard's rooms from the same Claude Code session as the switchboard plugin. Install it only if you use two switchboards: with the switchboard plugin alone, nothing is missing.",
+  "author": {"name": "switchboard"},
+  "homepage": "https://github.com/amahpour/switchboard",
+  "license": "MIT",
+  "userConfig": {
+    "second_server_url": {
+      "type": "string",
+      "title": "Second switchboard server",
+      "description": "A second switchboard's address, to join its rooms from this same session: https://sb2.example.com",
+      "required": true
+    },
+    "second_token": {
+      "type": "string",
+      "title": "Second agent token",
+      "description": "This device's agent token on the second switchboard. Leave it empty to sign in through the browser instead: in Claude Code, /mcp, then switchboard-2, then Authenticate.",
+      "sensitive": true,
+      "required": false
+    }
+  }
+}

@@ -389,7 +389,8 @@ def test_the_helpers_command_is_read_the_same_by_sh_and_cmd_exe() -> None:
     assert HELPER_COMMAND_2 == HELPER_COMMAND + " 2"
     servers = json.loads((CLAUDE_PLUGIN / ".mcp.json").read_text())["mcpServers"]
     assert servers["switchboard"]["headersHelper"] == HELPER_COMMAND
-    assert servers["switchboard-2"]["headersHelper"] == HELPER_COMMAND_2
+    second = json.loads((CLAUDE_PLUGIN.parent / "claude-second" / ".mcp.json").read_text())["mcpServers"]
+    assert second["switchboard-2"]["headersHelper"] == HELPER_COMMAND_2
 
 
 def test_headers_cmd_starts_the_powershell_helper_with_the_data_folder() -> None:

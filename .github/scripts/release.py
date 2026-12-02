@@ -90,6 +90,7 @@ PIN_FILES = (
 # each one to the release's own version (#841)
 PLUGIN_MANIFESTS = {
     "plugins/claude": "plugins/claude/.claude-plugin/plugin.json",
+    "plugins/claude-second": "plugins/claude-second/.claude-plugin/plugin.json",  # the second slot (#1100)
     "plugins/codex": "plugins/codex/.codex-plugin/plugin.json",
     "plugins/cursor": "plugins/cursor/.cursor-plugin/plugin.json",
     "plugins/devin": "plugins/devin/plugin.json",

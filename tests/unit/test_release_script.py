@@ -234,6 +234,7 @@ def test_a_release_pr_may_change_the_marketplaces() -> None:
     assert not rel.is_release_file("plugins/claude/hooks/hooks.json")  # a plugin's other files are not
     # the manifests are (#705): a release raises their version with the pin, and that is expected
     assert rel.is_release_file("plugins/claude/.claude-plugin/plugin.json")
+    assert rel.is_release_file("plugins/claude-second/.claude-plugin/plugin.json")  # #1100
     assert rel.is_release_file("plugins/codex/.codex-plugin/plugin.json")
     assert rel.is_release_file("plugins/cursor/.cursor-plugin/plugin.json")
     assert rel.is_release_file("plugins/devin/plugin.json")
@@ -309,6 +310,7 @@ def make_repo(tmp_path: Path) -> Path:
     )
     for folder, manifest, version in (
         ("claude", ".claude-plugin", "1.2.9"),
+        ("claude-second", ".claude-plugin", "1.2.9"),  # the second switchboard's plugin (#1100)
         ("codex", ".codex-plugin", "0.8.4"),
         ("cursor", ".cursor-plugin", "0.3.8"),
         ("devin", "", "0.1.0"),
@@ -707,6 +709,7 @@ def test_a_release_sets_every_plugin_to_the_releases_version_changed_or_not(tmp_
     assert rel.release(repo, tmp_path / "notes.md", "2026-09-30") == "0.4.1"
     for folder, manifest in (
         ("claude", ".claude-plugin/plugin.json"),
+        ("claude-second", ".claude-plugin/plugin.json"),  # #1100
         ("codex", ".codex-plugin/plugin.json"),
         ("cursor", ".cursor-plugin/plugin.json"),
         ("devin", "plugin.json"),  # #887: Devin's hook reads its version from here
@@ -752,3 +755,21 @@ def test_the_install_docs_carry_no_pin_a_release_would_move() -> None:
     for rel_path in ("README.md", "docs/INSTALL.md"):
         text = (rel.ROOT / rel_path).read_text()
         assert rel.update_pins(text, "9.9.9") == text, rel_path
+
+
+def test_a_release_pins_and_stamps_both_claude_plugins() -> None:
+    """The Claude Code marketplace lists two plugins, the second switchboard's among them (#1100), and a
+    release moves both `ref`s and sets both manifests' version, or the second plugin would stay on the last
+    release. Runs on this repository's own files. Fails if the new plugin is missing from the release's
+    manifest table, or a marketplace entry isn't moved."""
+    root = Path(__file__).resolve().parents[2]
+    text = (root / ".claude-plugin" / "marketplace.json").read_text()
+    plugins = json.loads(rel.pin_marketplace(text, "9.9.9"))["plugins"]
+    assert {p["name"]: p["source"]["ref"] for p in plugins} == {
+        "switchboard": "v9.9.9",
+        "switchboard-second": "v9.9.9",
+    }
+    assert "plugins/claude-second" in rel.PLUGIN_MANIFESTS
+    for folder in ("claude", "claude-second"):
+        manifest = (root / rel.PLUGIN_MANIFESTS[f"plugins/{folder}"]).read_text()
+        assert json.loads(rel.stamp_plugin(manifest, "9.9.9"))["version"] == "9.9.9", folder

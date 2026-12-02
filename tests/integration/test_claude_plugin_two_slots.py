@@ -24,6 +24,7 @@ from test_agent_plugins import (  # noqa: F401  (impl is a fixture)
     CURRENT_IMPL,
     HELPER_COMMAND_2,
     REFUSED,
+    SECOND_PLUGIN,
     SESSION_1,
     Stub,
     impl,
@@ -54,7 +55,7 @@ def tag2(stub: Stub) -> str:
     """The same for the second slot: the switchboard-2 tools."""
     return (
         f"[second switchboard {host_of(stub)}: answer with the switchboard-2 tools "
-        "(mcp__plugin_switchboard_switchboard-2__say and the rest)]"
+        "(mcp__plugin_switchboard-second_switchboard-2__say and the rest)]"
     )
 
 
@@ -70,6 +71,7 @@ def run_script(
     round_s: int = 10,
     source: str = "",
     timeout: int = 60,
+    plugin: Path = CLAUDE_PLUGIN,
 ) -> subprocess.CompletedProcess[str]:
     """``bin/listen`` or ``bin/session`` for a slot, as Claude Code runs it: the hook's input on stdin, each
     configured slot's settings in ``CLAUDE_PLUGIN_OPTION_*`` (``first`` and ``second`` are an address and a
@@ -84,11 +86,13 @@ def run_script(
         env["CLAUDE_PLUGIN_DATA"] = str(data)
         env["CURL_HOME"] = str(data)  # so a developer's own curl configuration never reaches the script
     hook = json.dumps({"session_id": session, "hook_event_name": event, "source": source, "cwd": "/x/y"})
-    argv, throwaway = script_run(name, env)
+    argv, throwaway = script_run(name, env, plugin)
     if slot == 2:
         argv = [*argv, "2"]
     try:
-        return subprocess.run(argv, input=hook, env=env, capture_output=True, text=True, timeout=timeout)
+        return subprocess.run(
+            argv, input=hook, env=env, capture_output=True, text=True, timeout=timeout, cwd=plugin
+        )
     finally:
         if throwaway is not None:
             shutil.rmtree(throwaway, ignore_errors=True)
@@ -371,3 +375,130 @@ def test_the_scripts_name_the_slots_files_apart_from_the_firsts() -> None:
     for needle in ("listening$n-$sid", "stopped$n-$sid", "ended$n-$sid", "listen$n.log", "listener-key2-"):
         assert needle in text, needle
     assert re.search(r"^case \$\{1:-\} in 2\) n=2 ;; \*\) n= ;; esac", text, re.M)
+
+
+def second_alone(**kw: object) -> subprocess.CompletedProcess[str]:
+    """``switchboard-second``'s own script, run as Claude Code runs it: from that plugin's directory, with the
+    slot as its argument and only the second slot's settings, because the first plugin's are not set in it."""
+    return run_script("listen", 2, plugin=SECOND_PLUGIN, **kw)  # type: ignore[arg-type]
+
+
+@pytest.mark.usefixtures("impl")
+def test_the_second_plugin_alone_labels_its_wake_and_talks_to_its_own_server_only(tmp_path: Path) -> None:
+    """``plugins/claude-second`` as it ships: its scripts, its own data folder, only the second slot's
+    settings and no first address at all. Its wake is the server's message after the line naming the second
+    switchboard and its tools, and a refused token's notice starts with that line too; its requests go to the
+    second server only, with slot 2's token and the session. Fails if the label is only given when the first
+    slot's address is also set (the wake then reads as a plain ``[switchboard]``, and the agent answers with
+    the first plugin's tools: the live bug of #1082, which the tests of the main plugin with both slots set
+    in one process cannot see)."""
+    note = "[switchboard] bob in #deploy: @claude-1 the build is green"
+    b = Stub([(200, note)])
+    refused = Stub([(401, REFUSED)])
+    try:
+        r = second_alone(second=(b.url, TOKEN_2), data=tmp_path)
+        assert r.returncode == 2, r
+        assert r.stderr.splitlines() == [tag2(b), note], r.stderr
+        assert sent(b, "Authorization") == [f"Bearer {TOKEN_2}"]
+        assert sent(b, "X-Switchboard-Session") == [SESSION_1]
+        assert [(m, path) for m, path, _, _ in b.requests] == [("POST", "/mcp/listen")]
+        other = tmp_path / "refused"
+        r = second_alone(second=(refused.url, TOKEN_2), data=other)
+        assert r.returncode == 2, r
+        assert r.stderr.startswith(f"{tag2(refused)} The listener for this session stopped"), r.stderr
+        assert "second agent token" in r.stderr and "listen2.log" in r.stderr
+    finally:
+        b.close()
+        refused.close()
+    # only the second slot's park file: no first-slot name, no log, no stopped marker after a wake
+    assert [p.name for p in tmp_path.iterdir() if p.name != "refused"] == [f"listening2-{SESSION_1}"]
+
+
+@pytest.mark.usefixtures("impl")
+def test_the_second_plugins_session_script_reports_to_its_server_with_its_token(tmp_path: Path) -> None:
+    """``switchboard-second``'s ``bin/session``, alone: the start and end of a session go to the second
+    server with the second token (setting ``second_server_url`` and ``second_token`` only). Fails if the
+    script of the second plugin reads the first slot's settings, which are not set there, and reports
+    nowhere."""
+    b = Stub([(200, "{}")])
+    try:
+        r = run_script(
+            "session", 2, plugin=SECOND_PLUGIN, second=(b.url, TOKEN_2), data=tmp_path, event="SessionEnd"
+        )
+        assert (r.returncode, r.stderr) == (0, ""), r
+    finally:
+        b.close()
+    assert [(m, p) for m, p, _, _ in b.requests] == [("POST", "/mcp/session")]
+    assert sent(b, "Authorization") == [f"Bearer {TOKEN_2}"]
+    assert json.loads(b.requests[0][3])["session_id"] == SESSION_1
+
+
+@pytest.mark.usefixtures("impl")
+def test_the_main_plugin_alone_wakes_with_the_message_alone(tmp_path: Path) -> None:
+    """``plugins/claude`` as it ships: from its own directory, only the first slot's settings, its own data
+    folder. A wake is the server's message and nothing before it, and only the first server is asked, with
+    the first token. Fails if the main plugin labels a wake (the person with one switchboard sees a new line
+    in every wake), or reads anything of the second slot."""
+    note = "[switchboard] bob in #deploy: @claude-1 ship it"
+    a = Stub([(200, note)])
+    try:
+        r = run_script("listen", 1, first=(a.url, TOKEN_1), data=tmp_path)
+    finally:
+        a.close()
+    assert (r.returncode, r.stderr) == (2, note), r
+    assert sent(a, "Authorization") == [f"Bearer {TOKEN_1}"]
+    assert [(m, path) for m, path, _, _ in a.requests] == [("POST", "/mcp/listen")]
+
+
+@pytest.mark.usefixtures("impl")
+def test_the_two_plugins_side_by_side_share_no_state(tmp_path: Path) -> None:
+    """Both plugins installed, each run as it ships: its own scripts, its own settings (the main plugin has
+    only the first slot's, the second only the second's) and its own ``CLAUDE_PLUGIN_DATA``. A message at the
+    second switchboard wakes the session with the second's label while the first plugin's listener keeps
+    waiting at its own server; ending the first plugin's listener (its UserPromptSubmit) does not touch the
+    second's state and the reverse; every file of each is in its own folder. Fails if either plugin's
+    listener, marker or log depends on the other's, or the wake of one is labelled like the other's."""
+    one_dir, two_dir = tmp_path / "main", tmp_path / "second"
+    a = Stub([None], release_reply=(409, ""))
+    b = Stub([None], release_reply=(200, "[switchboard] bob in #deploy: @claude-1 hi"))
+    try:
+        with ThreadPoolExecutor(2) as pool:
+            one = pool.submit(run_script, "listen", 1, first=(a.url, TOKEN_1), data=one_dir)
+            two = pool.submit(second_alone, second=(b.url, TOKEN_2), data=two_dir)
+            until(lambda: listens(a) and listens(b), timeout=30)
+            assert sent(a, "Authorization") == [f"Bearer {TOKEN_1}"]
+            assert sent(b, "Authorization") == [f"Bearer {TOKEN_2}"]
+            assert (one_dir / f"listening-{SESSION_1}").exists() and not (
+                one_dir / f"listening2-{SESSION_1}"
+            ).exists()
+            assert (two_dir / f"listening2-{SESSION_1}").exists() and not (
+                two_dir / f"listening-{SESSION_1}"
+            ).exists()
+            # the first plugin's prompt hook ends its own listener and leaves the second's state alone
+            ended = run_script("listen", 1, first=(a.url, TOKEN_1), data=one_dir, event="UserPromptSubmit")
+            assert (ended.returncode, ended.stderr) == (0, ""), ended
+            assert not (one_dir / f"listening-{SESSION_1}").exists()
+            assert (two_dir / f"listening2-{SESSION_1}").exists() and not two.done()
+            b.release.set()  # a message at the second switchboard wakes the session, labelled
+            woke = two.result(60)
+            r = one.result(60)
+    finally:
+        a.close()
+        b.close()
+    assert (r.returncode, r.stderr) == (0, ""), r  # the first plugin's listener ended quietly
+    assert woke.returncode == 2, woke
+    assert woke.stderr.splitlines() == [tag2(b), "[switchboard] bob in #deploy: @claude-1 hi"]
+    # nothing of the second plugin in the first's folder
+    assert [p.name for p in one_dir.iterdir()] == []
+
+
+def test_both_implementations_label_a_second_plugin_wake_without_the_first_address() -> None:
+    """The label is given when the other slot's address is set *or* the script is the second slot's, in the
+    ``sh`` and the PowerShell listener of both plugins (where ``pwsh`` isn't installed this is the check that
+    runs). Fails if either implementation drops the second-slot clause: the second plugin, which never has
+    the first's address, would then wake the session with a plain ``[switchboard]`` (#1100, #1082)."""
+    for plugin in (CLAUDE_PLUGIN, SECOND_PLUGIN):
+        sh = (plugin / "bin" / "listen").read_text()
+        ps = (plugin / "bin" / "windows" / "listen.ps1").read_text()
+        assert 'if [ -n "$other" ] || [ -n "$n" ]; then' in sh, plugin
+        assert "if ($other -or $n) { $label =" in ps, plugin
