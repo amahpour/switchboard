@@ -22,7 +22,7 @@ The rules are in [CLAUDE.md](../../../CLAUDE.md); this is the order of work. It 
    | CLI output | `uv run python docs/media/cli_shots.py --out <dir>` for the previews |
    | `deploy/` (the image's `deploy/image/Dockerfile`) | `uv run pytest -m image tests/image` (Docker) |
    | `plugins/<harness>/`, `adapters/https.py`, hook replies, delivery to a harness | that harness's live test, `SWITCHBOARD_LIVE=<harness> uv run pytest -m live tests/live/test_live_<harness>.py -s -q`: it runs the real CLI against a throwaway broker, costs a few cents and needs the CLI logged in ([CONTRIBUTING.md](../../../CONTRIBUTING.md)); put its `LIVE RESULTS` in the pull request |
-   | timing, processes or sockets in a test | that test 20 times alone: `for i in $(seq 20); do uv run pytest -q -p no:cacheprovider <test> \|\| break; done` |
+   | timing, processes or sockets in a test | `uv run python scripts/stress.py`, the same selection and runs as CI's `stress` job (30 alone, 30 together under load, shuffled, browser tests on SQLite and Postgres); through the suite lock like any suite. CI runs it on the pull request, so a new flaky test fails there; put its result in the pull request. It replaces a pasted 20-run loop |
 
    On a machine other agents share, one suite at a time: take the lock and cap the workers before any of these ([CONTRIBUTING.md](../../../CONTRIBUTING.md), "Sharing a machine"). Several `-n auto` runs at once can freeze the machine.
 
