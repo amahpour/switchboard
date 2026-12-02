@@ -24,14 +24,25 @@ function flush() {
   const changed = cleaned.filter(e => known.get(e.id) !== sig(e));
   dirty = false;
   if (!changed.length) return;
+  // An element counts as sent once it is posted, not before: if anything between throws, nothing is marked, and the
+  // next flush offers it again (#1103).
+  try {
+    fullScene = rules.merge(fullScene, changed);
+    post('change', { elements: changed });
+  } catch {
+    dirty = true;
+    post('error', { text: 'The drawing could not be sent.' });
+    return;
+  }
   changed.forEach(e => { known.set(e.id, sig(e)); sent.set(e.id, e.version); });
-  fullScene = rules.merge(fullScene, changed);
-  post('change', { elements: changed });
 }
-function apply(elements, held = new Set()) {
+// `redraw` draws the frame's own copy again (a font arrived, a step is shown): that copy holds what the person has
+// drawn and the broker has not been sent, so it says nothing about what the broker has, and `known` is left as it is.
+// It was rebuilt from that copy, which marked a text typed since the last flush as sent (#1103).
+function apply(elements, held = new Set(), redraw = false) {
   applying = true;
   const before = known;
-  known = new Map(elements.map(e => [e.id, sig(e)]));
+  if (!redraw) known = new Map(elements.map(e => [e.id, sig(e)]));
   // Restore the full stored scene, not a skeleton conversion of new shapes in isolation.
   // This preserves both arrow bindings and the existing targets' exact dimensions.
   // Only what changed since it was last sent or received is merged in: a shape that was sent, was not kept
@@ -39,7 +50,7 @@ function apply(elements, held = new Set()) {
   // `held` is what was sent and is not in this copy at that version: the frame's own copy of it stays (#937).
   const live = dirty || held.size ? rules.batch(api.getSceneElementsIncludingDeleted(), true) || [] : [];
   const local = live.filter(e => held.has(e.id) || (dirty && before.get(e.id) !== sig(e)));
-  live.forEach(e => { if (held.has(e.id) && before.get(e.id) === sig(e)) known.set(e.id, sig(e)); });
+  if (!redraw) live.forEach(e => { if (held.has(e.id) && before.get(e.id) === sig(e)) known.set(e.id, sig(e)); });
   const scene = local.length ? rules.merge(elements, local) : elements;
   fullScene = scene;
   const shown = playing ? scene.filter(e => e.id === playing || e.frameId === playing) : scene;
@@ -74,13 +85,16 @@ window.addEventListener('message', async ev => {
       }
     }
     apply(elements, held);
+  } else if (m.session === session && m.room === room && m.action === 'refused' && Array.isArray(m.ids)) {
+    // The page refused a change this frame had counted as sent: it is not sent, so it is offered again with the next change.
+    for (const id of m.ids) if (typeof id === 'string') { known.delete(id); sent.delete(id); }
   } else if (m.session === session && m.action === 'theme') {
     api.updateScene({ appState: { theme: m.dark === true ? 'dark' : 'light' } });
   } else if (m.session === session && m.room === room && m.action === 'present' && (m.id === null || (typeof m.id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(m.id)))) {
     if (!playing) { flush(); fullScene = rules.batch(api.getSceneElementsIncludingDeleted(), true) || fullScene; }
     dirty = false; playing = m.id;
     api.updateScene({ appState: { viewModeEnabled: !!playing, selectedElementIds: {} } });
-    apply(fullScene);
+    apply(fullScene, new Set(), true);
     api.scrollToContent(undefined, { fitToViewport: true, viewportZoomFactor: 0.85, maxZoom: 8 });
   } else if (m.session === session && m.room === room && m.action === 'convert' && typeof m.request === 'string' && /^[0-9a-f]{32}$/.test(m.request)) {
     try {
@@ -106,11 +120,11 @@ document.addEventListener('pointerup', () => { pointer = false; timer = setTimeo
 // editor typing into nothing (#1092). It is redrawn, with whatever was typed, once the editor closes.
 let refit = false;
 const editing = () => !!(api && api.getAppState().editingTextElement);
-document.fonts.addEventListener('loadingdone', () => { if (!api || !session) return; if (editing()) refit = true; else apply(fullScene); });
+document.fonts.addEventListener('loadingdone', () => { if (!api || !session) return; if (editing()) refit = true; else apply(fullScene, new Set(), true); });
 createRoot(document.getElementById('board-root')).render(
   <Excalidraw langCode="en" aiEnabled={false} excalidrawAPI={value => { api = value; window.sbBoard = { api, flush }; post('ready'); }}
     initialData={{ appState: { currentItemFontFamily: 1 }, elements: [] }}
-    onChange={() => { if (refit && !editing()) { refit = false; apply(fullScene); } if (!applying && dirty) { clearTimeout(timer); timer = setTimeout(flush, 250); } }}
+    onChange={() => { if (refit && !editing()) { refit = false; apply(fullScene, new Set(), true); } if (!applying && dirty) { clearTimeout(timer); timer = setTimeout(flush, 250); } }}
     onLinkOpen={(_e, ev) => ev.preventDefault()}
     onPaste={() => false}
     UIOptions={{ tools: { image: false }, canvasActions: { loadScene: false, saveToActiveFile: false, export: false, saveAsImage: false, changeViewBackgroundColor: false, toggleTheme: false, clearCanvas: false } }}>

@@ -95,9 +95,15 @@
     if (m.action === 'navigate' && Object.keys(m).length === 5 && ['ArrowRight','ArrowLeft','Escape'].includes(m.key)) { navigate(m.key);
     } else if (m.action === 'change' && Object.keys(m).every(k => ['t', 'action', 'session', 'room', 'elements'].includes(k))) {
       const elements = rules.batch(m.elements);
-      if (!elements || !elements.length) return;
-      const merged = rules.batch(rules.merge(cache.get(current) || [], elements), true);
-      if (!merged) return;
+      const merged = elements && elements.length ? rules.batch(rules.merge(cache.get(current) || [], elements), true) : null;
+      if (!merged) {
+        // The frame has counted this batch as sent. A refusal is told to it, so it offers the elements again, and to
+        // the person, who is not left looking at a drawing that is not stored (#1103). An empty batch says nothing.
+        if (elements && !elements.length) return;
+        post('refused', { ids: Array.isArray(m.elements) ? m.elements.map(e => e && e.id).filter(id => typeof id === 'string').slice(0, 1500) : [] });
+        options.status.textContent = 'This change could not be saved.';
+        return;
+      }
       const waiting = unsent.get(current);
       const batch = waiting ? rules.batch(rules.merge(Array.from(waiting.values()), elements), true) || elements : elements;
       if (options.send(current, batch)) { cache.set(current, merged); unsent.delete(current); }

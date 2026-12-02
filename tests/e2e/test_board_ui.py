@@ -1002,3 +1002,78 @@ def test_a_secret_typed_while_the_socket_is_down_ends_redacted_when_it_comes_bac
     assert token not in stored and "[redacted: github token]" in stored, stored[:3000]
     scene = board_frame.evaluate("JSON.stringify(window.sbBoard.api.getSceneElementsIncludingDeleted())")
     assert token not in scene and "aB3aB3" not in scene, evidence.describe()
+
+
+def test_text_typed_after_a_board_copy_and_a_font_redraw_is_still_sent(
+    ui: UI,  # noqa: F811
+    world: UIWorld,  # noqa: F811
+) -> None:
+    """#1103, the order that lost a typed secret about one run in forty: the frame sends a text mid-typing, the
+    broker's copy comes back while the editor is open and more is typed (the frame merges that into its own copy),
+    a font arrives, and the redraw after Escape rebuilt what the frame had "sent" from its own copy, so the text
+    typed since the last flush counted as sent and was never offered. Each step is made here by hand, not
+    waited for. Fails if the final text never reaches the broker."""
+    room = "board-redraw-order"
+    world.create_room(room)
+    page = ui.open(room)
+    frame = open_board(page)
+    board_frame = next(f for f in page.frames if f.url.endswith("/board"))
+    frame.locator("label").filter(has=frame.locator('[data-testid="toolbar-text"]')).click()
+    box = page.locator("#whiteboard-host iframe").bounding_box()
+    assert box is not None
+    page.mouse.click(box["x"] + box["width"] * 0.3, box["y"] + box["height"] * 0.4)
+    page.keyboard.insert_text("alpha")
+    board_frame.evaluate("() => window.sbBoard.flush()")
+    first = wait_stored(world, room, lambda els: any(e.get("type") == "text" for e in els), "no text")
+    page.keyboard.insert_text(" beta gamma")  # not flushed yet: the frame's copy is ahead of the broker's
+    # the broker's board arrives (the page hands the frame what it has stored) while the editor is open
+    page.evaluate("([room, els]) => window.SBWhiteboard.receive(room, els, true)", ["#" + room, first])
+    board_frame.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+    # a font arrives while the editor is open, and is drawn when it closes
+    board_frame.evaluate("() => document.fonts.dispatchEvent(new Event('loadingdone'))")
+    page.keyboard.press("Escape")
+    wait_js(board_frame, "() => window.sbBoard.api.getAppState().editingTextElement === null")
+    board_frame.evaluate("() => window.sbBoard.flush()")
+    wait_stored(
+        world,
+        room,
+        lambda els: any(e.get("type") == "text" and e.get("originalText") == "alpha beta gamma" for e in els),
+        "the closed text never arrived",
+    )
+
+
+def test_a_change_the_page_refuses_is_told_to_the_person_and_offered_again(
+    ui: UI,  # noqa: F811
+    world: UIWorld,  # noqa: F811
+) -> None:
+    """#1103: the page can refuse a batch the frame already counted as sent (its strict write check is stricter than
+    the frame's own cleaning), and it said nothing, so the frame never offered the shapes again and the person
+    kept looking at a drawing the broker never got. The page now tells the person and the frame, and the frame
+    offers the shapes again with the next change. The refusal is made here by the page's own rule object, once.
+    Fails if the status stays "Live", or the rectangle never reaches the broker."""
+    room = "board-refused"
+    world.create_room(room)
+    page = ui.open(room)
+    page.context.add_init_script(RECORD_FRAME_CHANGES)
+    page.reload()
+    frame = open_board(page)
+    board_frame = next(f for f in page.frames if f.url.endswith("/board"))
+    page.evaluate(
+        """() => { const rules = window.SBBoardRules, batch = rules.batch; let refused = false;
+          rules.batch = (raw, load) => { if (!load && !refused && Array.isArray(raw) && raw.length) { refused = true; return null; }
+            return batch(raw, load); }; }"""
+    )
+    frame.locator("label").filter(has=frame.locator('[data-testid="toolbar-rectangle"]')).click()
+    box = page.locator("#whiteboard-host iframe").bounding_box()
+    assert box is not None
+    x, y = box["x"] + box["width"] * 0.3, box["y"] + box["height"] * 0.4
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x + 120, y + 80, steps=4)
+    page.mouse.up()
+    wait_js(page, "() => window.__changes.length > 0")
+    expect(page.locator("#whiteboard-status")).to_have_text("This change could not be saved.")
+    assert not any(e.get("type") == "rectangle" for e in stored_elements(world, room))
+    # the next change, of anything, offers the refused rectangle again
+    board_frame.evaluate("() => { document.dispatchEvent(new KeyboardEvent('keydown')); window.sbBoard.flush(); }")
+    wait_stored(world, room, lambda els: any(e.get("type") == "rectangle" for e in els), "the rectangle never arrived")

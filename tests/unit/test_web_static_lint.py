@@ -431,9 +431,9 @@ BOARD_ASSETS = {
     "vendor/board/Assistant-SemiBold-CZ5MX6FK.woff2": (
         "bba47a7d1b185a4a2e0d265ec82aeac5dbc2dc9cb0f482a2ff57cbdfe4e5045d"
     ),
-    "vendor/board/NOTICE": ("8c7976524b708134bb074c701c255225817f785f9ee043da609564def7b2541e"),
+    "vendor/board/NOTICE": ("b11f806b215432e791d58ee72f2b89e36f5a3684d0f1b161eb1acecd0fb5dbc1"),
     "vendor/board/board.css": ("03c329f17085043b2602f5f121484d8f7944fd3c4d87d77d0c428043583a733b"),
-    "vendor/board/board.js": ("01fa3a1ae2aeb4a8867e175a062355aef732d2fdba80e9346881debb67b10899"),
+    "vendor/board/board.js": ("1d7d81a140b431c61c92e806d11f4b114212124e40edeb65d1d0bf2936623088"),
     "vendor/board/chunks/chunk-75JZFLYL.js": (
         "c5863582ed60da3f54e232abf8544aee02efab2fa8c87525e95d0120d902750a"
     ),
@@ -609,11 +609,13 @@ def test_the_board_frame_keeps_what_it_sent_until_a_copy_shows_it() -> None:
     board, or if the app sends the message without `full`. The behavior is `tests/e2e/test_board_ui.py`'s."""
     source = (STATIC.parents[3] / "scripts" / "board" / "frame.jsx").read_text()
     assert "sent.set(e.id, e.version)" in source
+    # sent only once posted (#1103): the marking comes after the post
+    assert source.index("post('change', { elements: changed })") < source.index("sent.set(e.id, e.version)")
     assert "typeof m.full !== 'boolean'" in source
     assert "if (m.full) sent.clear();" in source
     bundle = (STATIC / "vendor/board/board.js").read_text()
     # the minifier's names change with every build, so the bundle is read with a pattern, not a name
-    recorded = re.search(r"\b(\w+)\.set\((\w+)\.id,\2\.version\)\}\),", bundle)
+    recorded = re.search(r"\b(\w+)\.set\((\w+)\.id,\2\.version\)\}\)", bundle)
     assert recorded is not None, "the frame records the version of each element it sends"
     assert re.search(r'typeof \w+\.full!="boolean"', bundle)
     assert re.search(r"if\(\w+\.full\)" + re.escape(recorded.group(1)) + r"\.clear\(\);", bundle)
