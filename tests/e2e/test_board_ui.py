@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 from playwright.sync_api import Page, expect
-from test_web_ui import PHONE, UI, no_horizontal_scroll, tap_more, ui, world  # noqa: F401
+from test_web_ui import PHONE, UI, open_room, no_horizontal_scroll, tap_more, ui, world  # noqa: F401
 from ui_world import UIWorld, wait_js
 
 pytestmark = pytest.mark.e2e
@@ -355,7 +355,14 @@ def wait_with_evidence(frame: Any, evidence: BoardEvidence, expression: str) -> 
     try:
         wait_js(frame, expression)
     except Exception as exc:
-        raise AssertionError(f"{exc}\n{evidence.describe()}") from exc
+        try:
+            live = frame.evaluate(
+                "() => window.sbBoard.api.getSceneElementsIncludingDeleted().map(e => [e.id, e.version, e.type === 'text' ? e.originalText.length : null, e.isDeleted])"
+                " .concat([[String(window.sbBoard.api.getAppState().editingTextElement && window.sbBoard.api.getAppState().editingTextElement.id)]])"
+            )
+        except Exception as inner:
+            live = f"unreadable: {inner}"
+        raise AssertionError(f"{exc}\nframe scene now (id, version, text length, deleted): {live}\n{evidence.describe()}") from exc
 
 
 def test_a_secret_a_person_types_is_cut_out_and_the_drawing_tab_shows_the_committed_text(
@@ -370,8 +377,11 @@ def test_a_secret_a_person_types_is_cut_out_and_the_drawing_tab_shows_the_commit
     read) still holds it after the broker's reply."""
     room = "board-secret"
     world.create_room(room)
-    page = ui.open(room)
-    evidence = BoardEvidence(page)
+    page = ui.context().new_page()
+    evidence = BoardEvidence(page)  # before the first load: its recorders are init scripts
+    page.goto(world.broker.login_url())
+    expect(page.locator("#st-conn")).to_have_text("Connected")
+    open_room(page, room)
     frame = open_board(page)
     board_frame = next(f for f in page.frames if f.url.endswith("/board"))
     token = "ghp" + "_" + "aB3" * 12
@@ -861,3 +871,134 @@ def test_a_board_near_the_limits_opens_with_its_text_from_the_built_bundle(
         "() => window.sbBoard.api.getSceneElements().map(e => [e.text.length, e.originalText.length])"
     )
     assert shown == [[1500, 1400]], shown
+
+
+# Counts the page's sockets and lets a test close them, so the page's socket can be down at the frame's flush (#1103).
+TRACK_SOCKETS = """(() => { if (location.pathname === '/board') return;
+          const Native = window.WebSocket; window.__sockets = [];
+          window.WebSocket = function (...args) { const s = new Native(...args); window.__sockets.push(s); return s; };
+          window.WebSocket.prototype = Native.prototype;
+          for (const k of ['CONNECTING', 'OPEN', 'CLOSING', 'CLOSED']) window.WebSocket[k] = Native[k];
+        })();"""
+
+
+class SocketGate:
+    """Closes the page's socket and keeps it closed: the page asks /api/me before it reconnects, and that answer
+    is held until `release`, so "the socket is down" is a state the test sets, not a moment it hopes for."""
+
+    def __init__(self, page: Page) -> None:
+        self.page = page
+        self.closed = False
+        self.held: list[Any] = []
+        page.route("**/api/me", self._route)
+
+    def _route(self, route: Any) -> None:
+        if self.closed:
+            self.held.append(route)
+        else:
+            route.continue_()
+
+    def close(self) -> None:
+        self.closed = True
+        self.page.evaluate("() => window.__sockets.forEach(s => s.close())")
+        expect(self.page.locator("#banner-offline")).to_be_visible()
+
+    def release(self) -> None:
+        self.closed = False
+        for route in self.held:
+            route.continue_()
+        self.held.clear()
+        expect(self.page.locator("#banner-offline")).to_be_hidden()
+
+
+def stored_elements(world: UIWorld, room: str) -> list[dict[str, Any]]:
+    b = world.broker
+    _, elements = b.on_loop(lambda: b.state.store.board_load(b.state.store.get_room("#" + room).id))
+    return list(elements)
+
+
+def wait_stored(world: UIWorld, room: str, ok: Any, what: str) -> list[dict[str, Any]]:
+    """A bounded poll of the store (the broker has no event for "stored"), not a wait for "by now"."""
+    deadline = time.monotonic() + 15
+    elements = stored_elements(world, room)
+    while not ok(elements) and time.monotonic() < deadline:
+        time.sleep(0.05)
+        elements = stored_elements(world, room)
+    assert ok(elements), f"{what}: {elements}"
+    return elements
+
+
+def test_a_shape_drawn_while_the_socket_is_down_reaches_the_broker_when_it_comes_back(
+    ui: UI,  # noqa: F811
+    world: UIWorld,  # noqa: F811
+) -> None:
+    """The frame counts a change as sent before the page tries to send it, and the page dropped a batch it could
+    not send (#1103): the shape stayed on the person's screen, never reached the broker, and was never offered
+    again. Here the socket is closed and held closed, a rectangle is drawn and flushed, and then the socket
+    comes back. Fails if the broker never stores the rectangle, or the tab stops showing it."""
+    room = "board-offline-shape"
+    world.create_room(room)
+    page = ui.open(room)
+    page.context.add_init_script(TRACK_SOCKETS)
+    page.reload()
+    gate = SocketGate(page)
+    frame = open_board(page)
+    board_frame = next(f for f in page.frames if f.url.endswith("/board"))
+    gate.close()
+    frame.locator("label").filter(has=frame.locator('[data-testid="toolbar-rectangle"]')).click()
+    box = page.locator("#whiteboard-host iframe").bounding_box()
+    assert box is not None
+    x, y = box["x"] + box["width"] * 0.3, box["y"] + box["height"] * 0.4
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x + 120, y + 80, steps=4)
+    page.mouse.up()
+    wait_js(board_frame, "() => window.sbBoard.api.getSceneElements().some(e => e.type === 'rectangle')")
+    board_frame.evaluate("() => window.sbBoard.flush()")
+    expect(page.locator("#whiteboard-status")).to_have_text("Disconnected. Reconnect before drawing.")
+    assert not any(e.get("type") == "rectangle" for e in stored_elements(world, room))
+    gate.release()
+    wait_stored(world, room, lambda els: any(e.get("type") == "rectangle" for e in els), "no rectangle")
+    expect(page.locator("#whiteboard-status")).to_contain_text("Live")
+    wait_js(board_frame, "() => window.sbBoard.api.getSceneElements().some(e => e.type === 'rectangle')")
+
+
+def test_a_secret_typed_while_the_socket_is_down_ends_redacted_when_it_comes_back(
+    ui: UI,  # noqa: F811
+    world: UIWorld,  # noqa: F811
+) -> None:
+    """The board secret test with the socket down at the flush (#1103): the text is sent only after the socket is
+    back, and the broker's redacted copy then replaces the person's. Fails if the broker never gets the text,
+    which leaves the tab showing the secret and nothing stored."""
+    room = "board-offline-secret"
+    world.create_room(room)
+    page = ui.open(room)
+    page.context.add_init_script(TRACK_SOCKETS)
+    page.reload()
+    gate = SocketGate(page)
+    evidence = BoardEvidence(page)
+    frame = open_board(page)
+    board_frame = next(f for f in page.frames if f.url.endswith("/board"))
+    token = "ghp" + "_" + "aB3" * 12
+    gate.close()
+    frame.locator("label").filter(has=frame.locator('[data-testid="toolbar-text"]')).click()
+    box = page.locator("#whiteboard-host iframe").bounding_box()
+    assert box is not None
+    page.mouse.click(box["x"] + box["width"] * 0.3, box["y"] + box["height"] * 0.4)
+    page.keyboard.type("x" * 170 + " " + token)
+    page.keyboard.press("Escape")
+    wait_js(board_frame, "() => window.sbBoard.api.getAppState().editingTextElement === null")
+    board_frame.evaluate("() => window.sbBoard.flush()")
+    expect(page.locator("#whiteboard-status")).to_have_text("Disconnected. Reconnect before drawing.")
+    assert not any(e.get("type") == "text" for e in stored_elements(world, room))
+    gate.release()
+    wait_with_evidence(
+        board_frame,
+        evidence,
+        "() => window.sbBoard.api.getAppState().editingTextElement === null && window.sbBoard.api"
+        ".getSceneElements().some(e => e.type === 'text' && e.originalText.includes('[redacted'))",
+    )
+    stored = str(stored_elements(world, room))
+    assert token not in stored and "[redacted: github token]" in stored, stored[:3000]
+    scene = board_frame.evaluate("JSON.stringify(window.sbBoard.api.getSceneElementsIncludingDeleted())")
+    assert token not in scene and "aB3aB3" not in scene, evidence.describe()

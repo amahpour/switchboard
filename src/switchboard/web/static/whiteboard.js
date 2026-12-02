@@ -8,6 +8,10 @@
   const seqs = new Map(); // room -> the board's seq in the last frame from the broker
   const waiting = new Map(); // room -> an image task that came before the broker's frames caught up to it
   const pendingImages = new Set();
+  // room -> what the page could not send because its socket was down, by element id, newest version winning. The
+  // frame has already counted these as sent and will not offer them again, so they wait here until the socket is back
+  // and the broker's board has landed, and go out then (#1103).
+  const unsent = new Map();
   let playing = false, selected = null;
   const el = id => document.getElementById('whiteboard-' + id);
   // Match the summary's round-to-even row grouping, including negative coordinates and half rows.
@@ -94,8 +98,15 @@
       if (!elements || !elements.length) return;
       const merged = rules.batch(rules.merge(cache.get(current) || [], elements), true);
       if (!merged) return;
-      if (options.send(current, elements)) cache.set(current, merged);
-      else options.status.textContent = 'Disconnected. Reconnect before drawing.';
+      const waiting = unsent.get(current);
+      const batch = waiting ? rules.batch(rules.merge(Array.from(waiting.values()), elements), true) || elements : elements;
+      if (options.send(current, batch)) { cache.set(current, merged); unsent.delete(current); }
+      else {
+        const held = waiting || new Map();
+        for (const e of batch) held.set(e.id, e);
+        unsent.set(current, held);
+        options.status.textContent = 'Disconnected. Reconnect before drawing.';
+      }
     } else if (m.action === 'rendered' && Object.keys(m).length === 4) {
       reveal(false);
       const count = (cache.get(current) || []).filter(e => !e.isDeleted).length;
@@ -145,9 +156,14 @@
       if (held && (seqs.get(room) || 0) >= held.seq) { waiting.delete(room); if (pendingImages.has(held.id)) exportCommitted(room, held.id); }
       const merged = rules.batch(full ? elements : rules.adopt(cache.get(room) || [], elements), true);
       if (!merged) return;
-      cache.set(room, merged);
+      // What this tab drew while its socket was down is not in the broker's board, and the frame will not offer it
+      // again: keep it on the screen, and send it now that the broker is talking to this tab again (#1103).
+      const offline = unsent.get(room);
+      const kept = offline ? rules.batch(rules.merge(merged, Array.from(offline.values())), true) || merged : merged;
+      cache.set(room, kept);
       if (current === room) {
-        post('elements', { elements: merged, full: full === true });
+        post('elements', { elements: kept, full: full === true });
+        if (offline && options.send(room, Array.from(offline.values()))) unsent.delete(room);
         el('play').disabled = !frames().length;
         if (playing) showFrame(Math.max(0, frames().findIndex(f => f.id === selected)));
       }
