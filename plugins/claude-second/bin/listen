@@ -22,8 +22,8 @@
 # MCP entry; a plugin of its own since #1100, with a copy of these scripts). Each plugin runs one listener, each its own hook, rather than one that waits on both: each has its own session
 # file, key, markers and log (a "2" in their names), so neither can cancel or confuse the other, and a refused
 # token on one wakes the session once with that, as it does for a single slot. A slot with no address starts
-# nothing. A message wakes the session once, from the one switchboard it came from; when both slots are set the
-# wake names the switchboard (its address) and its tools first, and the room is in the message as always.
+# nothing. A message wakes the session once, from the one switchboard it came from; a wake from the second plugin
+# names the switchboard (its address) and its tools first, and the room is in the message as always.
 # Git for Windows' sh (Git Bash) is where Claude Code runs this on Windows when Git is installed; there
 # the PowerShell version does the job (windows/listen.ps1, #440). Windows without Git runs listen.cmd instead.
 case $(uname -s) in

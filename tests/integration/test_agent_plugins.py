@@ -78,12 +78,12 @@ def impl(request: pytest.FixtureRequest) -> Any:
     CURRENT_IMPL[0] = "sh"
 
 
-def script_run(name: str, env: dict[str, str]) -> tuple[list[str], Path | None]:
+def script_run(name: str, env: dict[str, str], plugin: Path = CLAUDE_PLUGIN) -> tuple[list[str], Path | None]:
     """The command that runs ``bin/<name>`` (``listen`` or ``session``) in the implementation under
     test, and the throwaway home PowerShell gets when the test gives none (it keeps its own files
     there, and the listener its markers when there is no plugin data folder), or ``None``."""
     if CURRENT_IMPL[0] == "sh":
-        return ["sh", str(CLAUDE_PLUGIN / "bin" / name)], None
+        return ["sh", str(plugin / "bin" / name)], None
     assert PWSH is not None
     home = None
     if "HOME" not in env:
@@ -100,7 +100,7 @@ def script_run(name: str, env: dict[str, str]) -> tuple[list[str], Path | None]:
         "-NoProfile",
         "-NonInteractive",
         "-File",
-        str(CLAUDE_PLUGIN / "bin" / "windows" / f"{name}.ps1"),
+        str(plugin / "bin" / "windows" / f"{name}.ps1"),
     ], home
 
 
