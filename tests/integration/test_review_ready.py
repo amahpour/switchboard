@@ -331,3 +331,20 @@ async def test_a_verdict_at_an_old_head_a_fix_commit_or_a_short_sha_is_accepted(
     await world.review(world.author, action="concede", item="F1")
     await world.review(world.author, action="fix", item="F1", commit=FIX, proof="t")
     assert (await world.verdict(world.reviewer, FIX))["ok"]  # a fix's commit
+
+
+async def test_a_board_told_no_commit_refuses_a_verdict_until_it_is_given_one(world: Room) -> None:
+    """B is opened with no head. codex-1's verdict with no url (it last acted on B) is refused, naming B's url
+    and the `open` ... `head` advice, and its real verdict on A stays. After `open` with head by the reviewer,
+    who did not open B, the same verdict is accepted. Fails (#1106) if a headless board takes a verdict at
+    any commit, which lets a call meant for another board land on it."""
+    await world.verdict(world.reviewer, OPENED)
+    await world.review(world.author, action="open", url=PR_B)  # no head: B is told no commit
+    await world.review(world.reviewer, action="show", url=PR_B)  # B is the board codex-1 last acted on
+    bad = await world.review(world.reviewer, action="verdict", head=B_HEAD)
+    assert not bad["ok"] and PR_B in bad["error"] and 'action="open"' in bad["error"]
+    assert "head=<the commit you reviewed>" in bad["error"]
+    shown_a = await world.review(world.reviewer, action="show", url=PR)
+    assert "Verdicts: codex-1 at abc1234" in json.dumps(shown_a)  # A's verdict stays
+    assert (await world.review(world.reviewer, action="open", url=PR_B, head=B_HEAD))["ok"]
+    assert (await world.review(world.reviewer, action="verdict", head=B_HEAD))["ok"]

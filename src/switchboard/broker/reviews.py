@@ -761,9 +761,9 @@ class Boards:
     ) -> dict[str, Any]:
         """``actor``'s verdict: it reviewed commit ``head`` and has nothing more to raise. A notice, and
         it wakes no one. It settles none of the agent's open findings, and a newer verdict of the same
-        agent replaces it. Refused without a head, with a head that is no commit of this board (#1104), and
-        from the author's side as the board always records it (``reviews.sure_side``): its verdict would
-        count for nothing."""
+        agent replaces it. Refused without a head, on a board told no commit (#1106), with a head that is
+        no commit of it (#1104), and from the author's side as the board always records it
+        (``reviews.sure_side``): its verdict would count for nothing."""
         sha = reviews.head(params.get("head"))
         if not sha:
             raise ReviewError("verdict needs head: the commit you reviewed")
@@ -783,7 +783,15 @@ class Boards:
                     known.append(k)
             except ReviewError:
                 pass  # an old event's field that is not a commit
-        if known and not any(reviews.same_commit(sha, k) for k in known):
+        if not known:
+            # a board told no commit has nothing to check a verdict against, and a call without ``url``
+            # could be about another board (#1106): it is given a commit first. Any agent may do that.
+            raise ReviewError(
+                f"the board for {rv['url']} has been told no commit yet, so a verdict on it can't be checked:"
+                f' give it one with review(action="open", url="{rv["url"]}", head=<the commit you reviewed>),'
+                " then the verdict"
+            )
+        if not any(reviews.same_commit(sha, k) for k in known):
             raise ReviewError(
                 f"{sha[:12]} is not a commit of the board for {rv['url']}"
                 f" (head {reviews.head(rv['head'])[:12]}): pass url= for the board you reviewed"
