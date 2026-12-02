@@ -8291,7 +8291,7 @@
   // every field the person changed carries over, the edit form stays open, and focus and the
   // caret stay in the field; a field they did not touch shows the new item's value.
   let boardDetailSeq = 0;       // the last id given to an opening of a card
-  let boardDetailCache = null;  // { key, el, item, url, id } of the card on show, or null
+  let boardDetailCache = null;  // { key, el, item, url, board, id } of the card on show, or null
   const BOARD_DRAFT_FIELDS = [  // id -> what the old card showed in it, when untouched
     ['board-edit-title', function (i) { return i.title || ''; }],
     ['board-edit-detail', function (i) { return i.detail || ''; }],
@@ -8339,10 +8339,13 @@
     const old = boardDetailCache;
     const card = boardDetail(r, i);
     // one id per opening of a card: kept when the same card is rebuilt, new when another is opened
-    const same = !!(old && old.item.label === i.label && old.url === r.board.url);
+    // F5: a reset gives the URL a new board, so the URL and the label can match a card of the old one.
+    // A page that missed the reset's empty snapshot would carry that card's draft into an unrelated
+    // finding: the board's id is part of what makes a card the same card.
+    const same = !!(old && old.item.label === i.label && old.url === r.board.url && old.board === r.board.id);
     if (same) boardDraftApply(card, boardDraftOf(old));
     const id = same ? old.id : ++boardDetailSeq;
-    boardDetailCache = { key: key, el: card, item: i, url: r.board.url, id: id };
+    boardDetailCache = { key: key, el: card, item: i, url: r.board.url, board: r.board.id, id: id };
     return card;
   }
 

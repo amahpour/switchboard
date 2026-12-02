@@ -5446,3 +5446,59 @@ def test_past_review_boards_show_outcomes_and_read_only_cards(ui: UI, mode: str)
     expect(history.get_by_role("button", name="example/shop #9")).to_be_focused()
     move(action="report", url=unknown, state="merged")
     expect(unknown_row).to_contain_text("Merged")
+
+
+def test_a_reset_boards_new_card_starts_with_no_draft_from_the_old_one(ui: UI) -> None:
+    """#1115 F5: a reset gives the URL a new board. A page that is off the broker misses the reset and
+    reconnects straight to a new F1 on the fresh board: the old F1's typing must not be carried into
+    it. Fails if a draft is carried whenever the label and the URL match."""
+    page, room = contest_room(ui, "e2e-board-draft-reset")
+    up = {"on": True}
+    live: list[WebSocketRoute] = []
+    held: list[Route] = []
+
+    def socket(ws: WebSocketRoute) -> None:
+        ws.connect_to_server()
+        live.append(ws)
+
+    def me(route: Route) -> None:
+        if up["on"]:
+            route.continue_()
+        else:
+            held.append(route)
+
+    ctx = page.context
+    ctx.route_web_socket("**/ws", socket)
+    ctx.route("**/api/me", me)
+    page.reload()
+    expect(page.locator("#st-conn")).to_have_text("Connected")
+    open_room(page, "e2e-board-draft-reset")
+    show_board(page)
+    open_contested_card(ui, page, room)
+    page.click("#board-edit")
+    page.fill("#board-edit-title", "old typing")
+    page.fill("#board-edit-detail", "old detail")
+    try:
+        up["on"] = False
+        with page.expect_request("**/api/me"):
+            live[-1].close()
+        expect(page.locator("#st-conn")).to_have_text("Reconnecting…")
+        call = ui.world.agent_call
+        url = "https://example.com/shop/pull/7"
+        call(room, "codex-1", "review", action="reset", url=url, reason="start over")
+        call(room, "codex-1", "review", action="raise", title="Brand new finding", where="shop/tax.py:3")
+        up["on"] = True
+        while held:
+            held.pop().continue_()
+        expect(page.locator("#st-conn")).to_have_text("Connected")
+        expect(page.locator('#board .board-card[data-item="F1"]')).to_contain_text("Brand new finding")
+        # F1 is still the selected card: its detail now shows the new board's item
+        expect(page.locator("#board .board-detail h3")).to_have_text("F1 · Brand new finding")
+        expect(page.locator("#board-edit-title")).to_be_hidden()
+        page.click("#board-edit")
+        expect(page.locator("#board-edit-title")).to_have_value("Brand new finding")
+        expect(page.locator("#board-edit-detail")).not_to_have_value("old detail")
+    finally:
+        up["on"] = True
+        while held:
+            held.pop().continue_()
