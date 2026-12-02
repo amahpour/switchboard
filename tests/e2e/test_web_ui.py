@@ -30,7 +30,7 @@ import os
 import re
 import shutil
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -4116,6 +4116,91 @@ def test_a_board_read_while_the_raiser_was_offline_follows_them_back(ui: UI) -> 
     set_agent_status(ui, room, "codex-1", "idle")
     expect(page.locator('#board .lane-working .board-card[data-item="F1"]')).to_be_visible()
     expect(page.locator("#board-status")).to_have_text("1 open")
+
+
+def open_contested_card(ui: UI, page: Page, room: str) -> None:
+    """Select F1 of `contest_room`, in Agents working: its raiser codex-1 is here. The shared world's agents
+    keep their status between tests, so codex-1 is set idle first and the board waited on."""
+    set_agent_status(ui, room, "codex-1", "idle")
+    expect(page.locator('#board .lane-working .board-card[data-item="F1"]')).to_be_visible()
+    page.click('#board .board-card[data-item="F1"]')
+    expect(page.locator("#board .board-detail")).to_be_visible()
+
+
+def wait_for_raiser_offline(page: Page) -> None:
+    """The board update has landed once F1 is Needs you, saying its raiser is not here."""
+    expect(page.locator('#board .lane-you .board-card[data-item="F1"]')).to_be_visible()
+    expect(page.locator('#board .board-card[data-item="F1"]')).to_contain_text("codex-1 is not here")
+
+
+@pytest.fixture
+def raiser_back(ui: UI) -> Iterator[Callable[[str], None]]:
+    """The shared world's agents keep their status between tests: put codex-1 back to idle after a test
+    that took it offline, or the next one opens its board with the raiser already gone."""
+    rooms: list[str] = []
+    yield rooms.append
+    for room in rooms:
+        set_agent_status(ui, room, "codex-1", "idle")
+
+
+def test_a_title_being_edited_survives_the_board_updating(ui: UI, raiser_back: Callable[[str], None]) -> None:
+    """board-card-draft: an agent going offline publishes the board again and changes the card's
+    `needs_person`, so the card is built again. The edit form stays open with the typed title, focus and
+    caret stay in it, and Save saves it and the history names the field. Fails while a rebuild starts the
+    form hidden: the field is gone and Save is a detached node (the Postgres CI failure)."""
+    page, room = contest_room(ui, "e2e-board-draft-edit")
+    open_contested_card(ui, page, room)
+    page.click("#board-edit")
+    page.fill("#board-edit-title", "Rounding drops two cents")
+    page.evaluate("document.getElementById('board-edit-title').setSelectionRange(8, 12)")
+    raiser_back(room)
+    set_agent_status(ui, room, "codex-1", "offline")
+    wait_for_raiser_offline(page)
+    title = page.locator("#board-edit-title")
+    expect(title).to_be_visible()
+    expect(title).to_have_value("Rounding drops two cents")
+    expect(title).to_be_focused()
+    caret = page.evaluate("[document.activeElement.selectionStart, document.activeElement.selectionEnd]")
+    assert caret == [8, 12]
+    page.click("#board-edit-save")
+    expect(page.locator("#board .board-detail h3")).to_have_text("F1 · Rounding drops two cents")
+    expect(page.locator("#board .board-detail .board-history")).to_contain_text("edited the title")
+
+
+def test_a_reason_and_a_ticket_being_typed_survive_the_board_updating(
+    ui: UI, raiser_back: Callable[[str], None]
+) -> None:
+    """board-card-draft: a reason to drop and a follow-up ticket typed on an open card are still there
+    after the board is published again, and Drop then uses the reason. Fails while the new card's fields
+    start empty."""
+    page, room = contest_room(ui, "e2e-board-draft-reason")
+    open_contested_card(ui, page, room)
+    page.fill("#board-ticket", "SHOP-123")
+    page.fill("#board-reason", "out of scope here")
+    raiser_back(room)
+    set_agent_status(ui, room, "codex-1", "offline")
+    wait_for_raiser_offline(page)
+    expect(page.locator("#board-ticket")).to_have_value("SHOP-123")
+    expect(page.locator("#board-reason")).to_have_value("out of scope here")
+    page.click("#board-drop")
+    expect(page.locator('#board .lane-settled .board-card[data-item="F1"].dropped')).to_be_visible()
+    expect(page.locator("#board .board-detail .board-reason")).to_have_text("Dropped: out of scope here")
+
+
+def test_an_untouched_field_shows_another_agents_edit_and_a_touched_one_keeps_its_text(ui: UI) -> None:
+    """board-card-draft: while a person types a title, an agent edits the card's detail. The detail field,
+    which the person had not touched, shows the agent's text; the title keeps what they typed. Fails if the
+    rebuild keeps every field (the new detail never shows) or none (the typed title is lost)."""
+    page, room = contest_room(ui, "e2e-board-draft-mixed")
+    open_contested_card(ui, page, room)
+    page.click("#board-edit")
+    page.fill("#board-edit-title", "My own wording")
+    ui.world.agent_call(
+        room, "codex-1", "review", action="edit", item="F1", detail="Rounds half-even in the ledger."
+    )
+    expect(page.locator("#board-edit-detail")).to_have_value("Rounds half-even in the ledger.")
+    expect(page.locator("#board-edit-title")).to_have_value("My own wording")
+    expect(page.locator("#board-edit-title")).to_be_visible()
 
 
 @pytest.mark.parametrize("scheme", ["light", "dark"])
