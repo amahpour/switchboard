@@ -271,16 +271,30 @@ class Runner:
         )  # fmt: skip
         return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else base
 
-    def _tally(self, node: str) -> list[int] | None:
-        """[ran, skipped] for a node. A file outside the rootdir is named by its basename in the junit."""
+    def tests_of(self, node: str) -> list[tuple[str, list[int]]]:
+        """Each test a node collected, with its [ran, skipped]. A function is one; a class node (a class
+        with a base the selector can't see into) is every test pytest found in it, each its own.
+        A file outside the rootdir is named by its basename in the junit."""
         key = node_key(node)
-        if key in self.ran:
-            return self.ran[key]
-        return next((t for k, t in self.ran.items() if key.endswith("." + k)), None)
+        for k, t in self.ran.items():
+            if k == key or key.endswith("." + k):
+                return [(node, t)]
+        parts = node.split("::")
+        head = parts[0].removesuffix(".py").replace("/", ".").split(".")
+        out = []
+        for k, t in self.ran.items():
+            where, _, name = k.partition("::")
+            for i in range(len(head)):  # the junit names the file by as much of its path as it shows
+                pre = ".".join(head[i:] + parts[1:])
+                if where == pre or where.startswith(pre + "."):
+                    inner = where[len(pre) :].strip(".").replace(".", "::")
+                    out.append(("::".join([node, *([inner] if inner else []), name]), t))
+                    break
+        return out
 
     def skipped(self) -> list[str]:
         """The selected tests that skipped in every run that reached them: nothing was stressed."""
-        return [n for n in self.nodes if (t := self._tally(n)) is not None and t[0] == 0 and t[1] > 0]
+        return [n for node in self.nodes for n, t in self.tests_of(node) if t[0] == 0 and t[1] > 0]
 
     # -- one stage
     def stage(self, label: str, nodes: list[str], store: str, extra: list[str], browser: bool) -> Stage:
@@ -428,6 +442,7 @@ class Runner:
                 self.together(k, "postgres" if (self.has_pg and k % 2 == 0) else "sqlite")
 
         self.report.skipped = self.skipped()
+        self.report.nodes = [n for node in self.nodes for n, _ in self.tests_of(node) or [(node, [])]]
         self.report.seconds = time.monotonic() - self.start
         return self.report
 

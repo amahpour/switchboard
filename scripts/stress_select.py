@@ -16,6 +16,10 @@ selection instead of vanishing. Tests are found wherever pytest collects them: i
   node id, so pytest runs all its cases.
 - A changed line in a class but outside its methods (an attribute, a decorator, a `parametrize`
   list, a nested class's header) selects every test in that class, nested classes included.
+- A collected class has the tests and hooks of every base class of the same file, at any depth, so a
+  changed line in a base selects the matching tests of each subclass. A class with a base the file
+  doesn't define is selected by its node id (`path::TestX`) when anything in it changes, and pytest
+  collects what it inherits; a base imported from another test file is the shared-code rule below.
 - A changed autouse fixture or setup/teardown hook selects every test in its scope: class or module.
 - A changed helper, fixture (its `name=` when it has one), module-level assignment or import selects
   the tests in the file that use a name it binds, through other helpers, fixtures and statements.
@@ -224,6 +228,9 @@ class Cls:
     collected: bool  # pytest collects tests from it
     own: frozenset[int]  # its lines outside its methods and nested classes (a docstring excluded)
     refs: frozenset[str]  # what its own lines mention, or all of it when it isn't collected
+    marks: frozenset[str] = frozenset()  # its markers, and its module's
+    foreign: bool = False  # a collected class with a base this file doesn't define: pytest finds more
+    local_base: bool = False  # another class of this file inherits from it
 
 
 @dataclass
@@ -356,7 +363,23 @@ def scan(text: str, path: str) -> Tree:
     unit = {name for name, bs in bases.items() if any(b.endswith("TestCase") for b in bs)}
     while grown := {name for name, bs in bases.items() if name not in unit and unit & set(bs)}:
         unit |= grown
+    classdefs: dict[str, ast.ClassDef] = {}
+    for n in ast.walk(tree):
+        if isinstance(n, ast.ClassDef):
+            classdefs.setdefault(n.name, n)
+    local_bases = {id(a) for cd in classdefs.values() for a in _ancestors(cd, classdefs)[0]}
     out = Tree(text.splitlines(), [], [], [])
+
+    def class_marks(node: ast.ClassDef, marks: set[str]) -> set[str]:
+        m = set(marks)
+        for d in node.decorator_list:
+            m |= _mark_names(d)
+        for s in node.body:
+            if isinstance(s, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id == "pytestmark" for t in s.targets
+            ):
+                m |= _mark_names(s.value)
+        return m
 
     def walk(body: list[ast.stmt], cls: list[ast.ClassDef], marks: set[str], collected: bool) -> None:
         for node in body:
@@ -378,18 +401,25 @@ def scan(text: str, path: str) -> Tree:
                     )
                 )  # fmt: skip
             elif isinstance(node, ast.ClassDef):
-                m = set(marks)
-                for d in node.decorator_list:
-                    m |= _mark_names(d)
-                for s in node.body:
-                    if isinstance(s, ast.Assign) and any(
-                        isinstance(t, ast.Name) and t.id == "pytestmark" for t in s.targets
-                    ):
-                        m |= _mark_names(s.value)
+                m = class_marks(node, marks)
                 ok = collected and (node.name.startswith("Test") or node.name in unit)
                 qual = "::".join([*(c.name for c in cls), node.name])
-                out.classes.append(_cls(node, qual, ok))
+                ancestors, foreign = _ancestors(node, classdefs)
+                c = _cls(node, qual, ok)
+                c.marks, c.foreign = frozenset(m), ok and foreign
+                c.local_base = id(node) in local_bases
+                out.classes.append(c)
+                first = len(out.funcs)
                 walk(node.body, [*cls, node], m, ok)
+                if ok and ancestors:  # pytest also collects what the class inherits
+                    defined = {f.name for f in out.funcs[first:] if f.cls == qual}
+                    for a in ancestors:
+                        n_funcs, n_classes = len(out.funcs), len(out.classes)
+                        walk(a.body, [*cls, node], class_marks(a, m), True)
+                        mine = [f for f in out.funcs[n_funcs:] if f.cls == qual and f.name not in defined]
+                        defined |= {f.name for f in out.funcs[n_funcs:] if f.cls == qual}
+                        del out.funcs[n_funcs:], out.classes[n_classes:]
+                        out.funcs += mine
             else:
                 kids = _children(node)
                 if kids:
@@ -408,6 +438,34 @@ def scan(text: str, path: str) -> Tree:
 
     walk(tree.body, [], module_marks, True)
     return out
+
+
+_PLAIN_BASES = frozenset({"object", "ABC", "Generic", "Protocol"})
+
+
+def _base_name(b: ast.expr) -> str:
+    if isinstance(b, ast.Subscript):
+        b = b.value
+    return b.attr if isinstance(b, ast.Attribute) else getattr(b, "id", "")
+
+
+def _ancestors(node: ast.ClassDef, classdefs: dict[str, ast.ClassDef]) -> tuple[list[ast.ClassDef], bool]:
+    """The classes of this file a class inherits from, nearest first through any depth, and whether it
+    has a base this file doesn't define (imported or computed), whose tests only pytest can name."""
+    out: list[ast.ClassDef] = []
+    foreign = False
+    todo = list(node.bases)
+    while todo:
+        b = todo.pop(0)
+        name = _base_name(b)
+        cd = classdefs.get(name) if isinstance(b, ast.Name | ast.Subscript) else None
+        if cd is not None and cd is not node:
+            if cd not in out:
+                out.append(cd)
+                todo[:0] = cd.bases
+        elif name not in _PLAIN_BASES and not name.endswith("TestCase"):
+            foreign = True
+    return out, foreign
 
 
 def _is_fixture_any(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
@@ -493,15 +551,20 @@ def _direct(tree: Tree, ranges: list[tuple[int, int]]) -> Direct:
                 elif f.scope:
                     d.module = d.module or f.scope == "module"
     for c in tree.classes:
-        if _hits(ranges, c.start, c.end):
-            d.names.add(c.name)  # a subclass inherits its tests
+        whole = _hits(ranges, c.start, c.end)
+        mine = {n for a, b in ranges for n in range(max(a, c.start), min(b, c.end) + 1) if n in c.own}
+        own_hit = any(_code(tree, n) for n in mine)
+        # a subclass inherits its attributes; its methods are matched one by one when a subclass copies
+        # them (`scan`), so only a base's own lines select its subclasses wholesale
+        if own_hit if c.local_base else whole:
+            d.names.add(c.name)
         if not c.collected:
-            if _hits(ranges, c.start, c.end):
+            if whole:
                 placed.update(range(c.start, c.end + 1))
             continue
-        mine = {n for a, b in ranges for n in range(max(a, c.start), min(b, c.end) + 1) if n in c.own}
         placed |= c.own
-        if any(_code(tree, n) for n in mine):
+        anywhere = any(_code(tree, n) for a, b in ranges for n in range(max(a, c.start), min(b, c.end) + 1))
+        if own_hit or (c.foreign and anywhere):  # a foreign base's tests may use any of its lines
             d.classes.add(c.qual)
     for lf in tree.leaves:
         if _hits(ranges, lf.start, lf.end):
@@ -549,7 +612,24 @@ def _expand(tree: Tree, d: Direct) -> list[Func]:
         in_class = f.cls is not None and any(f.cls == c or f.cls.startswith(c + "::") for c in classes)
         if module or in_class or f.qualname in d.quals or f.refs & helpers:
             out.append(f)
+    # a class with a base this file doesn't define is selected by its node id, so pytest collects what
+    # it inherits; the tests it names itself are inside that node
+    foreign = [c for c in tree.classes if c.collected and c.foreign]
+    pick = [
+        c for c in foreign
+        if module or c.qual in classes or any(_under(f.cls, c.qual) for f in out)
+    ]  # fmt: skip
+    pick = [c for c in pick if not any(_under(c.qual, p.qual, True) for p in pick)]
+    if pick:
+        out = [f for f in out if not any(_under(f.cls, c.qual) for c in pick)]
+        out += [Func(c.qual, c.name, c.start, c.end, True, c.marks, frozenset(), None) for c in pick]
+        out.sort(key=lambda f: f.start)
     return out
+
+
+def _under(qual: str | None, cls: str, strict: bool = False) -> bool:
+    """Whether a qualified name is the class or inside it (strict: inside only)."""
+    return qual is not None and (qual.startswith(cls + "::") or (not strict and qual == cls))
 
 
 def _changed_in_file(

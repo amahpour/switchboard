@@ -595,3 +595,125 @@ def test_an_import_in_a_big_file_selects_only_the_tests_that_use_it() -> None:
     lines = old.splitlines(keepends=True)
     lines[lf.start - 1] = lines[lf.start - 1].rstrip("\n") + "  # touched\n"
     assert names(run(old, "".join(lines), path)) == users
+
+
+# ---- inherited tests (#1114 F9) -------------------------------------------------------------
+
+INHERIT = code(
+    "class Base:",
+    "    def test_x(self):",
+    "        assert 1",
+    "",
+    "    def test_y(self):",
+    "        assert 1",
+    "",
+    "    def setup_method(self, m):",
+    "        self.v = 1",
+    "",
+    "",
+    "class TestDerived(Base):",
+    "    def test_own(self):",
+    "        assert 1",
+    "",
+    "",
+    "class TestOther:",
+    "    def test_z(self):",
+    "        assert 1",
+)
+
+
+def test_a_changed_base_test_selects_the_subclass_test_it_inherits_and_no_other() -> None:
+    """Pytest collects `TestDerived::test_x`, which has no def of its own; the scan saw only `Base`'s
+    uncollected method, so a change to it selected nothing and the job passed."""
+    sel = run(
+        INHERIT,
+        edit(INHERIT, "    def test_x(self):\n        assert 1", "    def test_x(self):\n        assert 2"),
+    )
+    assert names(sel) == {"TestDerived::test_x"}
+
+
+def test_a_changed_hook_in_the_subclass_selects_the_inherited_test() -> None:
+    """A class whose only test is inherited has a hook that matters; its change selected nothing."""
+    old = code(
+        "class Base:",
+        "    def test_x(self):",
+        "        assert 1",
+        "",
+        "",
+        "class TestDerived(Base):",
+        "    def setup_method(self, m):",
+        "        self.v = 1",
+    )
+    assert names(run(old, edit(old, "self.v = 1", "self.v = 2"))) == {"TestDerived::test_x"}
+
+
+def test_a_changed_hook_in_a_base_selects_the_tests_of_its_subclass() -> None:
+    """A hook the base defines runs before every test of the subclass."""
+    sel = run(INHERIT, edit(INHERIT, "self.v = 1", "self.v = 2"))
+    assert names(sel) == {"TestDerived::test_x", "TestDerived::test_y", "TestDerived::test_own"}
+
+
+def test_inheritance_through_two_levels_reaches_the_last_class() -> None:
+    old = code(
+        "class Root:",
+        "    def test_r(self):",
+        "        assert 1",
+        "",
+        "    def setup_method(self, m):",
+        "        self.v = 1",
+        "",
+        "",
+        "class Mid(Root):",
+        "    def test_m(self):",
+        "        assert 1",
+        "",
+        "",
+        "class TestLeaf(Mid):",
+        "    pass",
+    )
+    assert names(run(old, edit(old, "assert 1\n\n    def setup", "assert 2\n\n    def setup"))) == {
+        "TestLeaf::test_r"
+    }
+    assert names(run(old, edit(old, "self.v = 1", "self.v = 2"))) == {"TestLeaf::test_r", "TestLeaf::test_m"}
+
+
+def test_a_test_the_subclass_overrides_is_its_own_and_the_base_change_does_not_select_it() -> None:
+    old = INHERIT.replace("    def test_own", "    def test_x(self):\n        assert 1\n\n    def test_own")
+    sel = run(
+        old, edit(old, "    def test_y(self):\n        assert 1", "    def test_y(self):\n        assert 2")
+    )
+    assert names(sel) == {"TestDerived::test_y"}
+
+
+FOREIGN = code(
+    "from helpers import Base",
+    "",
+    "",
+    "class TestDerived(Base):",
+    "    def setup_method(self, m):",
+    "        self.v = 1",
+    "",
+    "    def test_own(self):",
+    "        assert 1",
+    "",
+    "",
+    "def test_plain():",
+    "    assert 1",
+)
+
+
+def test_a_class_with_an_imported_base_is_selected_by_its_node_id_when_anything_in_it_changes() -> None:
+    """Pytest collects what the imported base defines, which the file doesn't show: the class node is the
+    only name for it. Its own tests are inside the node, so they are not listed twice."""
+    for a, b in (
+        ("self.v = 1", "self.v = 2"),
+        ("assert 1\n\n\ndef test_plain", "assert 2\n\n\ndef test_plain"),
+    ):
+        assert names(run(FOREIGN, edit(FOREIGN, a, b))) == {"TestDerived"}
+    # a change elsewhere in the file leaves it out
+    assert names(
+        run(FOREIGN, edit(FOREIGN, "def test_plain():\n    assert 1", "def test_plain():\n    assert 2"))
+    ) == {"test_plain"}
+    # a file widened by a line no rule places selects the class by node id too
+    widened = FOREIGN + "\nprint('x')\n"
+    assert names(run(FOREIGN, widened)) == {"TestDerived", "test_plain"}

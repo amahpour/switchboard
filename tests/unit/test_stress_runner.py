@@ -106,38 +106,83 @@ def test_a_base_the_runner_cannot_read_fails_it(tmp_path: Path) -> None:
 def test_the_runner_fails_a_test_that_fails_in_one_run_and_names_it(tmp_path: Path) -> None:
     """A test that passes except in one run fails the stress run, which names the test, the run and the seed.
 
-    The counter file stands for a race: each run of the test counts, and the fifth one loses it. Runs go
-    in this order: the timing run, the first run together, a fresh run, then the repeats in one process,
-    where the fifth is run 4 of the test's own.
+    The counter file stands for a race: each run of the test counts, and the fourth one loses it. It runs
+    the runner's own stages, a first run and then four repeats in one process, where the fourth call is
+    run 4 of the test's own (the first of them is run 2). A whole `go()`
+    takes 9 s at the floor of 10 runs (#1114 F8); `main`'s exit code is checked below, with no process.
     """
     count = tmp_path / "count"
     (tmp_path / "test_race.py").write_text(
-        "from pathlib import Path\n\n\ndef test_the_fifth_call_loses():\n"
+        "from pathlib import Path\n\n\ndef test_the_fourth_call_loses():\n"
         f"    p = Path({str(count)!r})\n    n = int(p.read_text() or 0) + 1 if p.exists() else 1\n"
-        "    p.write_text(str(n))\n    assert n != 5\n"
+        "    p.write_text(str(n))\n    assert n != 4\n"
     )
-    r = subprocess.run(
-        [
-            sys.executable,
-            "scripts/stress.py",
-            "--only",
-            f"{tmp_path}/test_race.py::test_the_fifth_call_loses",
-            "--runs",
-            "10",
-            "--seed",
-            "99",
-            "--no-load",
-        ],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=300,
+    node = f"{tmp_path}/test_race.py::test_the_fourth_call_loses"
+    runner = _runner([node], "--seed", "99")
+    try:
+        assert runner.stage("first", [node], "sqlite", [], False).code == 0
+        st = runner.stage("rest", [node], "sqlite", ["--stress-runs", "4", "--stress-first", "2"], False)
+        assert st.code != 0
+        runner.fail(st, "alone", "sqlite", [node], "2-5", runner.repro(node))
+    finally:
+        shutil.rmtree(runner.tmp, ignore_errors=True)
+    (f,) = runner.report.failures
+    assert f.test.endswith("test_the_fourth_call_loses[r4]") and f.run == "4"
+    text = stress.summary(runner.report)
+    assert "FAILED" in text and "test_the_fourth_call_loses[r4]" in text and "99" in text
+
+
+def test_the_runner_exits_1_when_any_run_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The job is red only by the exit code: a failure in the report must not come back as 0."""
+    rep = stress.Report(99, "b", "all", "1/1", ["x.py::test_a"], [], runs=10)
+    rep.failures.append(stress.Failure("x::test_a[r3]", "alone", "sqlite", "3", 99, "cmd"))
+    monkeypatch.setattr(stress.Runner, "go", lambda self: rep)
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    assert stress.main(["--only", "x.py::test_a", "--seed", "99"]) == 1
+    assert "FAILED" in capsys.readouterr().out
+
+
+def test_a_class_node_is_counted_and_reported_one_test_at_a_time(tmp_path: Path) -> None:
+    """A class with a base the selector can't read is selected by its node id (#1114 F9). Its tests are
+    each their own: counted per test, a failure named for its test and run, a skip listed alone."""
+    count = tmp_path / "count"
+    (tmp_path / "base_mod.py").write_text(
+        "import pytest\nfrom pathlib import Path\n\n\nclass Base:\n"
+        "    def test_inherited_ok(self):\n        assert 1\n\n"
+        "    @pytest.mark.skip(reason='x')\n    def test_inherited_skips(self):\n        assert 1\n\n"
+        "    def test_inherited_races(self):\n"
+        f"        p = Path({str(count)!r})\n"
+        "        n = int(p.read_text() or 0) + 1 if p.exists() else 1\n"
+        "        p.write_text(str(n))\n        assert n != 3\n"
     )
-    assert r.returncode == 1, r.stdout + r.stderr
-    assert "FAILED" in r.stdout
-    assert "test_the_fifth_call_loses[r4]" in r.stdout
-    assert "99" in r.stdout
+    (tmp_path / "test_cls.py").write_text(
+        "import sys\n\nsys.path.insert(0, " + repr(str(tmp_path)) + ")\n"
+        "from base_mod import Base\n\n\nclass TestDerived(Base):\n"
+        "    def test_own(self):\n        assert 1\n"
+    )
+    node = f"{tmp_path}/test_cls.py::TestDerived"
+    runner = _runner([node])
+    try:
+        for _ in range(2):
+            assert runner.stage("x", [node], "sqlite", [], False).code == 0
+        st = runner.stage("rest", [node], "sqlite", ["--stress-runs", "2", "--stress-first", "3"], False)
+        assert st.code != 0
+        runner.fail(st, "alone", "sqlite", [node], "3-4", runner.repro(node))
+        tests = {n.rsplit("::", 1)[1]: t for n, t in runner.tests_of(node)}
+        assert set(tests) == {"test_own", "test_inherited_ok", "test_inherited_skips", "test_inherited_races"}
+        assert tests["test_own"] == [4, 0] and tests["test_inherited_skips"] == [0, 4]
+        assert runner.skipped() == [f"{node}::test_inherited_skips"]
+    finally:
+        shutil.rmtree(runner.tmp, ignore_errors=True)
+    (f,) = runner.report.failures
+    assert f.test.endswith("TestDerived::test_inherited_races[r3]") and f.run == "3"
+    runner.report.skipped = runner.skipped()
+    runner.report.nodes = [n for n, _ in runner.tests_of(node)]
+    text = stress.summary(runner.report)
+    assert "3 test(s) stressed, 1 failed" in text and f"- `{node}::test_own`" in text
+    assert text.index("Skipped in every run") < text.index(f"`{node}::test_inherited_skips`")
 
 
 def test_the_headline_counts_what_was_stressed_and_the_failed_tests_are_listed_apart() -> None:
