@@ -4070,6 +4070,32 @@ def test_a_contested_finding_goes_to_you_when_its_raiser_is_offline(ui: UI) -> N
     expect(page.locator("#board-status")).to_have_text("1 open")
 
 
+def test_a_board_read_while_the_raiser_was_offline_follows_them_back(ui: UI) -> None:
+    """
+    #1107: the page read the board over HTTP while codex-1 was offline, and codex-1 was back before the
+    members flush. The hub saw no change in who is offline since its last flush and sent no board, so F1
+    stayed in Needs you with codex-1 idle. Ordered here with no timing: the status is written without a
+    flush, the board is read, then the change back is announced. Fails without a board read making the
+    next flush send the boards.
+    """
+    page, room = contest_room(ui, "e2e-board-contest-read")
+    st = ui.world.broker.state
+    # the flush the room's setup left pending has run, so the hub holds the state a later flush compares with
+    ui.world.broker.on_loop(lambda: st.hub._flush_members(room))
+    show_board(page)  # close the board: it opens again below, and that read is the HTTP one
+
+    def write(status: str) -> None:
+        member = st.store.find_member(st.store.get_room(room).id, "codex-1")
+        st.store.update_participant(member.participant_id, status=status)
+
+    ui.world.broker.on_loop(lambda: write("offline"))  # no members frame: only a read sees it
+    show_board(page)
+    expect(page.locator('#board .lane-you .board-card[data-item="F1"]')).to_be_visible()
+    set_agent_status(ui, room, "codex-1", "idle")
+    expect(page.locator('#board .lane-working .board-card[data-item="F1"]')).to_be_visible()
+    expect(page.locator("#board-status")).to_have_text("1 open")
+
+
 @pytest.mark.parametrize("scheme", ["light", "dark"])
 def test_an_insisted_card_fits_a_phone(ui: UI, scheme: str) -> None:
     page, room = contest_room(ui, f"e2e-board-contest-phone-{scheme}", **PHONE, color_scheme=scheme)
