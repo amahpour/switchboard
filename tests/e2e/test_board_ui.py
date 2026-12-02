@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 from playwright.sync_api import Page, expect
-from test_web_ui import PHONE, UI, open_room, no_horizontal_scroll, tap_more, ui, world  # noqa: F401
+from test_web_ui import PHONE, UI, no_horizontal_scroll, open_room, tap_more, ui, world  # noqa: F401
 from ui_world import UIWorld, wait_js
 
 pytestmark = pytest.mark.e2e
@@ -362,7 +362,9 @@ def wait_with_evidence(frame: Any, evidence: BoardEvidence, expression: str) -> 
             )
         except Exception as inner:
             live = f"unreadable: {inner}"
-        raise AssertionError(f"{exc}\nframe scene now (id, version, text length, deleted): {live}\n{evidence.describe()}") from exc
+        raise AssertionError(
+            f"{exc}\nframe scene now (id, version, text length, deleted): {live}\n{evidence.describe()}"
+        ) from exc
 
 
 def test_a_secret_a_person_types_is_cut_out_and_the_drawing_tab_shows_the_committed_text(
@@ -470,8 +472,6 @@ def test_text_closed_with_escape_after_the_broker_answered_is_sent_again(
     )
     scene = board_frame.evaluate("JSON.stringify(window.sbBoard.api.getSceneElementsIncludingDeleted())")
     assert token not in scene and "aB3aB3" not in scene
-
-
 
 
 @pytest.mark.parametrize("flushes", [(100,), (171,), (191,), (210,), (100, 191), (191, 210), (211,)], ids=str)
@@ -1029,8 +1029,11 @@ def test_text_typed_after_a_board_copy_and_a_font_redraw_is_still_sent(
     # the broker's board arrives (the page hands the frame what it has stored) while the editor is open
     page.evaluate("([room, els]) => window.SBWhiteboard.receive(room, els, true)", ["#" + room, first])
     board_frame.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
-    # a font arrives while the editor is open, and is drawn when it closes
-    board_frame.evaluate("() => document.fonts.dispatchEvent(new Event('loadingdone'))")
+    # a font arrives while the editor is open, and is drawn when it closes. The event is the one the browser sends
+    # (it carries `fontfaces`, which Excalidraw's own listener iterates), not a bare Event.
+    board_frame.evaluate(
+        "() => document.fonts.dispatchEvent(new FontFaceSetLoadEvent('loadingdone', { fontfaces: [] }))"
+    )
     page.keyboard.press("Escape")
     wait_js(board_frame, "() => window.sbBoard.api.getAppState().editingTextElement === null")
     board_frame.evaluate("() => window.sbBoard.flush()")
@@ -1075,5 +1078,9 @@ def test_a_change_the_page_refuses_is_told_to_the_person_and_offered_again(
     expect(page.locator("#whiteboard-status")).to_have_text("This change could not be saved.")
     assert not any(e.get("type") == "rectangle" for e in stored_elements(world, room))
     # the next change, of anything, offers the refused rectangle again
-    board_frame.evaluate("() => { document.dispatchEvent(new KeyboardEvent('keydown')); window.sbBoard.flush(); }")
-    wait_stored(world, room, lambda els: any(e.get("type") == "rectangle" for e in els), "the rectangle never arrived")
+    board_frame.evaluate(
+        "() => { document.dispatchEvent(new KeyboardEvent('keydown')); window.sbBoard.flush(); }"
+    )
+    wait_stored(
+        world, room, lambda els: any(e.get("type") == "rectangle" for e in els), "the rectangle never arrived"
+    )

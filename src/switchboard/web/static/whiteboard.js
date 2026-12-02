@@ -116,6 +116,8 @@
     } else if (m.action === 'rendered' && Object.keys(m).length === 4) {
       reveal(false);
       const count = (cache.get(current) || []).filter(e => !e.isDeleted).length;
+      // A change held back for a socket that is down is still unsent: a late render must not say "Live" over it.
+      if (unsent.has(current)) { options.status.textContent = 'Disconnected. Reconnect before drawing.'; return; }
       options.status.textContent = 'Live · ' + count + (count === 1 ? ' shape' : ' shapes');
     } else if (m.action === 'image' && Object.keys(m).length === 6 && typeof m.request === 'string' && pendingImages.has(m.request) && /^[0-9a-f]{32}$/.test(m.request) && m.bytes instanceof ArrayBuffer && m.bytes.byteLength <= 600000) {
       const bytes = new Uint8Array(m.bytes);
