@@ -11084,7 +11084,7 @@
       // whether this person is a member, pinged here, and the agent that made them one until they open it (§63)
       r.member = l.member !== false;
       r.joinedWith = r.member && typeof l.joined_with === 'string' ? l.joined_with : '';
-      if (!r.member) { r.unread = 0; r.quiet = false; forgetBoard(l.name); }  // they can no longer write there  // a room they left, or never joined, counts nothing
+      if (!r.member) { r.unread = 0; r.quiet = false; forgetBoard(l.name); }  // a room they left, or never joined, counts nothing, and they can't write there
       // how far this person has read the room, on any browser (§55.8): older messages the history replays
       // don't count toward the badge again, and the page doesn't post a mark it already has
       const seen = typeof l.seen === 'number' && l.seen > 0 ? l.seen : 0;
