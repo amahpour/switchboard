@@ -346,12 +346,14 @@ class BoardEvidence:
             self.sockets.append(f"{way}: {text[:600]}")
 
     def wait_echo(self, since: int, timeout: float = 15) -> None:
-        """Wait for the broker's copy of a change this page sent after `since` frames: a frame to it, then
-        a frame from it. Fails with the evidence when none comes, so an ordering test never goes on."""
+        """Wait for the broker's copy of the last change this page sent after `since` frames: a frame to it,
+        then a frame from it. `since` is taken before the typing, so a send the frame's own debounce made
+        counts as well as an explicit flush. Fails with the evidence when none comes, so an ordering test
+        never goes on."""
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             seen = self.sockets[since:]
-            sent = next((i for i, x in enumerate(seen) if x.startswith("to broker")), None)
+            sent = max((i for i, x in enumerate(seen) if x.startswith("to broker")), default=None)
             if sent is not None and any(x.startswith("from broker") for x in seen[sent:]):
                 return
             self.page.wait_for_timeout(20)  # lets playwright deliver the socket's events
@@ -520,11 +522,13 @@ def test_a_secret_typed_across_flushes_still_ends_redacted(
     page.mouse.click(box["x"] + box["width"] * 0.3, box["y"] + box["height"] * 0.4)
     done = 0
     for n in (*flushes, len(typed)):
+        # before the typing: the frame's 250 ms debounce may send (and the broker answer) before the explicit
+        # flush, and that echo is as good as the flush's own
+        sent_before = len(evidence.sockets)
         page.keyboard.type(typed[done:n])
         done = n
         if n == len(typed):
             break
-        sent_before = len(evidence.sockets)
         board_frame.evaluate("() => window.sbBoard.flush()")
         # the broker answers a change with the board's copy: wait for it before typing on
         evidence.wait_echo(sent_before)
