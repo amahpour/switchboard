@@ -14,10 +14,22 @@ from ui_world import UIWorld, next_frames, wait_js
 pytestmark = pytest.mark.e2e
 
 
+def reload_in_room(page: Page, room: str, init_script: str) -> None:
+    """Reload with ``init_script`` in every page, then wait as `ui.open` does until the page has connected and
+    chosen ``room`` from the URL's hash. The whiteboard button is in the static HTML, so it is visible
+    before that, and its click is lost while the page has no room (#1097)."""
+    page.context.add_init_script(init_script)
+    page.reload()
+    expect(page.locator("#st-conn")).to_have_text("Connected")
+    expect(page.locator("#room-title")).to_contain_text(room)
+
+
 def open_board(page: Page) -> Any:
     icon = page.get_by_role("button", name="Whiteboard", exact=True)
     # the header draws late: wait for the icon or the phone's More button before choosing (#1042)
     icon.or_(page.locator("#room-more")).filter(visible=True).first.wait_for()
+    # the buttons are static HTML: a click before the page has chosen its room is lost (#1097)
+    expect(page.locator("#room-title-button")).not_to_be_empty()
     if icon.is_visible():
         icon.click()
     else:  # a phone: the header's icon is a row of the More sheet
@@ -965,8 +977,7 @@ def test_a_shape_drawn_while_the_socket_is_down_reaches_the_broker_when_it_comes
     room = "board-offline-shape"
     world.create_room(room)
     page = ui.open(room)
-    page.context.add_init_script(TRACK_SOCKETS)
-    page.reload()
+    reload_in_room(page, room, TRACK_SOCKETS)
     gate = SocketGate(page)
     frame = open_board(page)
     board_frame = next(f for f in page.frames if f.url.endswith("/board"))
@@ -999,8 +1010,7 @@ def test_a_secret_typed_while_the_socket_is_down_ends_redacted_when_it_comes_bac
     room = "board-offline-secret"
     world.create_room(room)
     page = ui.open(room)
-    page.context.add_init_script(TRACK_SOCKETS)
-    page.reload()
+    reload_in_room(page, room, TRACK_SOCKETS)
     gate = SocketGate(page)
     evidence = BoardEvidence(page)
     frame = open_board(page)
@@ -1083,8 +1093,7 @@ def test_a_change_the_page_refuses_is_told_to_the_person_and_offered_again(
     room = "board-refused"
     world.create_room(room)
     page = ui.open(room)
-    page.context.add_init_script(RECORD_FRAME_CHANGES)
-    page.reload()
+    reload_in_room(page, room, RECORD_FRAME_CHANGES)
     frame = open_board(page)
     board_frame = next(f for f in page.frames if f.url.endswith("/board"))
     page.evaluate(
@@ -1125,8 +1134,7 @@ def test_a_change_held_while_offline_is_sent_even_if_the_pane_was_closed(
     room = "board-offline-closed"
     world.create_room(room)
     page = ui.open(room)
-    page.context.add_init_script(TRACK_SOCKETS)
-    page.reload()
+    reload_in_room(page, room, TRACK_SOCKETS)
     gate = SocketGate(page)
     frame = open_board(page)
     board_frame = next(f for f in page.frames if f.url.endswith("/board"))
@@ -1192,8 +1200,7 @@ def test_a_change_held_offline_survives_going_to_another_room_and_home(
     world.create_room(room)
     world.create_room(other)
     page = ui.open(room)
-    page.context.add_init_script(TRACK_SOCKETS)
-    page.reload()
+    reload_in_room(page, room, TRACK_SOCKETS)
     gate = SocketGate(page)
     frame = open_board(page)
     board_frame = next(f for f in page.frames if f.url.endswith("/board"))
@@ -1229,8 +1236,7 @@ def test_a_pane_reopened_while_still_offline_shows_and_builds_on_the_latest_shap
     room = "board-held-reopen"
     world.create_room(room)
     page = ui.open(room)
-    page.context.add_init_script(TRACK_SOCKETS)
-    page.reload()
+    reload_in_room(page, room, TRACK_SOCKETS)
     gate = SocketGate(page)
     frame = open_board(page)
     board_frame = next(f for f in page.frames if f.url.endswith("/board"))
