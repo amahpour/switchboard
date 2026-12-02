@@ -8290,7 +8290,8 @@
   // was gone, and the Save they were about to press was a detached node (board-card-draft). So
   // every field the person changed carries over, the edit form stays open, and focus and the
   // caret stay in the field; a field they did not touch shows the new item's value.
-  let boardDetailCache = null;  // { key, el, item, url } of the card on show, or null
+  let boardDetailSeq = 0;       // the last id given to an opening of a card
+  let boardDetailCache = null;  // { key, el, item, url, id } of the card on show, or null
   const BOARD_DRAFT_FIELDS = [  // id -> what the old card showed in it, when untouched
     ['board-edit-title', function (i) { return i.title || ''; }],
     ['board-edit-detail', function (i) { return i.detail || ''; }],
@@ -8337,8 +8338,11 @@
     if (boardDetailCache && boardDetailCache.key === key) return boardDetailCache.el;
     const old = boardDetailCache;
     const card = boardDetail(r, i);
-    if (old && old.item.label === i.label && old.url === r.board.url) boardDraftApply(card, boardDraftOf(old));
-    boardDetailCache = { key: key, el: card, item: i, url: r.board.url };
+    // one id per opening of a card: kept when the same card is rebuilt, new when another is opened
+    const same = !!(old && old.item.label === i.label && old.url === r.board.url);
+    if (same) boardDraftApply(card, boardDraftOf(old));
+    const id = same ? old.id : ++boardDetailSeq;
+    boardDetailCache = { key: key, el: card, item: i, url: r.board.url, id: id };
     return card;
   }
 
@@ -8898,14 +8902,18 @@
     const r = activeRoom();
     if (!r) return;
     if (!body.url && r.board) body = Object.assign({ url: r.board.url }, body);
+    const opening = boardDetailCache ? boardDetailCache.id : null;
     try {
       const res = await api('POST', '/api/rooms/' + encodeURIComponent(r.slug) + '/review', body);
       r.boardGeneration = (r.boardGeneration || 0) + 1;
       setBoards(r, res.boards);
       if (!r.board) state.boardOpen = false;
       // the move was sent, so what was typed for it is spent: the card is built fresh, not from its
-      // draft (boardDetailFor), and Save closes the edit form as it always did
-      boardDetailCache = null;
+      // draft (boardDetailFor), and Save closes the edit form as it always did. Only if the card on
+      // show is still the opening the move was made from: the page stays live while the POST is
+      // pending, and typing in another card (F2), or in this one closed and opened again (F4), is
+      // a draft this move never sent. A members frame that rebuilt the card keeps its id.
+      if (opening !== null && boardDetailCache && boardDetailCache.id === opening) boardDetailCache = null;
       renderBoard();
       return true;
     } catch (e) {
