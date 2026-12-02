@@ -249,3 +249,349 @@ def test_shards_keep_every_test_and_a_big_selection_needs_more_than_one() -> Non
     assert sorted(got) == sorted(nodes)
     assert ss.plan_shards(ss.Selection(nodes[:1]), {}) == {"plain": 1}
     assert ss.plan_shards(ss.Selection(), {}) == {}
+
+
+# ---- a change outside a test's body (#1114 F1, F4, F6) --------------------------------------------
+
+
+def code(*lines: str) -> str:
+    return "\n".join(lines) + "\n"
+
+
+def names(sel: ss.Selection) -> set[str]:
+    return {n.split("::", 1)[1] for n in sel.nodes}
+
+
+def edit(old: str, a: str, b: str) -> str:
+    assert old.count(a) == 1, a
+    return old.replace(a, b)
+
+
+MODULE = """\
+import json
+import pytest
+
+CASES = [1, 2]
+LIMIT = 5
+
+
+@pytest.mark.parametrize("n", CASES)
+def test_cases(n):
+    assert n
+
+
+def test_limit():
+    assert LIMIT
+
+
+def test_plain():
+    assert json
+    assert True
+"""
+
+
+def test_a_changed_module_constant_selects_the_tests_that_use_it() -> None:
+    """A changed `parametrize` list or constant selected nothing, so the job passed with no test run."""
+    assert names(run(MODULE, edit(MODULE, "CASES = [1, 2]", "CASES = [1, 2, 3]"))) == {"test_cases"}
+    assert names(run(MODULE, edit(MODULE, "LIMIT = 5", "LIMIT = 6"))) == {"test_limit"}
+
+
+def test_a_changed_constant_reaches_a_test_through_a_helper_and_a_fixture() -> None:
+    old = code(
+        "X = 1",
+        "",
+        "",
+        "def h():",
+        "    return X",
+        "",
+        "",
+        "@pytest.fixture",
+        "def fx():",
+        "    return h()",
+        "",
+        "",
+        "def test_t(fx):",
+        "    assert fx",
+        "",
+        "",
+        "def test_u():",
+        "    assert 1",
+    )
+    assert names(run(old, edit(old, "X = 1", "X = 2"))) == {"test_t"}
+
+
+def test_a_changed_import_selects_the_tests_that_use_the_name() -> None:
+    assert names(run(MODULE, edit(MODULE, "import json", "import json as j"))) == {
+        "test_plain"
+    }  # json is gone
+    added = edit(MODULE, "import pytest", "import pytest\nimport os")
+    assert names(run(MODULE, added)) == set()  # nothing uses os
+    used = edit(added, "    assert True", "    assert os")
+    assert names(run(MODULE, used)) == {"test_plain"}
+
+
+def test_a_changed_class_attribute_selects_every_test_in_the_class() -> None:
+    old = code(
+        "class TestC:",
+        "    mode = 'a'",
+        "",
+        "    def test_1(self):",
+        "        assert 1",
+        "",
+        "    def test_2(self):",
+        "        assert 2",
+        "",
+        "",
+        "def test_o():",
+        "    assert 3",
+    )
+    assert names(run(old, edit(old, "'a'", "'b'"))) == {"TestC::test_1", "TestC::test_2"}
+
+
+def test_a_changed_nested_class_header_selects_the_tests_of_the_outer_class_and_the_nested() -> None:
+    old = code(
+        "class TestC:",
+        "    def test_1(self):",
+        "        assert 1",
+        "",
+        "    class TestIn:",
+        "        def test_2(self):",
+        "            assert 2",
+    )
+    got = names(run(old, edit(old, "class TestIn:", "class TestIn(object):")))
+    assert got == {"TestC::test_1", "TestC::TestIn::test_2"}
+
+
+def test_a_test_inside_if_try_and_a_nested_class_is_found_and_named() -> None:
+    new = """\
+import sys
+
+if sys.platform:
+    def test_in_if():
+        assert 1
+
+try:
+    def test_in_try():
+        assert 1
+except ImportError:
+    pass
+
+
+class TestOuter:
+    class TestInner:
+        def test_deep(self):
+            assert 1
+"""
+    got = names(run(None, new))
+    assert got == {"test_in_if", "test_in_try", "TestOuter::TestInner::test_deep"}
+
+
+def test_a_unittest_testcase_is_collected_whatever_its_name() -> None:
+    new = code(
+        "import unittest",
+        "",
+        "",
+        "class Checks(unittest.TestCase):",
+        "    def test_a(self):",
+        "        self.assertTrue(1)",
+        "",
+        "",
+        "class NotTests:",
+        "    def test_b(self):",
+        "        pass",
+    )
+    assert names(run(None, new)) == {"Checks::test_a"}
+
+
+def test_a_fixture_renamed_with_name_is_found_by_that_name() -> None:
+    old = code(
+        "import pytest",
+        "",
+        "",
+        '@pytest.fixture(name="world")',
+        "def make_world():",
+        "    return 1",
+        "",
+        "",
+        "def test_t(world):",
+        "    assert world",
+        "",
+        "",
+        "def test_u(make_world):",
+        "    assert 1",
+    )
+    got = names(run(old, edit(old, "return 1\n\n\ndef test_t", "return 2\n\n\ndef test_t")))
+    assert got == {"test_t"}
+
+
+def test_a_removed_class_decorator_selects_the_tests_that_remain() -> None:
+    """A change that only deletes lines was placed by the new file alone, so a removed `skip` or
+    `parametrize` on a class selected none of its tests."""
+    old = code(
+        "import pytest",
+        "",
+        "",
+        "@pytest.mark.skip",
+        "class TestC:",
+        "    def test_1(self):",
+        "        assert 1",
+        "",
+        "    def test_2(self):",
+        "        assert 2",
+        "",
+        "",
+        "def test_o():",
+        "    assert 3",
+    )
+    got = names(run(old, edit(old, "@pytest.mark.skip\n", "")))
+    assert got == {"TestC::test_1", "TestC::test_2"}
+
+
+def test_a_removed_class_attribute_selects_the_class() -> None:
+    old = code(
+        "class TestC:",
+        "    mode = 'a'",
+        "    other = 1",
+        "",
+        "    def test_1(self):",
+        "        assert 1",
+        "",
+        "",
+        "def test_o():",
+        "    assert 3",
+    )
+    assert names(run(old, edit(old, "    mode = 'a'\n", ""))) == {"TestC::test_1"}
+
+
+def test_a_changed_autouse_fixture_selects_every_test_in_its_module_or_class() -> None:
+    """No test names an autouse fixture, so a change to it selected nothing."""
+    old = code(
+        "import pytest",
+        "",
+        "",
+        "@pytest.fixture(autouse=True)",
+        "def env():",
+        "    return 1",
+        "",
+        "",
+        "def test_a():",
+        "    assert 1",
+        "",
+        "",
+        "class TestC:",
+        "    @pytest.fixture(autouse=True)",
+        "    def inner(self):",
+        "        return 1",
+        "",
+        "    def test_b(self):",
+        "        assert 1",
+        "",
+        "",
+        "def test_z():",
+        "    assert 1",
+    )
+    assert names(run(old, edit(old, "def env():\n    return 1", "def env():\n    return 2"))) == {
+        "test_a", "test_z", "TestC::test_b",
+    }  # fmt: skip
+    assert names(
+        run(old, edit(old, "def inner(self):\n        return 1", "def inner(self):\n        return 2"))
+    ) == {"TestC::test_b"}
+
+
+@pytest.mark.parametrize("hook", ["setup_method", "teardown_method", "setup_class", "setup_module", "setUp"])
+def test_a_changed_setup_or_teardown_hook_selects_every_test_in_its_scope(hook: str) -> None:
+    arg = "cls" if hook == "setup_class" else "self" if hook != "setup_module" else "mod"
+    tail = "def test_o():\n    assert 3\n"
+    if hook == "setup_module":
+        old = code(
+            f"def {hook}({arg}):",
+            "    pass",
+            "",
+            "",
+            "class TestC:",
+            "    def test_1(self):",
+            "        assert 1",
+            "",
+            "",
+            f"{tail}",
+        )
+        got = names(run(old, edit(old, "    pass", "    x = 1")))
+        assert got == {"TestC::test_1", "test_o"}
+        return
+    old = code(
+        "class TestC:",
+        f"    def {hook}({arg}):",
+        "        pass",
+        "",
+        "    def test_1(self):",
+        "        assert 1",
+        "",
+        "",
+        f"{tail}",
+    )
+    got = names(run(old, edit(old, "        pass", "        x = 1")))
+    assert got == {"TestC::test_1"}
+
+
+def test_a_helper_a_hook_uses_selects_the_hooks_scope() -> None:
+    old = code(
+        "def prep():",
+        "    return 1",
+        "",
+        "",
+        "class TestC:",
+        "    def setup_method(self):",
+        "        prep()",
+        "",
+        "    def test_1(self):",
+        "        assert 1",
+        "",
+        "",
+        "def test_o():",
+        "    assert 3",
+    )
+    assert names(run(old, edit(old, "return 1", "return 2"))) == {"TestC::test_1"}
+
+
+def test_a_changed_line_no_rule_places_selects_the_whole_file_and_says_which() -> None:
+    """Fail closed: a module-level call that binds nothing could affect any test."""
+    old = code(
+        "import sys",
+        "",
+        "sys.path.insert(0, 'a')",
+        "",
+        "",
+        "def test_a():",
+        "    assert 1",
+        "",
+        "",
+        "def test_b():",
+        "    assert 2",
+    )
+    sel = run(old, edit(old, "'a'", "'b'"))
+    assert names(sel) == {"test_a", "test_b"}
+    assert len(sel.widened) == 1 and "line 3" in sel.widened[0] and T in sel.widened[0]
+    assert "line 3" in ss.summary_text(sel, {})
+
+
+def test_a_changed_blank_line_or_comment_outside_a_body_selects_nothing() -> None:
+    assert names(run(BASE, BASE.replace("\n\n\ndef test_b", "\n\n# note\n\ndef test_b"))) == set()
+    cls = "class TestC:\n    # x\n    def test_1(self):\n        assert 1\n"
+    assert names(run(cls, cls.replace("# x", "# y"))) == set()
+
+
+def test_an_import_in_a_big_file_selects_only_the_tests_that_use_it() -> None:
+    """The real tests/e2e/test_web_ui.py: touching one top import selects its users, not the whole file."""
+    path = "tests/e2e/test_web_ui.py"
+    old = (ROOT / path).read_text()
+    tree = ss.scan(old, path)
+    tests = [f for f in tree.funcs if f.is_test]
+    for lf in tree.leaves:
+        users = {f.qualname for f in tests if f.refs & lf.names}
+        if lf.kind == "binds" and lf.names and lf.start == lf.end and 0 < len(users) < len(tests) // 2:
+            break
+    else:  # the file would have to stop importing anything its tests use
+        pytest.fail("no import in the file is used by some tests and not by most")
+    lines = old.splitlines(keepends=True)
+    lines[lf.start - 1] = lines[lf.start - 1].rstrip("\n") + "  # touched\n"
+    assert names(run(old, "".join(lines), path)) == users

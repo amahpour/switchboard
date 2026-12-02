@@ -5,6 +5,7 @@ Each test names the bug it catches. The last one runs the runner for real on a t
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 import sys
 import time
@@ -43,7 +44,9 @@ def test_a_repeated_case_names_its_run() -> None:
     assert stress.run_of("tests.unit.test_x::test_a[r12]") == 12
     assert stress.run_of("tests.unit.test_x::test_a[case-r3]") == 3
     assert stress.run_of("tests.unit.test_x::test_a") is None
-    assert stress.run_of("tests.unit.test_x::test_a[r3-case]") is None
+    assert stress.run_of("tests.unit.test_x::test_a[r3-case]") == 3  # the plugin's id may come first
+    assert stress.run_of("tests.unit.test_x::test_a[a-r3-b]") == 3
+    assert stress.run_of("tests.unit.test_x::test_a[r3x]") is None
 
 
 def test_the_summary_names_the_test_the_run_the_store_and_the_seed() -> None:
@@ -135,3 +138,68 @@ def test_the_runner_fails_a_test_that_fails_in_one_run_and_names_it(tmp_path: Pa
     assert "FAILED" in r.stdout
     assert "test_the_fifth_call_loses[r4]" in r.stdout
     assert "99" in r.stdout
+
+
+def test_the_headline_counts_what_was_stressed_and_the_failed_tests_are_listed_apart() -> None:
+    """CI run 46966932940: "FAILED: 7 test(s)" above seven names read as seven failures; one had failed."""
+    nodes = [f"tests/unit/test_x.py::test_{c}" for c in "abcdefg"]
+    rep = stress.Report(5, "origin/main", "all", "1/1", nodes, [], runs=30)
+    rep.failures.append(stress.Failure("tests.unit.test_x::test_c[r2]", "alone", "sqlite", "2", 5, "cmd"))
+    head, _, rest = stress.summary(rep).partition("Stressed:")
+    assert "**FAILED**: 7 test(s) stressed, 1 failed" in head
+    stressed, _, failed = rest.partition("Failed:")
+    assert stressed.count("- `") == 7 and failed.splitlines()[2] == "- `tests.unit.test_x::test_c[r2]`"
+    assert failed.count("- `") == 1
+
+
+def _runner(nodes: list[str], *argv: str) -> stress.Runner:
+    return stress.Runner(stress.parse_args(["--seed", "1", *argv]), nodes, set(), [])
+
+
+def test_a_test_that_skips_in_every_run_is_listed_as_skipped_not_passed(tmp_path: Path) -> None:
+    """A skipped test ran nothing, so "passed" for it is false."""
+    (tmp_path / "test_sk.py").write_text(
+        "import pytest\n\n\ndef test_ok():\n    assert 1\n\n\n"
+        "@pytest.mark.skip(reason='x')\ndef test_skipped():\n    assert 1\n"
+    )
+    nodes = [f"{tmp_path}/test_sk.py::test_ok", f"{tmp_path}/test_sk.py::test_skipped"]
+    runner = _runner(nodes)
+    try:
+        for _ in range(2):
+            assert runner.stage("x", nodes, "sqlite", [], False).code == 0
+        assert runner.skipped() == [nodes[1]]
+    finally:
+        shutil.rmtree(runner.tmp, ignore_errors=True)
+    rep = stress.Report(1, "b", "all", "1/1", nodes, [], runs=10, skipped=[nodes[1]])
+    stressed, _, skipped = stress.summary(rep).partition("Skipped in every run")
+    assert "1 test(s) stressed" in stressed and "test_ok" in stressed
+    assert "test_skipped" in skipped and "test_ok" not in skipped
+
+
+def test_a_hung_run_ends_with_the_test_named(tmp_path: Path) -> None:
+    """Without a timeout a hang held the job until the runner's own limit and named nothing."""
+    (tmp_path / "test_hang.py").write_text("import time\n\n\ndef test_hangs():\n    time.sleep(120)\n")
+    node = f"{tmp_path}/test_hang.py::test_hangs"
+    runner = _runner([node], "--timeout", "3")
+    try:
+        t = time.monotonic()
+        st = runner.stage("x", [node], "sqlite", [], False)
+        assert time.monotonic() - t < 60 and st.timed_out and st.code != 0
+        runner.fail(st, "alone", "sqlite", [node], "1", "cmd")
+    finally:
+        shutil.rmtree(runner.tmp, ignore_errors=True)
+    (f,) = runner.report.failures
+    assert f.test == node and "killed" in f.detail
+    assert node in stress.summary(runner.report)
+
+
+def test_the_repeat_line_names_the_base_by_its_commit(tmp_path: Path) -> None:
+    """`HEAD^1` means something else outside CI, so the line that repeats a failure carries the sha."""
+    sha = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True, check=True
+    ).stdout.strip()
+    runner = _runner(["tests/unit/test_x.py::test_a"], "--base", "HEAD")
+    try:
+        assert f"--base {sha} " in runner.repro() and "HEAD" not in runner.repro()
+    finally:
+        shutil.rmtree(runner.tmp, ignore_errors=True)

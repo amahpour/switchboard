@@ -9,10 +9,21 @@ it go in, test node ids come out, so every rule has a unit test with no git in i
 it can't resolve, a diff it can't read or a test file that doesn't parse stops the job, since an
 empty selection would pass it.
 
-A test is selected when its own lines (decorators included) are added or changed, or when a line
-inside it was removed and it is still there. A parametrized test is one node id, so pytest runs
-all its cases. A helper (any other function in a test file) that changed selects the tests in that
-file that mention it by name, through other helpers too. A change to a shared helper
+Every changed line selects every test it can affect, and a line the rules can't place widens the
+selection instead of vanishing. Tests are found wherever pytest collects them: in `if`, `try` and
+`with`, in nested classes, in `unittest.TestCase` subclasses whatever their name.
+- A test is selected when its own lines (decorators included) change. A parametrized test is one
+  node id, so pytest runs all its cases.
+- A changed line in a class but outside its methods (an attribute, a decorator, a `parametrize`
+  list, a nested class's header) selects every test in that class, nested classes included.
+- A changed autouse fixture or setup/teardown hook selects every test in its scope: class or module.
+- A changed helper, fixture (its `name=` when it has one), module-level assignment or import selects
+  the tests in the file that use a name it binds, through other helpers, fixtures and statements.
+- Removed lines are placed in the old file by qualified name and select the matching tests that
+  still exist; a deleted test selects nothing.
+- Fail closed: a changed line (not blank, not a comment) that none of this places selects every test
+  in its file, and the summary says which line.
+A change to a shared helper
 (`conftest.py`, `ui_world.py`, `fakes/`, any other module that isn't a test file) selects nothing by
 itself and is listed. `live`, `compat`, `image`, `eval` and `perf` tests are left out: they need
 what CI doesn't have, or they time things on purpose.
@@ -55,6 +66,7 @@ class Selection:
     nodes: tuple[str, ...] = ()  # every selected node id, in file and line order
     browser: frozenset[str] = frozenset()  # the ones among them that are browser tests
     shared: tuple[str, ...] = ()  # changed shared helpers (they select nothing by themselves)
+    widened: tuple[str, ...] = ()  # changed lines no rule placed, each of which selected its whole file
 
     @property
     def plain(self) -> tuple[str, ...]:
@@ -66,18 +78,6 @@ class Selection:
         if kind == "browser":
             return tuple(n for n in self.nodes if n in self.browser)
         return self.nodes
-
-
-@dataclass
-class Func:
-    qualname: str  # "test_x" or "TestC::test_x"
-    name: str
-    start: int  # the first decorator's line, or the def's
-    end: int
-    is_test: bool
-    markers: frozenset[str]
-    refs: frozenset[str]  # names it mentions, and the arguments it takes (fixtures)
-    cls: str | None = None
 
 
 @dataclass
@@ -168,6 +168,7 @@ def _mark_names(node: ast.AST) -> set[str]:
 
 
 def _refs(fn: ast.AST) -> frozenset[str]:
+    """Names a node mentions: names, attributes, arguments and string constants (`usefixtures("x")`)."""
     out: set[str] = set()
     for n in ast.walk(fn):
         if isinstance(n, ast.Name):
@@ -176,6 +177,8 @@ def _refs(fn: ast.AST) -> frozenset[str]:
             out.add(n.attr)
         elif isinstance(n, ast.arg):
             out.add(n.arg)
+        elif isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value.isidentifier():
+            out.add(n.value)
     return frozenset(out)
 
 
@@ -183,8 +186,158 @@ def _start(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> int:
     return min([node.lineno, *(d.lineno for d in node.decorator_list)])
 
 
-def functions(text: str, path: str) -> tuple[list[Func], dict[str, tuple[int, int]]]:
-    """Every function in a test file, and each test class's header lines (decorators to its first line)."""
+HOOKS = frozenset(
+    {
+        "setup_method", "teardown_method", "setup_class", "teardown_class", "setup_module",
+        "teardown_module", "setup_function", "teardown_function", "setup", "teardown",
+        "setUp", "tearDown", "setUpClass", "tearDownClass", "setUpModule", "tearDownModule",
+        "asyncSetUp", "asyncTearDown",
+    }
+)  # fmt: skip
+
+
+@dataclass
+class Func:
+    qualname: str  # "test_x" or "TestC::Inner::test_x"
+    name: str
+    start: int  # the first decorator's line, or the def's
+    end: int
+    is_test: bool
+    markers: frozenset[str]
+    refs: frozenset[str]  # names it mentions, and the arguments it takes (fixtures)
+    cls: str | None = None  # the qualified name of its class
+    names: frozenset[str] = frozenset()  # what else it is called: a fixture's `name=`
+    scope: str | None = None  # "class" or "module" for a setup/teardown hook or an autouse fixture
+
+    @property
+    def called(self) -> frozenset[str]:
+        """The names a test can reach it by: a renamed fixture is its `name=`, not its def's name."""
+        return self.names or frozenset({self.name})
+
+
+@dataclass
+class Cls:
+    qual: str
+    name: str
+    start: int
+    end: int
+    collected: bool  # pytest collects tests from it
+    own: frozenset[int]  # its lines outside its methods and nested classes (a docstring excluded)
+    refs: frozenset[str]  # what its own lines mention, or all of it when it isn't collected
+
+
+@dataclass
+class Leaf:
+    """A module-level statement that is not a def or a class: an assignment, an import, a call."""
+
+    start: int
+    end: int
+    names: frozenset[str]  # what it binds
+    refs: frozenset[str]
+    kind: str  # "binds", "all" (pytestmark), "doc" (a docstring) or "other"
+
+
+@dataclass
+class Tree:
+    lines: list[str]
+    funcs: list[Func]
+    classes: list[Cls]
+    leaves: list[Leaf]
+
+
+@dataclass
+class Direct:
+    """What a set of changed lines touches, before names are followed."""
+
+    quals: set[str] = field(default_factory=set)  # tests whose own lines changed
+    classes: set[str] = field(default_factory=set)  # classes all of whose tests are affected
+    names: set[str] = field(default_factory=set)  # helpers, fixtures, imports and constants that changed
+    module: bool = False  # every test in the file
+    widen: list[str] = field(default_factory=list)  # why the whole file is selected, one line each
+
+    def merge(self, other: Direct) -> None:
+        self.quals |= other.quals
+        self.classes |= other.classes
+        self.names |= other.names
+        self.module = self.module or other.module
+        seen = {w.split(":")[0] for w in self.widen}  # one line, changed and removed, is one reason
+        self.widen += [w for w in other.widen if w.split(":")[0] not in seen]
+
+
+def _is_fixture(d: ast.expr) -> ast.Call | None | bool:
+    """A `pytest.fixture` decorator: its call, True for the bare name, or None."""
+    target = d.func if isinstance(d, ast.Call) else d
+    name = target.attr if isinstance(target, ast.Attribute) else getattr(target, "id", "")
+    if name != "fixture":
+        return None
+    return d if isinstance(d, ast.Call) else True
+
+
+def _fixture_traits(node: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[str | None, bool]:
+    """A fixture's `name=` and whether it is autouse (anything but a literal False counts as autouse)."""
+    name, auto = None, False
+    for d in node.decorator_list:
+        fx = _is_fixture(d)
+        if isinstance(fx, ast.Call):
+            for kw in fx.keywords:
+                if (
+                    kw.arg == "name"
+                    and isinstance(kw.value, ast.Constant)
+                    and isinstance(kw.value.value, str)
+                ):
+                    name = kw.value.value
+                elif kw.arg == "autouse":
+                    auto = not (isinstance(kw.value, ast.Constant) and kw.value.value is False)
+    return name, auto
+
+
+def _bound(node: ast.stmt) -> set[str]:
+    out: set[str] = set()
+
+    def target(t: ast.expr) -> None:
+        if isinstance(t, ast.Name):
+            out.add(t.id)
+        elif isinstance(t, ast.Tuple | ast.List):
+            for e in t.elts:
+                target(e.value if isinstance(e, ast.Starred) else e)
+
+    if isinstance(node, ast.Assign):
+        for t in node.targets:
+            target(t)
+    elif isinstance(node, ast.AnnAssign | ast.AugAssign):
+        target(node.target)
+    elif isinstance(node, ast.Import):
+        out |= {(a.asname or a.name.split(".")[0]) for a in node.names}
+    elif isinstance(node, ast.ImportFrom):
+        out |= {(a.asname or a.name) for a in node.names if a.name != "*"}
+        if any(a.name == "*" for a in node.names):
+            out.add("*")  # binds names we can't see
+    return out
+
+
+def _children(node: ast.stmt) -> list[list[ast.stmt]]:
+    """The statement lists inside a compound statement (if, try, with, for, while, match)."""
+    out: list[list[ast.stmt]] = []
+    for attr in ("body", "orelse", "finalbody"):
+        if isinstance(getattr(node, attr, None), list):
+            out.append(getattr(node, attr))
+    for h in getattr(node, "handlers", []):
+        out.append(h.body)
+    for c in getattr(node, "cases", []):
+        out.append(c.body)
+    return out
+
+
+def _is_docstring(node: ast.stmt) -> bool:
+    return (
+        isinstance(node, ast.Expr)
+        and isinstance(node.value, ast.Constant)
+        and isinstance(node.value.value, str)
+    )
+
+
+def scan(text: str, path: str) -> Tree:
+    """Every function, class and module-level statement of a test file, wherever pytest finds them."""
     try:
         tree = ast.parse(text, filename=path)
     except SyntaxError as e:
@@ -195,71 +348,225 @@ def functions(text: str, path: str) -> tuple[list[Func], dict[str, tuple[int, in
             isinstance(t, ast.Name) and t.id == "pytestmark" for t in node.targets
         ):
             module_marks |= _mark_names(node.value)
-    out: list[Func] = []
-    headers: dict[str, tuple[int, int]] = {}
+    # unittest.TestCase subclasses are collected whatever their name; so are their local subclasses
+    bases: dict[str, list[str]] = {}
+    for n in ast.walk(tree):
+        if isinstance(n, ast.ClassDef):
+            bases[n.name] = [getattr(b, "attr", getattr(b, "id", "")) for b in n.bases]
+    unit = {name for name, bs in bases.items() if any(b.endswith("TestCase") for b in bs)}
+    while grown := {name for name, bs in bases.items() if name not in unit and unit & set(bs)}:
+        unit |= grown
+    out = Tree(text.splitlines(), [], [], [])
 
-    def add(
-        node: ast.FunctionDef | ast.AsyncFunctionDef, cls: ast.ClassDef | None, cls_marks: set[str]
-    ) -> None:
-        is_test = node.name.startswith("test") and (cls is None or cls.name.startswith("Test"))
-        marks = module_marks | cls_marks
-        for d in node.decorator_list:
-            marks |= _mark_names(d)
-        qual = f"{cls.name}::{node.name}" if cls else node.name
-        out.append(
-            Func(
-                qual,
-                node.name,
-                _start(node),
-                node.end_lineno or node.lineno,
-                is_test,
-                frozenset(marks),
-                _refs(node),
-                cls.name if cls else None,
-            )
-        )
-
-    def walk(body: list[ast.stmt], cls: ast.ClassDef | None, cls_marks: set[str]) -> None:
+    def walk(body: list[ast.stmt], cls: list[ast.ClassDef], marks: set[str], collected: bool) -> None:
         for node in body:
             if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-                add(node, cls, cls_marks)
-            elif isinstance(node, ast.ClassDef) and cls is None:
-                marks = set()
+                qual = "::".join([*(c.name for c in cls), node.name])
+                fx_name, auto = _fixture_traits(node)
+                is_test = node.name.startswith("test") and collected and not _is_fixture_any(node)
+                m = set(marks)
                 for d in node.decorator_list:
-                    marks |= _mark_names(d)
-                headers[node.name] = (_start(node), node.body[0].lineno - 1 if node.body else node.lineno)
-                walk(node.body, node, marks)
+                    m |= _mark_names(d)
+                scope = None
+                if node.name in HOOKS or auto:
+                    scope = "class" if cls else "module"
+                out.funcs.append(
+                    Func(
+                        qual, node.name, _start(node), node.end_lineno or node.lineno, is_test,
+                        frozenset(m), _refs(node), "::".join(c.name for c in cls) or None,
+                        frozenset({fx_name} if fx_name else ()), scope,
+                    )
+                )  # fmt: skip
+            elif isinstance(node, ast.ClassDef):
+                m = set(marks)
+                for d in node.decorator_list:
+                    m |= _mark_names(d)
+                for s in node.body:
+                    if isinstance(s, ast.Assign) and any(
+                        isinstance(t, ast.Name) and t.id == "pytestmark" for t in s.targets
+                    ):
+                        m |= _mark_names(s.value)
+                ok = collected and (node.name.startswith("Test") or node.name in unit)
+                qual = "::".join([*(c.name for c in cls), node.name])
+                out.classes.append(_cls(node, qual, ok))
+                walk(node.body, [*cls, node], m, ok)
+            else:
+                kids = _children(node)
+                if kids:
+                    for k in kids:
+                        walk(k, cls, marks, collected)
+                elif not cls:
+                    names = _bound(node)
+                    kind = "binds" if names else "other"
+                    if _is_docstring(node):
+                        kind = "doc"
+                    elif "pytestmark" in names:
+                        kind = "all"
+                    out.leaves.append(
+                        Leaf(node.lineno, node.end_lineno or node.lineno, frozenset(names), _refs(node), kind)
+                    )
 
-    walk(tree.body, None, set())
-    return out, headers
+    walk(tree.body, [], module_marks, True)
+    return out
+
+
+def _is_fixture_any(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    return any(_is_fixture(d) for d in node.decorator_list)
+
+
+def _cls(node: ast.ClassDef, qual: str, collected: bool) -> Cls:
+    """A class's own lines: all of it but its methods, its nested classes' bodies and its docstring."""
+    end = node.end_lineno or node.lineno
+    lines = set(range(_start(node), end + 1))
+    refs: set[str] = set()
+    for d in [*node.decorator_list, *node.bases, *(k.value for k in node.keywords)]:
+        refs |= _refs(d)
+    skip: list[ast.stmt] = []
+
+    def sweep(body: list[ast.stmt]) -> None:
+        for s in body:
+            if isinstance(s, ast.FunctionDef | ast.AsyncFunctionDef):
+                skip.append(s)
+            elif isinstance(s, ast.ClassDef):
+                lines.difference_update(
+                    range(s.body[0].lineno if s.body else s.lineno, (s.end_lineno or 0) + 1)
+                )
+            else:
+                if _is_docstring(s) and s is node.body[0]:
+                    lines.difference_update(range(s.lineno, (s.end_lineno or s.lineno) + 1))
+                else:
+                    refs.update(_refs(s) if _children(s) == [] else _header_refs(s))
+                for k in _children(s):
+                    sweep(k)
+
+    sweep(node.body)
+    for s in skip:
+        lines.difference_update(range(_start(s), (s.end_lineno or s.lineno) + 1))
+        if not collected:
+            refs |= _refs(s)
+    if not collected:
+        refs = set(_refs(node))
+    return Cls(qual, node.name, _start(node), end, collected, frozenset(lines), frozenset(refs))
+
+
+def _header_refs(s: ast.stmt) -> set[str]:
+    """Names in a compound statement's own expressions (its test, its context managers), not its body."""
+    out: set[str] = set()
+    for f, v in ast.iter_fields(s):
+        if f in ("body", "orelse", "finalbody", "handlers", "cases"):
+            continue
+        for x in v if isinstance(v, list) else [v]:
+            if isinstance(x, ast.AST):
+                out |= _refs(x)
+    return out
+
+
+def functions(text: str, path: str) -> list[Func]:
+    return scan(text, path).funcs
 
 
 def _hits(ranges: Iterable[tuple[int, int]], lo: int, hi: int) -> bool:
     return any(a <= hi and lo <= b for a, b in ranges)
 
 
-def _changed_in_file(path: str, hunks: Hunks, old: str | None, new: str | None) -> list[Func]:
-    """The tests in one test file this diff adds or changes, helpers' callers included."""
+def _code(tree: Tree, n: int) -> bool:
+    """Whether line n holds code: not blank, not a comment."""
+    if not 1 <= n <= len(tree.lines):
+        return False
+    s = tree.lines[n - 1].strip()
+    return bool(s) and not s.startswith("#")
+
+
+def _direct(tree: Tree, ranges: list[tuple[int, int]]) -> Direct:
+    """What the changed lines of one version of a file touch (every rule of the module docstring)."""
+    d = Direct()
+    placed: set[int] = set()
+    for f in tree.funcs:
+        if _hits(ranges, f.start, f.end):
+            placed.update(range(f.start, f.end + 1))
+            if f.is_test:
+                d.quals.add(f.qualname)
+            else:
+                d.names |= f.called
+                if f.scope == "class" and f.cls:
+                    d.classes.add(f.cls)
+                elif f.scope:
+                    d.module = d.module or f.scope == "module"
+    for c in tree.classes:
+        if _hits(ranges, c.start, c.end):
+            d.names.add(c.name)  # a subclass inherits its tests
+        if not c.collected:
+            if _hits(ranges, c.start, c.end):
+                placed.update(range(c.start, c.end + 1))
+            continue
+        mine = {n for a, b in ranges for n in range(max(a, c.start), min(b, c.end) + 1) if n in c.own}
+        placed |= c.own
+        if any(_code(tree, n) for n in mine):
+            d.classes.add(c.qual)
+    for lf in tree.leaves:
+        if _hits(ranges, lf.start, lf.end):
+            placed.update(range(lf.start, lf.end + 1))
+            if lf.kind == "all" or "*" in lf.names:
+                d.module = True
+            elif lf.kind == "binds":
+                d.names |= lf.names
+            elif lf.kind == "other":
+                d.widen.append(f"line {lf.start}: `{tree.lines[lf.start - 1].strip()[:60]}` binds no name")
+    for a, b in ranges:
+        for n in range(max(a, 1), min(b, len(tree.lines)) + 1):
+            if n not in placed and _code(tree, n):
+                d.widen.append(f"line {n}: `{tree.lines[n - 1].strip()[:60]}` is placed by no rule")
+    return d
+
+
+def _expand(tree: Tree, d: Direct) -> list[Func]:
+    """The tests a Direct affects: follow each changed name through the helpers, fixtures and statements."""
+    binders: list[tuple[frozenset[str], frozenset[str]]] = [
+        (f.called, f.refs) for f in tree.funcs if not f.is_test
+    ]
+    binders += [(frozenset({c.name}), c.refs) for c in tree.classes]
+    binders += [(lf.names, lf.refs) for lf in tree.leaves if lf.kind == "binds"]
+    helpers = set(d.names)
+    grew = True
+    while grew:  # a helper that uses a changed name has changed too
+        grew = False
+        for names, refs in binders:
+            if refs & helpers and not names <= helpers:
+                helpers |= names
+                grew = True
+    classes = set(d.classes) | {c.qual for c in tree.classes if c.collected and c.refs & helpers}
+    module = d.module or bool(d.widen)
+    for f in tree.funcs:
+        if f.scope and not f.is_test and f.refs & helpers:  # a hook or autouse fixture that uses one
+            if f.scope == "class" and f.cls:
+                classes.add(f.cls)
+            else:
+                module = True
+    out = []
+    for f in tree.funcs:
+        if not f.is_test:
+            continue
+        in_class = f.cls is not None and any(f.cls == c or f.cls.startswith(c + "::") for c in classes)
+        if module or in_class or f.qualname in d.quals or f.refs & helpers:
+            out.append(f)
+    return out
+
+
+def _changed_in_file(
+    path: str, hunks: Hunks, old: str | None, new: str | None, widened: list[str] | None = None
+) -> list[Func]:
+    """The tests in one test file this diff adds or changes: those whose lines changed, those a changed
+    line can affect (a class's attributes and decorators, a hook, a name they use), and all of them
+    when a changed line none of the rules places."""
     if hunks.deleted or new is None:
         return []
-    now, headers = functions(new, path)
-    changed = {f.qualname for f in now if _hits(hunks.added, f.start, f.end)}
-    for cls, (lo, hi) in headers.items():  # a class's decorators or header touch every test in it
-        if _hits(hunks.added, lo, hi):
-            changed |= {f.qualname for f in now if f.cls == cls}
+    now = scan(new, path)
+    d = _direct(now, hunks.added)
     if old is not None and hunks.removed:
-        before, _ = functions(old, path)
-        gone_from = {f.qualname for f in before if _hits(hunks.removed, f.start, f.end)}
-        changed |= gone_from & {f.qualname for f in now}  # a deleted test isn't selected: it isn't in `now`
-    helpers = {f.name for f in now if not f.is_test and f.qualname in changed}
-    grew = True
-    while grew:  # a helper that calls a changed helper has changed too
-        grew = False
-        for f in now:
-            if not f.is_test and f.name not in helpers and f.refs & helpers:
-                helpers.add(f.name)
-                grew = True
-    return [f for f in now if f.is_test and (f.qualname in changed or f.refs & helpers)]
+        d.merge(_direct(scan(old, path), hunks.removed))  # removed lines, placed by qualified name
+    if widened is not None:
+        widened += [f"{path} {w}" for w in d.widen]
+    return _expand(now, d)
 
 
 def select(diff: str, old: Mapping[str, str], new: Mapping[str, str]) -> Selection:
@@ -267,6 +574,7 @@ def select(diff: str, old: Mapping[str, str], new: Mapping[str, str]) -> Selecti
     nodes: list[str] = []
     browser: set[str] = set()
     shared: list[str] = []
+    widened: list[str] = []
     for path, hunks in sorted(parse_diff(diff).items()):
         if is_shared_helper(path):
             shared.append(path)
@@ -281,7 +589,7 @@ def select(diff: str, old: Mapping[str, str], new: Mapping[str, str]) -> Selecti
         if len(parts) > 1 and parts[1] in EXCLUDED_DIRS:
             continue
         seen: set[str] = set()
-        for f in _changed_in_file(path, hunks, old.get(path), new[path]):
+        for f in _changed_in_file(path, hunks, old.get(path), new[path], widened):
             if f.markers & EXCLUDED_MARKERS or f.qualname in seen:
                 continue
             seen.add(f.qualname)
@@ -289,7 +597,7 @@ def select(diff: str, old: Mapping[str, str], new: Mapping[str, str]) -> Selecti
             nodes.append(node)
             if BROWSER_MARKER in f.markers:
                 browser.add(node)
-    return Selection(tuple(nodes), frozenset(browser), tuple(shared))
+    return Selection(tuple(nodes), frozenset(browser), tuple(shared), tuple(widened))
 
 
 # ---- shards ---------------------------------------------------------------------------------
@@ -388,6 +696,9 @@ def summary_text(sel: Selection, plan: Mapping[str, int]) -> str:
         lines.append("")
         lines += [f"- `{n}`" + (" (browser)" if n in sel.browser else "") for n in sel.nodes]
         lines += ["", "Runners: " + (", ".join(f"{k} x{v}" for k, v in plan.items()) or "none")]
+    if sel.widened:
+        lines += ["", "A changed line no rule places selects every test in its file:"]
+        lines += [f"- {w}" for w in sel.widened]
     if sel.shared:
         lines += [
             "",

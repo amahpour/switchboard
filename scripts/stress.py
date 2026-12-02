@@ -47,6 +47,7 @@ RUNS = stress_select.RUNS
 MIN_RUNS = 10
 BUDGET_MINUTES = 20
 FRESH = 2  # runs per test and store that each get a process of their own
+TIMEOUT = 15 * 60  # seconds one pytest run may take; a hang ends with the tests named
 TAIL = 60  # lines of a failed stage's output to print
 
 
@@ -64,6 +65,7 @@ class Stage:
     wall: float
     cases: list[Case]
     log: str
+    timed_out: bool = False
 
 
 @dataclass
@@ -88,6 +90,7 @@ class Report:
     runs: int = 0
     notes: list[str] = field(default_factory=list)
     failures: list[Failure] = field(default_factory=list)
+    skipped: list[str] = field(default_factory=list)  # selected tests that skipped in every run
     stages: int = 0
     seconds: float = 0.0
 
@@ -119,13 +122,27 @@ def shuffled(nodes: list[str], seed: int, run: int) -> list[str]:
     return order
 
 
-_RUN = re.compile(r"(?:^|[\[-])r(\d+)\]$")
+_RUN = re.compile(r"\[(?:[^\]]*-)?r(\d+)(?:-[^\]]*)?\]$")
 
 
 def run_of(case_name: str) -> int | None:
-    """The run number a repeated case carries in its id (`test_x[case-r3]`), if it does."""
+    """The run number a repeated case carries in its id: `test_x[r3]`, `[case-r3]` or `[r3-case]`.
+
+    The plugin's parameter goes wherever pytest puts it among the test's own parameters.
+    """
     m = _RUN.search(case_name)
     return int(m[1]) if m else None
+
+
+def node_key(node: str) -> str:
+    """A node id as junit names a case, without its parameters: `tests.unit.test_x.TestC::test_a`."""
+    parts = node.split("::")
+    head = parts[0].removesuffix(".py").replace("/", ".")
+    return "::".join([".".join([head, *parts[1:-1]]), parts[-1]]) if len(parts) > 1 else head
+
+
+def case_key(case_name: str) -> str:
+    return case_name.split("[")[0]
 
 
 def parse_junit(path: Path) -> list[Case]:
@@ -155,7 +172,15 @@ def _env(store: str) -> dict[str, str]:
     return env
 
 
-def run_pytest(nodes: list[str], store: str, browser: bool, extra: list[str], tmp: Path, tag: str) -> Stage:
+def run_pytest(
+    nodes: list[str],
+    store: str,
+    browser: bool,
+    extra: list[str],
+    tmp: Path,
+    tag: str,
+    timeout: float | None = None,
+) -> Stage:
     xml = tmp / f"{tag}.xml"
     cmd = [
         sys.executable,
@@ -172,8 +197,17 @@ def run_pytest(nodes: list[str], store: str, browser: bool, extra: list[str], tm
         *nodes,
     ]
     t = time.monotonic()
-    r = subprocess.run(cmd, cwd=ROOT, env=_env(store), capture_output=True, text=True, check=False)
-    return Stage(r.returncode, time.monotonic() - t, parse_junit(xml), r.stdout + r.stderr)
+    proc = subprocess.Popen(
+        cmd, cwd=ROOT, env=_env(store), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        start_new_session=True,
+    )  # fmt: skip
+    try:
+        out, _ = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)  # the workers too
+        out, _ = proc.communicate()
+        return Stage(124, time.monotonic() - t, parse_junit(xml), out or "", timed_out=True)
+    return Stage(proc.returncode, time.monotonic() - t, parse_junit(xml), out or "")
 
 
 def _is_browser(node: str) -> bool:
@@ -213,6 +247,8 @@ class Runner:
         self.start = time.monotonic()
         self.tmp = Path(tempfile.mkdtemp(prefix="stress-"))
         self.n = 0
+        self.ran: dict[str, list[int]] = {}  # per test: [runs that ran it, runs that skipped it]
+        self.base_sha = self._sha(args.base)
         self.report = Report(args.seed, args.base, args.kind, args.shard, nodes, shared)
         has_pg = bool(os.environ.get("SWITCHBOARD_TEST_POSTGRES_URL"))
         if browser and not has_pg:
@@ -226,18 +262,49 @@ class Runner:
             )
         self.has_pg = has_pg
 
+    @staticmethod
+    def _sha(base: str) -> str:
+        """The base as a commit, so the repeat command works outside CI (`HEAD^1` means nothing there)."""
+        r = subprocess.run(
+            ["git", "rev-parse", "--verify", f"{base}^{{commit}}"],
+            cwd=ROOT, capture_output=True, text=True, check=False,
+        )  # fmt: skip
+        return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else base
+
+    def _tally(self, node: str) -> list[int] | None:
+        """[ran, skipped] for a node. A file outside the rootdir is named by its basename in the junit."""
+        key = node_key(node)
+        if key in self.ran:
+            return self.ran[key]
+        return next((t for k, t in self.ran.items() if key.endswith("." + k)), None)
+
+    def skipped(self) -> list[str]:
+        """The selected tests that skipped in every run that reached them: nothing was stressed."""
+        return [n for n in self.nodes if (t := self._tally(n)) is not None and t[0] == 0 and t[1] > 0]
+
     # -- one stage
     def stage(self, label: str, nodes: list[str], store: str, extra: list[str], browser: bool) -> Stage:
         self.n += 1
-        st = run_pytest(nodes, store, browser, extra, self.tmp, f"s{self.n}")
+        st = run_pytest(nodes, store, browser, extra, self.tmp, f"s{self.n}", self.args.timeout)
         self.report.stages += 1
-        print(f"  {'ok  ' if st.code == 0 else 'FAIL'} {label} [{store}] {st.wall:.1f}s", flush=True)
+        for c in st.cases:
+            self.ran.setdefault(case_key(c.name), [0, 0])[1 if c.skipped else 0] += 1
+        word = "TIMEOUT" if st.timed_out else "ok  " if st.code == 0 else "FAIL"
+        print(f"  {word} {label} [{store}] {st.wall:.1f}s", flush=True)
         if st.code != 0:
             print("\n".join(st.log.splitlines()[-TAIL:]), flush=True)
         return st
 
     def fail(self, st: Stage, phase: str, store: str, nodes: list[str], run_hint: str, repro: str) -> None:
         bad = [c for c in st.cases if c.failed]
+        if st.timed_out:
+            self.report.failures.append(
+                Failure(
+                    ", ".join(nodes), phase, store, run_hint, self.args.seed, repro,
+                    f"no answer in {self.args.timeout:.0f} s, so it was killed: a hang in one of these tests",
+                )
+            )  # fmt: skip
+            return
         if not bad:
             tail = st.log.strip().splitlines()[-1:] or [""]
             self.report.failures.append(
@@ -264,7 +331,7 @@ class Runner:
         if only or a.only:
             which = "".join(f" --only {n}" for n in ([only] if only else a.only))
         else:
-            which = f" --base {a.base} --kind {a.kind} --shard {a.shard}"
+            which = f" --base {self.base_sha} --kind {a.kind} --shard {a.shard}"
         return f"python scripts/stress.py{which} --seed {a.seed}"
 
     # -- alone
@@ -360,6 +427,7 @@ class Runner:
             for k in range(2, r + 1):
                 self.together(k, "postgres" if (self.has_pg and k % 2 == 0) else "sqlite")
 
+        self.report.skipped = self.skipped()
         self.report.seconds = time.monotonic() - self.start
         return self.report
 
@@ -373,12 +441,20 @@ def summary(rep: Report) -> str:
         out.append("No test is added or changed, so nothing was stressed.")
     else:
         verdict = "FAILED" if rep.failures else "passed"
+        failed = list(dict.fromkeys(f.test for f in rep.failures))
+        stressed = [n for n in rep.nodes if n not in rep.skipped]
         out.append(
-            f"**{verdict}**: {len(rep.nodes)} test(s), {rep.runs} runs each alone and together, "
-            f"seed `{rep.seed}`, "
+            f"**{verdict}**: {len(stressed)} test(s) stressed"
+            + (f", {len(failed)} failed" if failed else "")
+            + f", {rep.runs} runs each alone and together, seed `{rep.seed}`, "
             f"{rep.seconds / 60:.1f} min ({rep.kind} {rep.shard})."
         )
-        out += ["", *[f"- `{n}`" for n in rep.nodes]]
+        out += ["", "Stressed:", "", *[f"- `{n}`" for n in stressed]]
+        if failed:
+            out += ["", "Failed:", "", *[f"- `{n}`" for n in failed]]
+        if rep.skipped:
+            out += ["", "Skipped in every run, so not stressed (a skip is not a pass):", ""]
+            out += [f"- `{n}`" for n in rep.skipped]
     for note in rep.notes:
         out += ["", f"> {note}"]
     if rep.shared:
@@ -407,6 +483,12 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     ap.add_argument("--budget", type=float, default=BUDGET_MINUTES, help="minutes")
     ap.add_argument("--seed", type=int, default=None, help="the shuffle's seed (printed; default: random)")
     ap.add_argument("--only", action="append", default=[], help="a node id, instead of the diff (repeatable)")
+    ap.add_argument(
+        "--timeout",
+        type=float,
+        default=TIMEOUT,
+        help="seconds a single pytest run may take before it is killed",
+    )
     ap.add_argument("--no-load", action="store_true", help="no CPU load (not for CI)")
     ap.add_argument(
         "--require-postgres", action="store_true", help="fail when there is no Postgres for the browser tests"
