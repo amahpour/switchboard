@@ -33,6 +33,8 @@
     $('app').classList.remove('whiteboard-open');
     $('whiteboard-toggle').setAttribute('aria-pressed', 'false');
   }
+  // A held board change is the person's to send from that room: leaving it drops what waits (#1103).
+  function forgetBoard(room) { if (whiteboard && room) whiteboard.forget(room); }
   if (whiteboard) {
     whiteboard.configure({ host: $('whiteboard-host'), status: $('whiteboard-status'), result: function (room, request, result) {
       if (state.wsOpen && state.active === room) state.ws.send(JSON.stringify({ t: 'board', room, request, result }));
@@ -2680,7 +2682,7 @@
       state.boardOpen = false;
       state.boardSel = null;
     }
-    if (state.active !== name) closeWhiteboard();
+    if (state.active !== name) { forgetBoard(state.active); closeWhiteboard(); }
     state.active = name;
     const activeR = state.rooms.get(name);
     if (!isMember(activeR)) state.otherOpen = true;  // its row stays in view, under Other rooms (§63)
@@ -8893,6 +8895,7 @@
     closePop();
     if (state.active) markRoomSeen(state.rooms.get(state.active), false);  // what came while it was open was seen
     state.home = true;
+    forgetBoard(state.active);
     closeWhiteboard();
     state.active = null;
     state.pastBoards = null;
@@ -11042,6 +11045,7 @@
         r.slug = l.slug;
         state.rooms.set(l.name, r);
         if (state.active === old) {
+          forgetBoard(old);
           closeWhiteboard();
           state.active = l.name;
           history.replaceState(null, '', '#' + l.slug);
@@ -11082,7 +11086,7 @@
     }
     const was = state.active;
     const pruned = was !== null && gone.has(was);  // a replaced active room counts as pruned
-    if (pruned) { closeWhiteboard(); state.active = null; }
+    if (pruned) { forgetBoard(was); closeWhiteboard(); state.active = null; }
     if (state.inspect && gone.has(state.inspect.room)) closeInspector(false);
     renderTabs();
     renderClosedButton();
@@ -11549,6 +11553,7 @@
     if (state.home) leaveHome();
     if (state.active) markRoomSeen(state.rooms.get(state.active), false);
     state.usage = true;
+    forgetBoard(state.active);
     closeWhiteboard();
     state.active = null;
     state.pastBoards = null;

@@ -622,7 +622,9 @@ def test_the_board_frame_keeps_what_it_sent_until_a_copy_shows_it() -> None:
     app = (STATIC / "whiteboard.js").read_text()
     assert "post('elements', { elements: kept, full: full === true })" in app
     # what the page could not send while its socket was down stays on screen and goes out again (#1103)
-    assert "if (offline && options.send(room, Array.from(offline.values()))) unsent.delete(room);" in app
+    # whether or not the pane is open, and again from open and ready; leaving the room drops them
+    assert "flushHeld(room);" in app and "flushHeld(current);" in app
+    assert "forget(room) { unsent.delete(room); }" in app
 
 
 def test_the_board_ships_none_of_excalidraw_coms_service_settings() -> None:

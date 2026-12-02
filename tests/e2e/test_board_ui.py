@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 from playwright.sync_api import Page, expect
 from test_web_ui import PHONE, UI, no_horizontal_scroll, open_room, tap_more, ui, world  # noqa: F401
-from ui_world import UIWorld, wait_js
+from ui_world import UIWorld, next_frames, wait_js
 
 pytestmark = pytest.mark.e2e
 
@@ -1037,7 +1037,7 @@ def test_text_typed_after_a_board_copy_and_a_font_redraw_is_still_sent(
     page.keyboard.insert_text(" beta gamma")  # not flushed yet: the frame's copy is ahead of the broker's
     # the broker's board arrives (the page hands the frame what it has stored) while the editor is open
     page.evaluate("([room, els]) => window.SBWhiteboard.receive(room, els, true)", ["#" + room, first])
-    board_frame.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+    next_frames(board_frame, 2)
     # a font arrives while the editor is open, and is drawn when it closes. The event is the one the browser
     # sends (it carries `fontfaces`, which Excalidraw's own listener iterates), not a bare Event.
     board_frame.evaluate(
@@ -1094,3 +1094,64 @@ def test_a_change_the_page_refuses_is_told_to_the_person_and_offered_again(
     wait_stored(
         world, room, lambda els: any(e.get("type") == "rectangle" for e in els), "the rectangle never arrived"
     )
+
+
+def test_a_change_held_while_offline_is_sent_even_if_the_pane_was_closed(
+    ui: UI,  # noqa: F811
+    world: UIWorld,  # noqa: F811
+) -> None:
+    """#1103: the page sent a held change only when the board pane was open as the socket came back. Back to
+    chat in between left it held, the broker's board still merged it into the tab's copy, and the drawing was
+    on screen but never stored (a secret in it never cut out). Here the socket is held down, a text with a
+    token is flushed, the pane is closed, and then the socket returns. Fails if nothing is stored, or the
+    token is stored as typed."""
+    room = "board-offline-closed"
+    world.create_room(room)
+    page = ui.open(room)
+    page.context.add_init_script(TRACK_SOCKETS)
+    page.reload()
+    gate = SocketGate(page)
+    frame = open_board(page)
+    board_frame = next(f for f in page.frames if f.url.endswith("/board"))
+    token = "ghp" + "_" + "aB3" * 12
+    gate.close()
+    frame.locator("label").filter(has=frame.locator('[data-testid="toolbar-text"]')).click()
+    box = page.locator("#whiteboard-host iframe").bounding_box()
+    assert box is not None
+    page.mouse.click(box["x"] + box["width"] * 0.3, box["y"] + box["height"] * 0.4)
+    page.keyboard.type("x" * 170 + " " + token)
+    page.keyboard.press("Escape")
+    wait_js(board_frame, "() => window.sbBoard.api.getAppState().editingTextElement === null")
+    board_frame.evaluate("() => window.sbBoard.flush()")
+    expect(page.locator("#whiteboard-status")).to_have_text("Disconnected. Reconnect before drawing.")
+    page.locator("#whiteboard-close").click()
+    expect(page.locator("#whiteboard-panel")).to_be_hidden()
+    assert not any(e.get("type") == "text" for e in stored_elements(world, room))
+    gate.release()
+    stored = wait_stored(world, room, lambda els: any(e.get("type") == "text" for e in els), "no text")
+    assert token not in str(stored) and "[redacted: github token]" in str(stored), str(stored)[:3000]
+
+
+def test_the_frames_own_error_text_is_what_the_page_shows(
+    ui: UI,  # noqa: F811
+    world: UIWorld,  # noqa: F811
+) -> None:
+    """#1103: the frame posts `error` with its own text ("The drawing could not be sent." when posting a
+    change threw), and the page always said "exceeds the board limits". Fails if the status shows the limits
+    text for an error that says something else."""
+    room = "board-error-text"
+    world.create_room(room)
+    page = ui.open(room)
+    open_board(page)
+    board_frame = next(f for f in page.frames if f.url.endswith("/board"))
+    # the page's own message to the frame carries the session and room the frame must answer with
+    board_frame.evaluate(
+        "() => window.addEventListener('message', ev => { window.__hello = ev.data; }, { once: true })"
+    )
+    page.evaluate("() => window.SBWhiteboard.theme()")
+    wait_js(board_frame, "() => !!window.__hello")
+    board_frame.evaluate(
+        """() => parent.postMessage({ t: 'sb-board', action: 'error', session: window.__hello.session,
+          room: window.__hello.room, text: 'The drawing could not be sent.' }, '*')"""
+    )
+    expect(page.locator("#whiteboard-status")).to_have_text("The drawing could not be sent.")

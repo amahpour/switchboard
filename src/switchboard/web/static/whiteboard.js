@@ -89,7 +89,7 @@
     const m = ev.data;
     if (!m || typeof m !== 'object' || m.t !== 'sb-board' || typeof m.action !== 'string') return;
     if (m.action === 'ready' && Object.keys(m).every(k => ['t', 'action', 'session', 'room'].includes(k))) {
-      ready = true; init(); return;
+      ready = true; init(); flushHeld(current); return;
     }
     if (m.session !== session || m.room !== current) return;
     if (m.action === 'navigate' && Object.keys(m).length === 5 && ['ArrowRight','ArrowLeft','Escape'].includes(m.key)) { navigate(m.key);
@@ -129,9 +129,19 @@
       pendingImages.delete(m.request);
       options.result(current, m.request, btoa(binary));
     } else if (m.action === 'error' && Object.keys(m).length === 5 && typeof m.text === 'string' && m.text.length <= 200) {
-      options.status.textContent = 'The drawing exceeds the board limits.';
+      options.status.textContent = m.text; // the frame's own words: the limits, or that it could not be sent
     }
   });
+  // Send what a room holds back, once the socket takes it. Called when the broker's board lands, and when the pane
+  // opens or starts; a socket still down leaves it held for the next call (#1103).
+  function flushHeld(room) {
+    const held = unsent.get(room);
+    if (!held || !options) return;
+    const batch = Array.from(held.values());
+    if (!options.send(room, batch)) return;
+    unsent.delete(room);
+    cache.set(room, rules.batch(rules.merge(cache.get(room) || [], batch), true) || cache.get(room) || []);
+  }
   function exportCommitted(room, request) {
     post('export', { request, elements: committed.get(room) || [] });
   }
@@ -150,8 +160,10 @@
       options.status.textContent = 'Opening whiteboard…';
       options.host.replaceChildren(frame);
       options.host.classList.remove('hidden');
+      flushHeld(room);
     },
     close,
+    forget(room) { unsent.delete(room); },
     receive(room, raw, full, seq) {
       const elements = rules.batch(raw, true); // what the broker stored, as it is: only a write is refused
       if (!elements || typeof room !== 'string') return;
@@ -169,9 +181,10 @@
       const offline = unsent.get(room);
       const kept = offline ? rules.batch(rules.merge(merged, Array.from(offline.values())), true) || merged : merged;
       cache.set(room, kept);
+      // Held changes go whether or not the pane is open: it may have been closed while the socket was down.
+      flushHeld(room);
       if (current === room) {
         post('elements', { elements: kept, full: full === true });
-        if (offline && options.send(room, Array.from(offline.values()))) unsent.delete(room);
         el('play').disabled = !frames().length;
         if (playing) showFrame(Math.max(0, frames().findIndex(f => f.id === selected)));
       }
