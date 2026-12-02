@@ -759,8 +759,9 @@ class Boards:
     ) -> dict[str, Any]:
         """``actor``'s verdict: it reviewed commit ``head`` and has nothing more to raise. A notice, and
         it wakes no one. It settles none of the agent's open findings, and a newer verdict of the same
-        agent replaces it. Refused without a head, with a head that is no commit of this board (#1104), and from the author's side as the board always
-        records it (``reviews.sure_side``): its verdict would count for nothing."""
+        agent replaces it. Refused without a head, with a head that is no commit of this board (#1104), and
+        from the author's side as the board always records it (``reviews.sure_side``): its verdict would
+        count for nothing."""
         sha = reviews.head(params.get("head"))
         if not sha:
             raise ReviewError("verdict needs head: the commit you reviewed")

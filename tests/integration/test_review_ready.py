@@ -246,7 +246,8 @@ async def test_a_verdict_is_shown_replaced_by_the_next_and_settles_no_finding(wo
     await world.verdict(world.reviewer, OPENED)
     shown = await world.show()
     assert "Verdicts: codex-1 at abc1234" in shown and "F1 [raised]" in shown
-    await world.review(world.reviewer, action="open", url=PR, head=FIX)  # a verdict names a commit of the board
+    # a verdict names a commit of the board (#1104), so the board is moved to FIX first
+    await world.review(world.reviewer, action="open", url=PR, head=FIX)
     await world.verdict(world.reviewer, FIX)
     shown = await world.show()
     assert f"Verdicts: codex-1 at {FIX}" in shown and "Verdicts: codex-1 at abc1234" not in shown
