@@ -2293,7 +2293,9 @@ def install(app: FastAPI, state: "BrokerState") -> None:
             return unauthorized()
         try:
             room = state.service.room_for(slug, viewer(request))
-            return _ok({"boards": state.boards.boards(room)})
+            boards = state.boards.boards(room)
+            state.hub.board_read(room.name)  # the next members flush sends the boards again (#1107)
+            return _ok({"boards": boards})
         except ServiceError as e:
             return _svc_err(e)
 

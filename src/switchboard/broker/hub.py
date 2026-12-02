@@ -192,6 +192,13 @@ class Hub:
             return
         self._members_pending[room] = loop.call_later(MEMBERS_DEBOUNCE_S, self._flush_members, room)
 
+    def board_read(self, room: str) -> None:
+        """A page read ``room``'s boards over HTTP (§37.14). What it read is as of that moment, and
+        ``_board_follows_members`` compares only with the last flush, so a read between a change and its flush
+        can hold a state the flush then calls unchanged (offline and back within the debounce, #1107). Forget
+        the last flush: the next one sends the boards again, whatever they hold."""
+        self._member_names.pop(room, None)
+
     def _flush_members(self, room: str) -> None:
         self._members_pending.pop(room, None)
         if self._members_fn is None:

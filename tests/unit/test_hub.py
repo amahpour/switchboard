@@ -214,6 +214,29 @@ def test_the_review_board_is_published_again_only_when_who_is_in_the_room_change
     assert boards == ["#a", "#a", "#a"]
 
 
+def test_a_board_read_between_a_change_and_its_flush_is_sent_again() -> None:
+    """
+    #1107: a page read the board while an agent was offline, and the agent was back before the members
+    flush ran. The flush saw the same offline set as the one before it and sent no board, so the page kept
+    the offline state. A read makes the next flush send the boards. Fails if the flush still compares only
+    with the last one.
+    """
+    h = Hub()
+    members: list[dict] = [{"name": "codex-1", "status": "idle"}]
+    h.set_members_source(lambda room: list(members))
+    h.set_board_source(lambda room: [{"url": "u"}])
+    s = WsSubscriber()
+    s.rooms = {"#a"}
+    h.add(s)
+    h.members_changed("#a")
+    assert [f["t"] for f in drained(s)] == ["members", "review"]
+    h.board_read("#a")  # the page read the board while codex-1 was offline; it is idle again by the flush
+    h.members_changed("#a")
+    assert [f["t"] for f in drained(s)] == ["members", "review"]
+    h.members_changed("#a")  # nothing read since: a status flip alone still sends no board
+    assert [f["t"] for f in drained(s)] == ["members"]
+
+
 def test_a_room_with_no_board_gets_no_review_frame_and_a_dropped_room_forgets_its_members() -> None:
     h = Hub()
     h.set_members_source(lambda room: [{"name": "claude-1"}])
