@@ -2678,6 +2678,8 @@
     if (state.inspect && state.inspect.room !== name) closeInspector(false);
     closePop();
     if (state.active !== name) {
+      const left = activeRoom();
+      if (left) left.boardWanted = false;
       state.pastBoards = null;
       state.boardOpen = false;
       state.boardSel = null;
@@ -7724,6 +7726,7 @@
         if (res.ok && verb.toLowerCase() === '/review' && r.name === state.active) {
           state.pastBoards = null;
           state.boardOpen = true;
+          r.boardWanted = true;  // kept open until the room's board arrives, whatever renders first
           r.boardUrl = text.split(/\s+/)[1];  // the board it opened, or brought back, is the one on show
           loadBoard(r);
         }
@@ -7833,6 +7836,7 @@
     }) : [];
     r.board = r.boards.find(function (x) { return x.url === r.boardUrl; }) || r.boards[0] || null;
     r.boardUrl = r.board ? r.board.url : null;
+    if (r.board) r.boardWanted = false;
     if (r.name === state.active && !state.pastBoards && r.boardUrl !== before) state.boardSel = null;
   }
 
@@ -8063,7 +8067,7 @@
     const pastToggle = $('past-boards-toggle');
     pastToggle.classList.toggle('hidden', !room);
     pastToggle.setAttribute('aria-pressed', String(!!past));
-    if (!room || !room.board) state.boardOpen = false;
+    if (!room || (!room.board && !room.boardWanted)) state.boardOpen = false;
     const open = !!(b && (state.boardOpen || past));
     // keyboard focus inside the open card (a drawn diagram's button, the drop reason) survives the
     // rebuild below along with the card itself (boardDetailFor)
@@ -8895,6 +8899,7 @@
     closePop();
     if (state.active) markRoomSeen(state.rooms.get(state.active), false);  // what came while it was open was seen
     state.home = true;
+    { const left = activeRoom(); if (left) left.boardWanted = false; }
     forgetBoard(state.active);
     closeWhiteboard();
     state.active = null;
@@ -10044,6 +10049,7 @@
       closeWhiteboard();
       state.pastBoards = null;
       state.boardOpen = !state.boardOpen;
+      if (!state.boardOpen && activeRoom()) activeRoom().boardWanted = false;
       state.boardSel = null;
       renderBoard();
       if (state.boardOpen) loadBoard(activeRoom());  // recheck a fix's 24-hour deadline
@@ -11553,6 +11559,7 @@
     if (state.home) leaveHome();
     if (state.active) markRoomSeen(state.rooms.get(state.active), false);
     state.usage = true;
+    { const left = activeRoom(); if (left) left.boardWanted = false; }
     forgetBoard(state.active);
     closeWhiteboard();
     state.active = null;

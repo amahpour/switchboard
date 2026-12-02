@@ -4694,6 +4694,72 @@ def test_a_person_starts_a_review_from_the_composer(ui: UI) -> None:
     )
 
 
+def test_a_review_opens_the_board_even_when_a_members_frame_comes_first(ui: UI) -> None:
+    """#1097: a person's /review opens the board once the room has one. A ``members`` frame that
+    renders the page after the /review reply and before the board arrives used to close the open
+    for good (renderBoard drops boardOpen while the room has no board), so the toggle showed and
+    the board stayed hidden, which a slower store made likely. The test holds the ``review`` frames
+    and the board's HTTP read, delivers a copy of the last members frame, then releases both."""
+    slug = "e2e-board-review-order"
+    pr = "https://github.com/example-org/shop/pull/8"
+    ui.world.create_room("#" + slug)
+    ui.world.add_agents("#" + slug, ("claude-1",))
+    armed = {"on": False}
+    held_frames: list[str | bytes] = []
+    held_reads: list[Route] = []
+    last_members: list[str | bytes] = []
+    page_sockets: list[WebSocketRoute] = []
+
+    def socket(ws: WebSocketRoute) -> None:
+        page_sockets.append(ws)
+        server = ws.connect_to_server()
+
+        def from_server(message: str | bytes) -> None:
+            frame = json.loads(message)
+            if frame.get("t") == "members" and frame.get("room") == "#" + slug:
+                last_members.append(message)
+            if armed["on"] and frame.get("t") == "review" and frame.get("room") == "#" + slug:
+                held_frames.append(message)
+            else:
+                ws.send(message)
+
+        server.on_message(from_server)
+
+    def board_read(route: Route) -> None:
+        if armed["on"] and route.request.method == "GET":
+            held_reads.append(route)
+        else:
+            route.continue_()
+
+    ctx = ui.context()
+    ctx.route_web_socket("**/ws", socket)
+    ctx.route(f"**/api/rooms/{slug}/review", board_read)
+    page = ctx.new_page()
+    page.goto(ui.world.broker.login_url())
+    expect(page.locator("#st-conn")).to_have_text("Connected")
+    open_room(page, slug)
+    expect(page.locator("#board-toggle")).to_be_hidden()
+    deadline = time.monotonic() + 15
+    while not last_members and time.monotonic() < deadline:
+        next_frames(page, 1)
+    assert last_members, "the room's members frame must have arrived"
+    armed["on"] = True
+    page.fill("#input", f"/review {pr}")
+    page.keyboard.press("Enter")
+    reply = page.locator("#log .line.local").last
+    expect(reply).to_contain_text("opened the review board")
+    expect(page.locator("#board")).to_be_hidden()  # nothing has reached the page yet
+    page_sockets[-1].send(last_members[-1])  # a render with no board yet
+    armed["on"] = False
+    for message in held_frames:
+        page_sockets[-1].send(message)
+    held_frames.clear()
+    while held_reads:
+        held_reads.pop().continue_()
+    expect(page.locator("#board")).to_be_visible()
+    expect(page.locator("#board .board-head a")).to_have_attribute("href", pr)
+
+
 def test_review_inside_a_sentence_says_how_to_start_one(ui: UI) -> None:
     """A /review in the middle of a message is text to the agents, as /catchup is: the page
     says how to start a review board instead of the catch-up hint."""
