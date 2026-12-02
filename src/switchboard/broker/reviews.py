@@ -197,6 +197,8 @@ class Boards:
         """Every open board of the room to the pages showing it, and back to the caller."""
         boards = self.boards(room)
         self.state.hub.review(room.name, boards)
+        # A move's board is as of now, like a page's read: the next members flush sends the boards (#1107).
+        self.state.hub.board_read(room.name)
         return boards
 
     # --------------------------------------------------------- which board
