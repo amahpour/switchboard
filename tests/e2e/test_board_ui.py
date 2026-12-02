@@ -345,6 +345,20 @@ class BoardEvidence:
         if '"board"' in text[:40]:
             self.sockets.append(f"{way}: {text[:600]}")
 
+    def wait_echo(self, since: int, timeout: float = 15) -> None:
+        """Wait for the broker's copy of a change this page sent after `since` frames: a frame to it, then
+        a frame from it. Fails with the evidence when none comes, so an ordering test never goes on."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            seen = self.sockets[since:]
+            sent = next((i for i, x in enumerate(seen) if x.startswith("to broker")), None)
+            if sent is not None and any(x.startswith("from broker") for x in seen[sent:]):
+                return
+            self.page.wait_for_timeout(20)  # lets playwright deliver the socket's events
+        raise AssertionError(
+            f"the broker never echoed the change sent after frame {since}\n{self.describe()}"
+        )
+
     def describe(self) -> str:
         try:
             changes = self.page.evaluate("() => window.__changes")
@@ -491,8 +505,11 @@ def test_a_secret_typed_across_flushes_still_ends_redacted(
     secret."""
     room = "board-secret-split-" + "-".join(str(n) for n in flushes)
     world.create_room(room)
-    page = ui.open(room)
-    evidence = BoardEvidence(page)
+    page = ui.context().new_page()
+    evidence = BoardEvidence(page)  # before the page connects: it must see the page's one board socket
+    page.goto(world.broker.login_url())
+    expect(page.locator("#st-conn")).to_have_text("Connected")
+    open_room(page, room)
     frame = open_board(page)
     board_frame = next(f for f in page.frames if f.url.endswith("/board"))
     token = "ghp" + "_" + "aB3" * 12
@@ -509,12 +526,8 @@ def test_a_secret_typed_across_flushes_still_ends_redacted(
             break
         sent_before = len(evidence.sockets)
         board_frame.evaluate("() => window.sbBoard.flush()")
-        # the broker answers a change with the board's copy: wait for a frame from it after ours
-        deadline = time.monotonic() + 15
-        while time.monotonic() < deadline and not any(
-            x.startswith("from broker") for x in evidence.sockets[sent_before:]
-        ):
-            page.wait_for_timeout(20)
+        # the broker answers a change with the board's copy: wait for it before typing on
+        evidence.wait_echo(sent_before)
     page.keyboard.press("Escape")
     b = world.broker
 
@@ -1130,6 +1143,119 @@ def test_a_change_held_while_offline_is_sent_even_if_the_pane_was_closed(
     gate.release()
     stored = wait_stored(world, room, lambda els: any(e.get("type") == "text" for e in els), "no text")
     assert token not in str(stored) and "[redacted: github token]" in str(stored), str(stored)[:3000]
+
+
+def test_the_echo_wait_fails_with_evidence_when_the_broker_never_answers(
+    ui: UI,  # noqa: F811
+    world: UIWorld,  # noqa: F811
+) -> None:
+    """#1097 F8: the ordering tests wait for the broker's echo of a change, and used to go on with no check
+    when none came (they listened to a socket the page had already opened). The page here is watched from
+    before it connects and sends nothing, so the wait must raise, naming the evidence."""
+    room = "board-echo-never"
+    world.create_room(room)
+    page = ui.context().new_page()
+    evidence = BoardEvidence(page)
+    page.goto(world.broker.login_url())
+    expect(page.locator("#st-conn")).to_have_text("Connected")
+    open_room(page, room)
+    open_board(page)
+    assert any(x.startswith("from broker") for x in evidence.sockets), "the existing socket was not seen"
+    with pytest.raises(AssertionError, match="never echoed"):
+        evidence.wait_echo(len(evidence.sockets), timeout=0.5)
+
+
+def draw_rectangle(page: Page, frame: Any, dx: float = 0.3, dy: float = 0.4) -> None:
+    frame.locator("label").filter(has=frame.locator('[data-testid="toolbar-rectangle"]')).click()
+    box = page.locator("#whiteboard-host iframe").bounding_box()
+    assert box is not None
+    x, y = box["x"] + box["width"] * dx, box["y"] + box["height"] * dy
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x + 120, y + 80, steps=4)
+    page.mouse.up()
+
+
+def test_a_change_held_offline_survives_going_to_another_room_and_home(
+    ui: UI,  # noqa: F811
+    world: UIWorld,  # noqa: F811
+) -> None:
+    """#1097 F6: leaving a room's view (another room, Home) deleted what the person drew while the socket was
+    down, though they are still a member: the drawing was lost without a word. Here a rectangle is drawn and
+    flushed with the socket held down, the person goes to another room and to Home and back, and then the
+    socket returns. Fails if the rectangle never reaches the broker, or a second page never shows it."""
+    room, other = "board-held-nav", "board-held-nav-other"
+    world.create_room(room)
+    world.create_room(other)
+    page = ui.open(room)
+    page.context.add_init_script(TRACK_SOCKETS)
+    page.reload()
+    gate = SocketGate(page)
+    frame = open_board(page)
+    board_frame = next(f for f in page.frames if f.url.endswith("/board"))
+    gate.close()
+    draw_rectangle(page, frame)
+    wait_js(board_frame, "() => window.sbBoard.api.getSceneElements().some(e => e.type === 'rectangle')")
+    board_frame.evaluate("() => window.sbBoard.flush()")
+    expect(page.locator("#whiteboard-status")).to_have_text("Disconnected. Reconnect before drawing.")
+    open_room(page, other)
+    page.locator("#home-nav").click()
+    expect(page.locator("#home")).to_be_visible()
+    open_room(page, room)
+    assert not any(e.get("type") == "rectangle" for e in stored_elements(world, room))
+    gate.release()
+    wait_stored(world, room, lambda els: any(e.get("type") == "rectangle" for e in els), "no rectangle")
+    second = ui.open(room)
+    open_board(second)
+    wait_js(
+        next(f for f in second.frames if f.url.endswith("/board")),
+        "() => window.sbBoard.api.getSceneElements().some(e => e.type === 'rectangle')",
+    )
+
+
+def test_a_pane_reopened_while_still_offline_shows_and_builds_on_the_latest_shapes(
+    ui: UI,  # noqa: F811
+    world: UIWorld,  # noqa: F811
+) -> None:
+    """#1097 F7: a send that failed left the page's copy of the board stale (the change went only to the held
+    list), so closing and reopening the pane offline brought back the old scene, and the next edit built on
+    it. Here a rectangle is drawn and flushed with the socket down, the pane is closed and reopened, and a
+    second rectangle is drawn on top. Fails if the first rectangle is missing after the reopen, or the
+    broker's board lacks either one after the socket returns."""
+    room = "board-held-reopen"
+    world.create_room(room)
+    page = ui.open(room)
+    page.context.add_init_script(TRACK_SOCKETS)
+    page.reload()
+    gate = SocketGate(page)
+    frame = open_board(page)
+    board_frame = next(f for f in page.frames if f.url.endswith("/board"))
+    gate.close()
+    draw_rectangle(page, frame)
+    wait_js(board_frame, "() => window.sbBoard.api.getSceneElements().length === 1")
+    board_frame.evaluate("() => window.sbBoard.flush()")
+    expect(page.locator("#whiteboard-status")).to_have_text("Disconnected. Reconnect before drawing.")
+    page.locator("#whiteboard-close").click()
+    expect(page.locator("#whiteboard-panel")).to_be_hidden()
+    page.get_by_role("button", name="Whiteboard", exact=True).click()
+    expect(page.locator("#whiteboard-panel")).to_be_visible()
+    frame = page.frame_locator("#whiteboard-host iframe")
+    expect(frame.locator("canvas").first).to_be_visible()
+    board_frame = next(f for f in page.frames if f.url.endswith("/board"))
+    wait_js(board_frame, "() => window.sbBoard.api.getSceneElements().length === 1")
+    draw_rectangle(page, frame, 0.5, 0.6)
+    wait_js(board_frame, "() => window.sbBoard.api.getSceneElements().length === 2")
+    board_frame.evaluate("() => window.sbBoard.flush()")
+    gate.release()
+    wait_stored(
+        world,
+        room,
+        lambda els: len([e for e in els if e.get("type") == "rectangle" and not e.get("isDeleted")]) == 2,
+        "the board lacks a rectangle",
+    )
+    scene = board_frame.evaluate("() => window.sbBoard.api.getSceneElements().map(e => [e.id, e.version])")
+    kept = {e["id"]: e["version"] for e in stored_elements(world, room)}
+    assert all(kept.get(i, -1) >= v for i, v in scene), (scene, kept)
 
 
 def test_the_frames_own_error_text_is_what_the_page_shows(

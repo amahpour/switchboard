@@ -33,13 +33,14 @@
     $('app').classList.remove('whiteboard-open');
     $('whiteboard-toggle').setAttribute('aria-pressed', 'false');
   }
-  // A held board change is the person's to send from that room: leaving it drops what waits (#1103).
+  // A held board change is the person's to send from that room. Navigating (another room, Home, Usage) keeps it;
+  // only really leaving the room, or the room going away, drops what waits (#1103).
   function forgetBoard(room) { if (whiteboard && room) whiteboard.forget(room); }
   if (whiteboard) {
     whiteboard.configure({ host: $('whiteboard-host'), status: $('whiteboard-status'), result: function (room, request, result) {
       if (state.wsOpen && state.active === room) state.ws.send(JSON.stringify({ t: 'board', room, request, result }));
     }, send: function (room, elements) {
-      if (!state.wsOpen || !state.ws || state.active !== room) return false;
+      if (!state.wsOpen || !state.ws || !state.rooms.has(room)) return false;
       state.ws.send(JSON.stringify({ t: 'board', room, elements }));
       return true;
     } });
@@ -2684,7 +2685,7 @@
       state.boardOpen = false;
       state.boardSel = null;
     }
-    if (state.active !== name) { forgetBoard(state.active); closeWhiteboard(); }
+    if (state.active !== name) closeWhiteboard();
     state.active = name;
     const activeR = state.rooms.get(name);
     if (!isMember(activeR)) state.otherOpen = true;  // its row stays in view, under Other rooms (§63)
@@ -8900,7 +8901,6 @@
     if (state.active) markRoomSeen(state.rooms.get(state.active), false);  // what came while it was open was seen
     state.home = true;
     { const left = activeRoom(); if (left) left.boardWanted = false; }
-    forgetBoard(state.active);
     closeWhiteboard();
     state.active = null;
     state.pastBoards = null;
@@ -11050,8 +11050,8 @@
         r.name = l.name;
         r.slug = l.slug;
         state.rooms.set(l.name, r);
+        if (whiteboard) whiteboard.rename(old, l.name);  // a rename keeps what the room holds (#1103)
         if (state.active === old) {
-          forgetBoard(old);
           closeWhiteboard();
           state.active = l.name;
           history.replaceState(null, '', '#' + l.slug);
@@ -11067,6 +11067,7 @@
       if (!l || l.id !== r.id || l.created_at !== r.createdAt) {
         state.rooms.delete(name);
         gone.add(name);
+        forgetBoard(name);
       }
     }
     const fresh = [];
@@ -11083,7 +11084,7 @@
       // whether this person is a member, pinged here, and the agent that made them one until they open it (§63)
       r.member = l.member !== false;
       r.joinedWith = r.member && typeof l.joined_with === 'string' ? l.joined_with : '';
-      if (!r.member) { r.unread = 0; r.quiet = false; }  // a room they left, or never joined, counts nothing
+      if (!r.member) { r.unread = 0; r.quiet = false; forgetBoard(l.name); }  // they can no longer write there  // a room they left, or never joined, counts nothing
       // how far this person has read the room, on any browser (§55.8): older messages the history replays
       // don't count toward the badge again, and the page doesn't post a mark it already has
       const seen = typeof l.seen === 'number' && l.seen > 0 ? l.seen : 0;
@@ -11092,7 +11093,7 @@
     }
     const was = state.active;
     const pruned = was !== null && gone.has(was);  // a replaced active room counts as pruned
-    if (pruned) { forgetBoard(was); closeWhiteboard(); state.active = null; }
+    if (pruned) { closeWhiteboard(); state.active = null; }
     if (state.inspect && gone.has(state.inspect.room)) closeInspector(false);
     renderTabs();
     renderClosedButton();
@@ -11560,7 +11561,6 @@
     if (state.active) markRoomSeen(state.rooms.get(state.active), false);
     state.usage = true;
     { const left = activeRoom(); if (left) left.boardWanted = false; }
-    forgetBoard(state.active);
     closeWhiteboard();
     state.active = null;
     state.pastBoards = null;

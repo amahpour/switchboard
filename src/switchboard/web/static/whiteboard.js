@@ -111,6 +111,7 @@
         const held = waiting || new Map();
         for (const e of batch) held.set(e.id, e);
         unsent.set(current, held);
+        cache.set(current, merged);  // the person's latest scene, so a pane reopened offline shows and builds on it
         options.status.textContent = 'Disconnected. Reconnect before drawing.';
       }
     } else if (m.action === 'rendered' && Object.keys(m).length === 4) {
@@ -164,6 +165,11 @@
     },
     close,
     forget(room) { unsent.delete(room); },
+    rename(old, name) {
+      if (old === name) return;
+      for (const m of [unsent, cache]) if (m.has(old)) { m.set(name, m.get(old)); m.delete(old); }
+      if (current === old) current = name;
+    },
     receive(room, raw, full, seq) {
       const elements = rules.batch(raw, true); // what the broker stored, as it is: only a write is refused
       if (!elements || typeof room !== 'string') return;
