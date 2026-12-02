@@ -54,7 +54,7 @@ def tag2(stub: Stub) -> str:
     """The same for the second slot: the switchboard-2 tools."""
     return (
         f"[second switchboard {host_of(stub)}: answer with the switchboard-2 tools "
-        "(mcp__plugin_switchboard_switchboard-2__say and the rest)]"
+        "(mcp__plugin_switchboard-second_switchboard-2__say and the rest)]"
     )
 
 

@@ -1,0 +1,304 @@
+# switchboard's listener for Claude Code on Windows (docs/DESIGN.md section 49.4): the PowerShell
+# twin of bin/listen, which bin/listen and bin/listen.cmd hand over to there. Same job, same
+# rules: Claude Code runs it at Stop and at SessionStart for startup/resume, with asyncRewake; it
+# sends only this session's id and waits at the switchboard server, round after round, so the
+# session can be woken however long it stays idle. A message is written to stderr and the exit
+# code is 2, which makes Claude Code start a turn with it. Exit 0 wakes nothing: when another
+# listener or a hook of the session takes over, the session is busy or gone, or Claude Code quits.
+# Any other reason the listener stops (a refused token, an unexpected answer) goes to listen.log,
+# and the session is woken once with it, as it is when someone else ended it (a kick, a closed
+# room). A round that runs out starts the next; a server that can't be reached is tried again, a
+# little later each time. The token goes to the server in a request header built here, never on a
+# command line, where other processes could read it.
+# With no typed token (the agent signed in through the browser, and Claude Code keeps that token to itself) it
+# presents the listener key that bin/headers.cmd made for this Claude Code instead (docs/DESIGN.md section
+# 49.11): a bearer for this one route, for one session. A resumed session's listener starts before the
+# connection has told the server about the key, so at SessionStart it waits up to a minute
+# (SWITCHBOARD_LISTEN_GRACE_S) for the key's file and, while the server answers unknown_key, asks again every
+# second; a later Stop's listener doesn't wait.
+# Two switchboards (docs/DESIGN.md section 49.18, #1082): "listen 2" is the same listener for the plugin's second
+# slot (the second switchboard server and second agent token settings, the switchboard-2 MCP entry): one listener
+# per slot, each its own hook, with its own session file, key, markers and log (a 2 in their names), so neither can
+# cancel or confuse the other. A slot with no address starts nothing. A message wakes the session once, from the
+# one switchboard it came from; with both slots set the wake names the switchboard (its address) first.
+# It runs under Windows PowerShell 5.1, which ships with Windows, and under PowerShell 7. Keep this
+# file ASCII: 5.1 reads a file without a byte-order mark as ANSI.
+$ErrorActionPreference = 'Stop'
+$n = '' # the slot: nothing for the first, 2 for the second
+if ($args.Count -gt 0 -and $args[0] -ceq '2') { $n = '2' }
+function First($a, $b) { if ($a) { $a } else { $b } }
+$sid = ''
+# the plugin's own data folder, or the user's; never a shared one like %TEMP%, where another
+# account could plant the name first
+$profile_dir = [Environment]::GetFolderPath('UserProfile')
+$dir = First $env:CLAUDE_PLUGIN_DATA $(if ($profile_dir) { Join-Path (Join-Path $profile_dir '.cache') 'switchboard' })
+$utf8 = New-Object Text.UTF8Encoding $false
+$stderr = [Console]::OpenStandardError()
+$rounds = 0
+
+function Say([byte[]]$bytes) { $stderr.Write($bytes, 0, $bytes.Length); $stderr.Flush() }
+function SayText([string]$text) { Say $utf8.GetBytes($text) }
+function Flat([string]$text) { # what the server said, on one line and cut short
+    $one = $text -replace '[\r\n]', ' '
+    $one.Substring(0, [Math]::Min(300, $one.Length))
+}
+function LogLine($status, $said) { # one line in listen.log: when, the session, the round, the status, what the server said
+    if (-not $dir) { return }
+    try {
+        [void][IO.Directory]::CreateDirectory($dir)
+        $log = Join-Path $dir "listen$n.log"
+        if ((Test-Path $log) -and (Get-Item $log).Length -gt 65536) { # a log that stays small
+            [IO.File]::WriteAllLines($log, [string[]]@([IO.File]::ReadAllLines($log) | Select-Object -Last 100), $utf8)
+        }
+        $when = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [Globalization.CultureInfo]::InvariantCulture)
+        [IO.File]::AppendAllText($log, "$when session=$sid round=$rounds status=$status $said`n", $utf8)
+    } catch { }
+}
+function Remembers($name, [string]$text) { # whether the marker in the data folder holds exactly this
+    try { ([IO.File]::ReadAllText((Join-Path $dir $name), $utf8)).TrimEnd("`n") -ceq $text.TrimEnd("`n") } catch { $false }
+}
+function Remember($name, [byte[]]$bytes) { # false when there is nowhere to write: no marker, no wake, or it could loop the session awake
+    if (-not $dir) { return $false }
+    try {
+        [void][IO.Directory]::CreateDirectory($dir)
+        [IO.File]::WriteAllBytes((Join-Path $dir $name), $bytes)
+        $true
+    } catch { $false }
+}
+function Alive { # Claude Code's own pid: a background hook outlives a Claude Code that quits
+    try {
+        -not [Diagnostics.Process]::GetProcessById($owner).HasExited -and
+            (-not $parkFile -or (Remembers "listening$n-$sid" "$PID"))
+    } catch { $false }
+}
+
+# whatever goes wrong, the listener ends with exit 0, never a code Claude Code would read as a wake, and says why in the log
+trap { LogLine 'error' (Flat "$($_.Exception.Message)"); exit 0 }
+
+$stdin = New-Object IO.MemoryStream
+[Console]::OpenStandardInput().CopyTo($stdin)
+$input_text = [Text.Encoding]::UTF8.GetString($stdin.ToArray())
+function Field([string]$name) {
+    $m = [regex]::Match($input_text, '"' + $name + '":\s*"([^"]*)"')
+    if ($m.Success) { $m.Groups[1].Value } else { '' }
+}
+
+$event = Field 'hook_event_name'
+$sid = Field 'session_id'
+if ($sid -cnotmatch '^[A-Za-z0-9_-]+\z') { exit 0 }
+# A prompt or approval can miss its MCP status report while the broker is down.
+if ($event -cin 'UserPromptSubmit', 'SessionEnd', 'Notification') {
+    if ($dir -and ($event -cne 'Notification' -or
+            ((Field 'notification_type') -ceq 'permission_prompt' -and -not (Field 'agent_id')))) {
+        Remove-Item -ErrorAction SilentlyContinue (Join-Path $dir "listening$n-$sid")
+    }
+    exit 0
+}
+# Claude Code sets this to 0 for -p (observed with 2.1.307). A one-shot process waits for
+# background hooks at SessionStart and Stop; it cannot hear a later room message after it exits.
+# With the variable absent, keep listening for older Claude Code versions.
+if ($env:CLAUDE_CODE_SESSION_ATTENDED -ceq '0') { exit 0 }
+# A /clear or compaction can happen mid-turn; its next Stop starts the listener. Starting one
+# here would report that busy session idle and could deliver a wake into the running turn.
+if ($event -cne 'Stop' -and -not ($event -ceq 'SessionStart' -and (Field 'source') -cin 'startup', 'resume')) { exit 0 }
+if ($n) {
+    $url = First $env:CLAUDE_PLUGIN_OPTION_SECOND_SERVER_URL $env:SWITCHBOARD_URL_2
+    $token = First $env:CLAUDE_PLUGIN_OPTION_SECOND_TOKEN $env:SWITCHBOARD_AGENT_TOKEN_2
+    $other = First $env:CLAUDE_PLUGIN_OPTION_SERVER_URL $env:SWITCHBOARD_URL
+    $keyname = 'listener-key2-'
+} else {
+    $url = First $env:CLAUDE_PLUGIN_OPTION_SERVER_URL $env:SWITCHBOARD_URL
+    $token = First $env:CLAUDE_PLUGIN_OPTION_TOKEN $env:SWITCHBOARD_AGENT_TOKEN
+    $other = First $env:CLAUDE_PLUGIN_OPTION_SECOND_SERVER_URL $env:SWITCHBOARD_URL_2
+    $keyname = 'listener-key-'
+}
+if ($url -and $url.EndsWith('/')) { $url = $url.Substring(0, $url.Length - 1) }
+if (-not $url) { exit 0 } # an unset slot starts nothing
+# with two switchboards, what wakes the session says which one it is: its address, with no scheme and no login
+$label = ''
+if ($other -or $n) { $label = ($url -replace '^[^:/]*://', '' -replace '/.*$', '' -replace '^.*@', '') }
+# with two, the tag also names that slot's tools: the agent knows its switchboards as two sets of tools (#1082)
+$tag = '[switchboard]'
+if ($label) {
+    if ($n) { $tag = "[second switchboard ${label}: answer with the switchboard-2 tools (mcp__plugin_switchboard-second_switchboard-2__say and the rest)]" }
+    else { $tag = "[first switchboard ${label}: answer with the switchboard tools (mcp__plugin_switchboard_switchboard__say and the rest)]" }
+}
+$round = 900
+if ($env:SWITCHBOARD_LISTEN_S -cmatch '^[0-9]{1,9}\z') { $round = [Math]::Max(10, [int]$env:SWITCHBOARD_LISTEN_S) }
+$grace = 60 # how long a SessionStart listener asks again for a key the server doesn't know yet
+if ($env:SWITCHBOARD_LISTEN_GRACE_S -cmatch '^[0-9]{1,9}\z') { $grace = [int]$env:SWITCHBOARD_LISTEN_GRACE_S }
+$owner = 0
+if ($env:CLAUDE_PID -cmatch '^[0-9]{1,9}\z') { $owner = [int]$env:CLAUDE_PID }
+if ($owner -le 0) { LogLine 'no-owner' 'CLAUDE_PID is not set, so the listener can not tell when Claude Code quits'; exit 0 }
+$parkFile = Remember "listening$n-$sid" $utf8.GetBytes("$PID")
+# no typed token: the key bin/headers.cmd made for this Claude Code stands in for it
+$keyfile = ''
+if (-not $token) {
+    if (-not $dir) { exit 0 }
+    $keyfile = Join-Path $dir "$keyname$owner"
+}
+function ReadKey { # the key in the key file, if it holds one (sbl_ and 64 hex), else ''
+    try {
+        # shared for reading, writing and deleting, so the helper can replace the file while this reads it
+        $fs = [IO.File]::Open($keyfile, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+        try {
+            $buffer = New-Object byte[] 256
+            $text = [Text.Encoding]::ASCII.GetString($buffer, 0, $fs.Read($buffer, 0, 256)).Trim()
+        } finally { $fs.Dispose() }
+        if ($text -cmatch '^sbl_[0-9a-f]{64}\z') { $text } else { '' }
+    } catch { '' }
+}
+$first = Get-Date
+if ($keyfile) {
+    while (-not ($token = ReadKey)) {
+        # the helper runs as Claude Code connects the server, which can be just after this hook starts
+        if ($event -ceq 'SessionStart' -and ((Get-Date) - $first).TotalSeconds -lt $grace -and (Alive)) {
+            Start-Sleep -Seconds 1
+        } else {
+            LogLine 'nokey' "no listener key in $keyfile"
+            exit 0
+        }
+    }
+}
+$fix = 'Check the plugin settings, the server address and the agent token.'
+if ($keyfile) { $fix = 'Sign in to switchboard again from Claude Code (/mcp, then Authenticate).' }
+if ($n) {
+    $fix = 'Check the plugin settings, the second server address and the second agent token.'
+    if ($keyfile) { $fix = 'Sign in to the second switchboard again from Claude Code (/mcp, then switchboard-2, then Authenticate).' }
+}
+function SayWake([byte[]]$bytes) { # a wake from the server's body, naming the switchboard when there are two
+    if ($label) { SayText "$tag`n" }
+    Say $bytes
+}
+
+Add-Type -AssemblyName System.Net.Http
+# an older .NET Framework offers TLS 1.0 by default, which servers no longer take; a newer one lets Windows choose
+try { if ([int][Net.ServicePointManager]::SecurityProtocol -ne 0) { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } } catch { }
+$handler = New-Object Net.Http.HttpClientHandler
+$handler.AllowAutoRedirect = $false # a redirect would carry the token to wherever it points; curl doesn't follow one either
+$client = New-Object Net.Http.HttpClient $handler
+$client.Timeout = [TimeSpan]::FromSeconds($round + 30)
+
+function Round($again) { # one request: the status ('' when nothing answered) and the body; $null when the park was cancelled
+    $req = New-Object Net.Http.HttpRequestMessage ([Net.Http.HttpMethod]::Post), "$url/mcp/listen"
+    foreach ($h in @(@('Authorization', "Bearer $token"), @('X-Switchboard-Session', $sid), @('X-Switchboard-Wait', "$round"),
+            @('X-Switchboard-Again', "$again"), @('User-Agent', 'switchboard-claude-plugin'))) {
+        [void]$req.Headers.TryAddWithoutValidation($h[0], $h[1])
+    }
+    if ($parkFile) { [void]$req.Headers.TryAddWithoutValidation('X-Switchboard-Resume-Idle', '1') }
+    $req.Headers.ExpectContinue = $false
+    $req.Content = New-Object Net.Http.ByteArrayContent (, [byte[]]@())
+    $task = $client.SendAsync($req)
+    try {
+        while (-not $task.Wait(2000)) {
+            if (-not (Alive) -and -not $task.IsCompleted) { return $null }
+        }
+        [pscustomobject]@{ Status = [string][int]$task.Result.StatusCode; Body = $task.Result.Content.ReadAsByteArrayAsync().Result }
+    } catch {
+        [pscustomobject]@{ Status = ''; Body = [byte[]]@() } # refused, reset, timed out
+    }
+}
+
+function Stopped { # a reason nobody expects, such as a token that was refused: log it, and wake the session once
+    LogLine $status $said
+    # only switchboard's own error word goes to the model, never the rest of the body: whatever
+    # stood in the way (a proxy's page) is in the log
+    $m = [regex]::Match($said, '"error":\s*"([A-Za-z0-9_-]*)"')
+    $what = if ($m.Success) { $m.Groups[1].Value } else { '' }
+    $reason = "$status $what"
+    $named = if ($what) { " ($what)" } else { '' }
+    NoticeOnce $reason ("$tag The listener for this session stopped, so room messages can no longer wake it while it is idle: the server answered $status$named. $fix The listener starts again at the end of this session's next turn. Details: " + (Join-Path $dir "listen$n.log"))
+}
+
+function NoticeOnce($reason, $text) {
+    # The same reason at the next Stop must stay quiet, or it could loop the session awake.
+    if (Remembers "stopped$n-$sid" $reason) { exit 0 }
+    if (-not (Remember "stopped$n-$sid" $utf8.GetBytes($reason))) { exit 0 }
+    SayText "$text`n"
+    exit 2
+}
+
+$again = 0
+$backoff = 1
+$unreachableSince = $null
+$outageLimit = 120
+while (Alive) {
+    $rounds++
+    $began = Get-Date
+    if ($keyfile) { $newest = ReadKey; if ($newest) { $token = $newest } } # a reconnect makes a new key: the newest one
+    $answer = Round $again
+    if ($null -eq $answer) { exit 0 }
+    $status = $answer.Status
+    $body = [byte[]]$answer.Body
+    # The broker has already acknowledged a wake by the time its text arrives.
+    # A local hook may cancel the next park, but the completed wake still belongs to this session.
+    if ($status -ceq '200') {
+        if ($dir) { Remove-Item -ErrorAction SilentlyContinue (Join-Path $dir "stopped$n-$sid") }
+        SayWake $body
+        exit 2
+    }
+    if (-not (Alive)) { exit 0 }
+    $again = 1
+    $said = Flat $utf8.GetString($body)
+    switch -CaseSensitive ($status) {
+        '410' { # someone else ended the session: say so once, or it goes deaf without a word
+            LogLine 410 $said
+            if (Remembers "ended$n-$sid" $utf8.GetString($body)) { exit 0 }
+            if (-not (Remember "ended$n-$sid" $body)) { exit 0 }
+            SayWake $body
+            exit 2
+        }
+        '408' {
+            $unreachableSince = $null
+            if (Remembers "stopped$n-$sid" 'unreachable') {
+                Remove-Item -ErrorAction SilentlyContinue (Join-Path $dir "stopped$n-$sid")
+            }
+            $backoff = 1; Start-Sleep -Seconds 1
+        }
+        { $_ -in '', '429', '500', '502', '503', '504' } {
+            $now = Get-Date
+            if (($now - $began).TotalSeconds -ge 10) {
+                $unreachableSince = $null
+                $backoff = 1 # a long wait that a proxy cut: wait again at once
+            } else {
+                $delay = $backoff
+                if ($status) {
+                    $unreachableSince = $null
+                } else {
+                    if ($null -eq $unreachableSince) { $unreachableSince = $now }
+                    $remaining = $outageLimit - ($now - $unreachableSince).TotalSeconds
+                    if ($remaining -le 0) {
+                        $note = "Switchboard$(if ($label) { " $label" }) has been unreachable for at least 2 minutes. The listener stopped. It tries again at the end of this session's next turn."
+                        LogLine 'unreachable' $note
+                        NoticeOnce 'unreachable' "$tag $note"
+                    }
+                    $delay = [Math]::Min($delay, $remaining)
+                }
+                Start-Sleep -Milliseconds ([int](1000 * $delay))
+                if ($backoff -lt 60) { $backoff = $backoff * 2 }
+            }
+        }
+        '409' { # busy (a turn is running: its next Stop listens) or taken over by a newer listener or
+            # another hook of the session, which is every turn's ordinary end: only a refusal is logged
+            if ($said.Contains('"not_idle"')) { LogLine 409 $said }
+            exit 0
+        }
+        '401' { # with a key: not known yet is asked again, for a minute at SessionStart; any other refusal is told
+            if ($keyfile -and $said.Contains('"unknown_key"')) {
+                if ($event -ceq 'SessionStart' -and ((Get-Date) - $first).TotalSeconds -lt $grace) {
+                    $again = 0 # not parked yet: this is still the first round
+                    Start-Sleep -Seconds 1
+                } else {
+                    LogLine $status $said # a Stop's listener, or a key that is not coming: nothing to wake for
+                    exit 0
+                }
+            } else { Stopped }
+        }
+        '403' { # a key is for one session: a round for another (after /clear) is a refusal to log, not to wake for
+            if ($keyfile -and $said.Contains('"wrong_session"')) { LogLine $status $said; exit 0 }
+            Stopped
+        }
+        default { Stopped }
+    }
+}
+exit 0

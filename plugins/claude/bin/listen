@@ -17,9 +17,9 @@
 # has told the server about the key, so at SessionStart it waits up to a minute (SWITCHBOARD_LISTEN_GRACE_S) for
 # the key's file and, while the server answers unknown_key, asks again every second; a later Stop's listener
 # doesn't wait.
-# Two switchboards (docs/DESIGN.md §49.18, #1082): "listen 2" is the same listener for the plugin's second slot
-# (the "second switchboard server" and "second agent token" settings, the switchboard-2 MCP entry). The plugin
-# runs one listener per slot, each its own hook, rather than one that waits on both: each has its own session
+# Two switchboards (docs/DESIGN.md §49.18, #1082): "listen 2" is the same listener for the second slot, which is the
+# switchboard-second plugin (its "second switchboard server" and "second agent token" settings, the switchboard-2
+# MCP entry; a plugin of its own since #1100, with a copy of these scripts). Each plugin runs one listener, each its own hook, rather than one that waits on both: each has its own session
 # file, key, markers and log (a "2" in their names), so neither can cancel or confuse the other, and a refused
 # token on one wakes the session once with that, as it does for a single slot. A slot with no address starts
 # nothing. A message wakes the session once, from the one switchboard it came from; when both slots are set the
@@ -79,7 +79,7 @@ url=${url%/}
 [ -n "$url" ] || exit 0 # an unset slot starts nothing
 # with two switchboards, what wakes the session says which one it is: its address, with no scheme and no login
 label=
-if [ -n "$other" ]; then
+if [ -n "$other" ] || [ -n "$n" ]; then # the second slot is only in use next to a first switchboard (its own plugin, #1100)
   label=${url#*://}
   label=${label%%/*}
   label=${label##*@}
@@ -153,7 +153,7 @@ fi
 tag="[switchboard]"
 if [ -n "$label" ]; then
   if [ -n "$n" ]; then
-    tag="[second switchboard $label: answer with the switchboard-2 tools (mcp__plugin_switchboard_switchboard-2__say and the rest)]"
+    tag="[second switchboard $label: answer with the switchboard-2 tools (mcp__plugin_switchboard-second_switchboard-2__say and the rest)]"
   else
     tag="[first switchboard $label: answer with the switchboard tools (mcp__plugin_switchboard_switchboard__say and the rest)]"
   fi
