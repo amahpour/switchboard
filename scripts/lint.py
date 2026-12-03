@@ -1,6 +1,7 @@
 """Run the pinned local lint tools and reject findings added after issue #103.
 
-Ruff, mypy, ESLint, ShellCheck, actionlint, and Helm (#608) on the chart in deploy/helm/."""
+Ruff, mypy, the wait lint (scripts/wait_lint.py, #1112), ESLint, ShellCheck, actionlint, and Helm (#608)
+on the chart in deploy/helm/."""
 
 from __future__ import annotations
 
@@ -17,11 +18,16 @@ import urllib.request
 from collections import Counter
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import wait_lint  # noqa: E402  (scripts/ is on the path only when run as a script)
+
 ROOT = Path(__file__).resolve().parents[1]
-# Findings pinned when a new rule lands, by file, rule and source. None are now, so there is no file;
-# a missing baseline, here or at the base commit, pins nothing.
+# Findings pinned when a new rule lands, by file, rule and source: today the wait lint's (#1112), the
+# existing waits that don't wait; Ruff and mypy have none. The file can only shrink: a row may go, and
+# a finding that is not in it fails. A tool the base commit's file doesn't list yet is landing, so its
+# first rows are allowed; a missing baseline pins nothing.
 BASELINE = ROOT / ".lint-baseline.json"
-NO_FINDINGS: dict[str, list[list[str]]] = {"ruff": [], "mypy": []}
+NO_FINDINGS: dict[str, list[list[str]]] = {"ruff": [], "mypy": [], "waits": []}
 TOOLS = ROOT / ".lint-tools"
 ESLINT = ROOT / "scripts" / "eslint"
 PYTHON_DIRS = ("src", "tests", "scripts", "docs/media")
@@ -226,22 +232,32 @@ def findings() -> dict[str, list[list[str]]]:
             raise ValueError(f"unparsed mypy error: {line}")
         path, row, message, code = match.groups()
         mypy_rows.append([path, code, message, source_hash(path, int(row))])
-    return {"ruff": sorted(ruff_rows), "mypy": sorted(mypy_rows)}
+    wait_rows = [
+        [path, finding.rule, finding.message, source_hash(path, finding.row)]
+        for path, finding in wait_lint.scan()
+    ]
+    return {"ruff": sorted(ruff_rows), "mypy": sorted(mypy_rows), "waits": sorted(wait_rows)}
 
 
 def compare(actual: dict[str, list[list[str]]], base: str) -> bool:
     expected = json.loads(BASELINE.read_text()) if BASELINE.exists() else NO_FINDINGS
     good = True
     for tool, rows in actual.items():
-        added = list((Counter(map(tuple, rows)) - Counter(map(tuple, expected[tool]))).elements())
-        print(f"{tool}: {len(rows)} existing findings, {len(added)} new")
+        pinned = expected.get(tool, [])
+        added = list((Counter(map(tuple, rows)) - Counter(map(tuple, pinned))).elements())
+        stale = list((Counter(map(tuple, pinned)) - Counter(map(tuple, rows))).elements())
+        print(f"{tool}: {len(rows)} existing findings, {len(added)} new, {len(stale)} stale")
         for row in added[:30]:
             print("  NEW", *row[:3])
-        good &= not added
+        for row in stale[:30]:  # a spare row would let the same line come back unnoticed
+            print("  STALE", *row[:3], "- delete this row from .lint-baseline.json")
+        good &= not added and not stale
     old = run("git", "show", f"{base}:.lint-baseline.json", check=False, capture_output=True)
-    former = json.loads(old.stdout) if old.returncode == 0 else NO_FINDINGS
-    for tool in ("ruff", "mypy"):  # the baseline may only shrink
-        growth = Counter(map(tuple, expected[tool])) - Counter(map(tuple, former[tool]))
+    former = json.loads(old.stdout) if old.returncode == 0 else {"ruff": [], "mypy": []}
+    for tool in NO_FINDINGS:  # the baseline may only shrink; a tool the base doesn't list is landing
+        if tool not in former:
+            continue
+        growth = Counter(map(tuple, expected.get(tool, []))) - Counter(map(tuple, former[tool]))
         if growth:
             print(f"{tool}: baseline grew by {sum(growth.values())} findings")
             good = False
@@ -281,13 +297,22 @@ def lint_chart(helm: Path) -> bool:
     return ok
 
 
+def write_baseline() -> None:
+    """Write `.lint-baseline.json` from what the tools find now (only when a rule lands)."""
+    BASELINE.write_text(json.dumps(findings(), indent=1) + "\n")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fix", action="store_true", help="fix JavaScript and format Python files")
     parser.add_argument(
         "--base", default="origin/main", help="base commit for changed files and baseline ratchet"
     )
+    parser.add_argument("--write-baseline", action="store_true", help="pin today's findings (a new rule)")
     args = parser.parse_args()
+    if args.write_baseline:
+        write_baseline()
+        return 0
     changed = changed_python(args.base)
     if args.fix and changed:
         run("uv", "run", "--frozen", "ruff", "check", "--fix", *changed, check=False)
