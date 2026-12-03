@@ -11,8 +11,9 @@
 # Whatever goes wrong, it prints {} and exits 0: the connection then has no key, and the scripts do nothing,
 # exactly as before. Claude Code runs it with the plugin's data folder as its first argument (a command can't
 # read the plugin's settings, which is why a typed token goes in X-Switchboard-Token instead). The plugin's second
-# switchboard entry passes a second argument, 2 (docs/DESIGN.md §49.18, #1082): its key goes to listener-key2-<pid>, so
-# the two entries' keys never meet, and the clean-up of gone Claude Codes' keys touches only its own slot's files.
+# and third switchboard entries pass a second argument, 2 or 3 (docs/DESIGN.md §49.18, #1082, #1121): their keys go to
+# listener-key2-<pid> and listener-key3-<pid>, so the entries' keys never meet, and the clean-up of gone Claude Codes'
+# keys touches only its own slot's files.
 # Native Windows has its own: Claude Code runs a headersHelper with cmd.exe there, whichever shell its hooks use,
 # so "bin/headers" finds headers.cmd, which starts windows/headers.ps1 (#499). This script prints {} under Git
 # Bash, MSYS and Cygwin: their process tree is not Windows', so it could not find Claude Code's pid.
@@ -47,8 +48,7 @@ claude=$PPID
 case $(comm_of "$claude") in *sh) claude=$(ppid_of "$claude") ;; esac
 case $claude in '' | *[!0-9]*) none ;; esac
 [ "$claude" -gt 1 ] || none
-prefix=listener-key-
-[ "${2:-}" = 2 ] && prefix=listener-key2-
+case ${2:-} in 2 | 3) prefix=listener-key$2- ;; *) prefix=listener-key- ;; esac
 key=sbl_$(od -An -N32 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')
 [ "${#key}" -eq 68 ] || none
 sha256() {

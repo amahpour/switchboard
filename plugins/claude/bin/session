@@ -12,8 +12,8 @@
 # reports the session then; the server takes a key for one session only.
 # Git for Windows' sh (Git Bash) is where Claude Code runs this on Windows when Git is installed; there
 # the PowerShell version does the job (windows/session.ps1, #440). Windows without Git runs session.cmd instead.
-# "session 2" reports to the plugin's second switchboard (docs/DESIGN.md §49.18, #1082), with that slot's own address,
-# token and listener key; with no second address it does nothing.
+# "session 2" and "session 3" report to the plugin's second and third switchboards (docs/DESIGN.md §49.18, #1082,
+# #1121), with that slot's own address (SWITCHBOARD_URL_2 or _3), token and listener key; with no address they do nothing.
 case $(uname -s) in
   MINGW* | MSYS* | CYGWIN*)
     [ -f "${0%/*}/windows/session.ps1" ] &&
@@ -30,15 +30,13 @@ event=$(plain "$(field hook_event_name)")
 sid=$(plain "$(field session_id)")
 case $event in SessionStart | SessionEnd) ;; *) exit 0 ;; esac
 [ -n "$sid" ] || exit 0
-keyname=listener-key-
-if [ "${1:-}" = 2 ]; then
-  url=${CLAUDE_PLUGIN_OPTION_SECOND_SERVER_URL:-$SWITCHBOARD_URL_2}
-  token=${CLAUDE_PLUGIN_OPTION_SECOND_TOKEN:-$SWITCHBOARD_AGENT_TOKEN_2}
-  keyname=listener-key2-
-else
-  url=${CLAUDE_PLUGIN_OPTION_SERVER_URL:-$SWITCHBOARD_URL}
-  token=${CLAUDE_PLUGIN_OPTION_TOKEN:-$SWITCHBOARD_AGENT_TOKEN}
-fi
+case ${1:-} in
+  2) n=2; url=${SWITCHBOARD_URL_2:-}; token=${CLAUDE_PLUGIN_OPTION_SECOND_TOKEN:-${SWITCHBOARD_AGENT_TOKEN_2:-}} ;;
+  3) n=3; url=${SWITCHBOARD_URL_3:-}; token=${CLAUDE_PLUGIN_OPTION_THIRD_TOKEN:-${SWITCHBOARD_AGENT_TOKEN_3:-}} ;;
+  *) n=; url=${CLAUDE_PLUGIN_OPTION_SERVER_URL:-${SWITCHBOARD_URL:-}}
+     token=${CLAUDE_PLUGIN_OPTION_TOKEN:-${SWITCHBOARD_AGENT_TOKEN:-}} ;;
+esac
+keyname=listener-key$n-
 url=${url%/}
 [ -n "$url" ] || exit 0
 if [ -z "$token" ]; then # no typed token: the key bin/headers made for this Claude Code, in the plugin's data folder

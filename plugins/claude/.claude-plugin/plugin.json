@@ -18,6 +18,20 @@
       "description": "This device's agent token, from Settings → Agents in switchboard's web UI. Leave it empty to sign in through the browser instead: in Claude Code, /mcp, then switchboard, then Authenticate.",
       "sensitive": true,
       "required": false
+    },
+    "second_token": {
+      "type": "string",
+      "title": "Second agent token",
+      "description": "Only with a second switchboard (the SWITCHBOARD_URL_2 setting in Claude Code's env): this device's agent token on it. Leave it empty to sign in through the browser instead: in Claude Code, /mcp, then switchboard-2, then Authenticate.",
+      "sensitive": true,
+      "required": false
+    },
+    "third_token": {
+      "type": "string",
+      "title": "Third agent token",
+      "description": "Only with a third switchboard (the SWITCHBOARD_URL_3 setting in Claude Code's env): this device's agent token on it. Leave it empty to sign in through the browser instead: in Claude Code, /mcp, then switchboard-3, then Authenticate.",
+      "sensitive": true,
+      "required": false
     }
   }
 }

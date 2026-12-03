@@ -10,8 +10,8 @@
 # signed-in connection can make the key count; the key itself never leaves this machine except in those
 # scripts' requests to the server, and it opens nothing but their two routes.
 # Whatever goes wrong, it prints {} and exits 0: the connection then has no key and the scripts do nothing,
-# exactly as before. The plugin's second switchboard entry passes a second argument, 2 (section 49.18, #1082): its
-# key goes to listener-key2-<pid>, so the two entries' keys never meet. The data folder is its first argument (Claude Code fills it in on the command line; the
+# exactly as before. The plugin's second and third switchboard entries pass a second argument, 2 or 3 (section 49.18, #1082,
+# #1121): their keys go to listener-key2-<pid> and listener-key3-<pid>, so the entries' keys never meet. The data folder is its first argument (Claude Code fills it in on the command line; the
 # helper's environment has none of the plugin's settings).
 # Claude Code's pid is found from this script's ancestors, since the helper's own CLAUDE_PID is whoever
 # started Claude Code's: the first one that is not a shell (seen: claude.exe, then cmd.exe, then this script),
@@ -108,7 +108,7 @@ function MakePrivate([string]$path) { # readable by the user only: 0600, or on W
 }
 
 $prefix = 'listener-key-'
-if ($args.Count -gt 1 -and $args[1] -ceq '2') { $prefix = 'listener-key2-' }
+if ($args.Count -gt 1 -and $args[1] -cin '2', '3') { $prefix = "listener-key$($args[1])-" }
 $dir = $args[0]
 if (-not $dir) { $dir = $env:CLAUDE_PLUGIN_DATA }
 $home_dir = [Environment]::GetFolderPath('UserProfile')

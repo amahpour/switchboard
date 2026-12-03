@@ -35,12 +35,15 @@ from test_agent_plugins import (  # noqa: F401  (impl is a fixture)
     CLAUDE_PLUGIN,
     HELPER_COMMAND,
     HELPER_COMMAND_2,
+    HELPER_COMMAND_3,
     LISTEN_COMMAND,
     LISTEN_COMMAND_2,
+    LISTEN_COMMAND_3,
     ROOT,
     SESSION_1,
     SESSION_COMMAND,
     SESSION_COMMAND_2,
+    SESSION_COMMAND_3,
     Stub,
     claude_hooks,
     impl,
@@ -63,14 +66,16 @@ def test_every_command_hook_is_one_of_the_two_commands_all_three_shells_understa
     """A hook command runs in sh, Git Bash or PowerShell depending on the machine, and a command that one
     of them can't parse fails every session there (PowerShell can't start a quoted path, sh can't parse
     its call operator). So the plugin has two command strings, both of which mean the same in all three:
-    ``cd`` into ``bin``, run ``./listen`` or ``./session``, exit with its code. The second switchboard
-    slot (#1082) runs the same with the slot as the script's one argument, ``./listen 2``, which all three
-    parse alike (a plain word). Fails if a command hook is added that is none of the four, or any string
-    is changed."""
+    ``cd`` into ``bin``, run ``./listen`` or ``./session``, exit with its code. The second and third
+    switchboard slots (#1082, #1121) run the same with the slot as the script's one argument, ``./listen 2``
+    or ``./listen 3``, which all three parse alike (a plain word). Fails if a command hook is added that is
+    none of the six, or any string is changed."""
     assert SESSION_COMMAND == 'cd "${CLAUDE_PLUGIN_ROOT}/bin"; ./session; exit $LASTEXITCODE'
     assert LISTEN_COMMAND == 'cd "${CLAUDE_PLUGIN_ROOT}/bin"; ./listen; exit $LASTEXITCODE'
     assert SESSION_COMMAND_2 == 'cd "${CLAUDE_PLUGIN_ROOT}/bin"; ./session 2; exit $LASTEXITCODE'
     assert LISTEN_COMMAND_2 == 'cd "${CLAUDE_PLUGIN_ROOT}/bin"; ./listen 2; exit $LASTEXITCODE'
+    assert SESSION_COMMAND_3 == 'cd "${CLAUDE_PLUGIN_ROOT}/bin"; ./session 3; exit $LASTEXITCODE'
+    assert LISTEN_COMMAND_3 == 'cd "${CLAUDE_PLUGIN_ROOT}/bin"; ./listen 3; exit $LASTEXITCODE'
     found = [
         (event, h["command"])
         for event, groups in claude_hooks(None).items()
@@ -94,6 +99,13 @@ def test_every_command_hook_is_one_of_the_two_commands_all_three_shells_understa
             ("UserPromptSubmit", LISTEN_COMMAND_2),
             ("Notification", LISTEN_COMMAND_2),
             ("SessionEnd", LISTEN_COMMAND_2),
+            ("SessionStart", SESSION_COMMAND_3),
+            ("SessionStart", LISTEN_COMMAND_3),
+            ("Stop", LISTEN_COMMAND_3),
+            ("SessionEnd", SESSION_COMMAND_3),
+            ("UserPromptSubmit", LISTEN_COMMAND_3),
+            ("Notification", LISTEN_COMMAND_3),
+            ("SessionEnd", LISTEN_COMMAND_3),
         ]
     )
 
@@ -105,6 +117,8 @@ def test_every_command_hook_is_one_of_the_two_commands_all_three_shells_understa
         ("session", SESSION_COMMAND, ""),
         ("listen", LISTEN_COMMAND_2, "2"),
         ("session", SESSION_COMMAND_2, "2"),
+        ("listen", LISTEN_COMMAND_3, "3"),
+        ("session", SESSION_COMMAND_3, "3"),
     ],
 )
 @pytest.mark.parametrize("code", [0, 1, 2])
@@ -117,7 +131,7 @@ def test_the_command_hands_the_script_its_input_and_returns_its_exit_code(
     is ``exit`` with the last status). Run in sh from another folder, with a plugin root that has
     spaces and an apostrophe in its name: the script gets the input and Claude Code's environment, runs
     in ``bin``, and its code (0, 1 and 2) is the hook's. Fails if the command loses the code, the input
-    or the plugin's folder, or (for the second slot, #1082) the slot argument."""
+    or the plugin's folder, or (for the other slots, #1082, #1121) the slot argument."""
     root = tmp_path / "Jo's plugin dir"
     (root / "bin").mkdir(parents=True)
     script = root / "bin" / name
@@ -261,7 +275,8 @@ def test_the_cmd_file_starts_the_powershell_script_and_returns_its_code(name: st
     profile skipped and the execution policy lifted for that run only (Claude Code's own documentation
     does the same for its PowerShell hooks), and ends with the script's exit code, which is how an exit 2
     wakes the session. The arguments are the script's path, from the file's own folder, then ``%*``: what the
-    hook passed, which is the second slot's ``2`` (#1082) and nothing for the first. CRLF line endings,
+    hook passed, which is the other slots' ``2`` or ``3`` (#1082, #1121) and nothing for the first. CRLF line
+    endings,
     which ``cmd.exe`` wants. Fails if the code is lost, a flag is dropped, the slot is lost, or the path
     depends on the folder Claude Code runs in."""
     raw = (BIN / f"{name}.cmd").read_bytes()
@@ -332,8 +347,9 @@ def test_the_powershell_scripts_keep_the_token_off_every_command_line(name: str)
     mentions = [ln.strip() for ln in lines if "$token" in ln]
     allowed = (  # the token, or with none typed the listener key (#499): read, checked, put in the header
         "$token = First $env:CLAUDE_PLUGIN_OPTION_TOKEN $env:SWITCHBOARD_AGENT_TOKEN",
-        # the second slot's
+        # the other slots'
         "$token = First $env:CLAUDE_PLUGIN_OPTION_SECOND_TOKEN $env:SWITCHBOARD_AGENT_TOKEN_2",
+        "$token = First $env:CLAUDE_PLUGIN_OPTION_THIRD_TOKEN $env:SWITCHBOARD_AGENT_TOKEN_3",
         "if (-not $token) {",
         "while (-not ($token = ReadKey)) {",
         "if ($keyfile) { $newest = ReadKey; if ($newest) { $token = $newest } }",
@@ -385,12 +401,12 @@ def test_the_helpers_command_is_read_the_same_by_sh_and_cmd_exe() -> None:
     fail in 45 ms on Windows and #500 shipped it.) Fails if anything but that shape is in the command."""
     plain = HELPER_COMMAND.replace("${CLAUDE_PLUGIN_ROOT}", "ROOT").replace("${CLAUDE_PLUGIN_DATA}", "DATA")
     assert re.fullmatch(r'"ROOT/bin/headers" "DATA"', plain), HELPER_COMMAND
-    # the second entry's (#1082) adds the slot as a bare word, which both read as one more argument
-    assert HELPER_COMMAND_2 == HELPER_COMMAND + " 2"
+    # the extra entries' (#1082, #1121) add the slot as a bare word, which both read as one more argument
+    assert HELPER_COMMAND_2 == HELPER_COMMAND + " 2" and HELPER_COMMAND_3 == HELPER_COMMAND + " 3"
     servers = json.loads((CLAUDE_PLUGIN / ".mcp.json").read_text())["mcpServers"]
     assert servers["switchboard"]["headersHelper"] == HELPER_COMMAND
-    second = json.loads((CLAUDE_PLUGIN.parent / "claude-second" / ".mcp.json").read_text())["mcpServers"]
-    assert second["switchboard-2"]["headersHelper"] == HELPER_COMMAND_2
+    assert servers["switchboard-2"]["headersHelper"] == HELPER_COMMAND_2
+    assert servers["switchboard-3"]["headersHelper"] == HELPER_COMMAND_3
 
 
 def test_headers_cmd_starts_the_powershell_helper_with_the_data_folder() -> None:
@@ -399,14 +415,14 @@ def test_headers_cmd_starts_the_powershell_helper_with_the_data_folder() -> None
     execution policy lifted for that one run, passing the data folder, the helper's one argument, in quotes
     (the folder is Claude Code's, and may have spaces). The script is found from the file's own folder, and
     the file's code is the script's. CRLF line endings, ASCII, as ``cmd.exe`` wants. Fails if the argument is
-    dropped or unquoted, the slot of the second entry is lost, or the path depends on the folder Claude Code
+    dropped or unquoted, the slot of an extra entry is lost, or the path depends on the folder Claude Code
     runs in."""
     raw = (BIN / "headers.cmd").read_bytes()
     assert raw.isascii() and b"\r\n" in raw and b"\n" not in raw.replace(b"\r\n", b""), "ASCII, CRLF only"
     lines = [ln for ln in raw.decode().splitlines() if not ln.lower().startswith("rem ")]
     assert lines == [
         "@echo off",
-        # the first slot's entry passes the folder alone, the second's adds the slot (#1082)
+        # the first slot's entry passes the folder alone, the others' add the slot (#1082, #1121)
         'if "%~2"=="" (',
         f'  {POWERSHELL_LINE} "%~dp0windows\\headers.ps1" "%~1"',
         ") else (",
