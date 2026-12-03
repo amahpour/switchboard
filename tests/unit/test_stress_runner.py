@@ -20,10 +20,10 @@ import stress  # noqa: E402
 
 def test_the_budget_never_goes_under_ten_runs_and_a_cheap_selection_gets_all_thirty() -> None:
     """A big selection is cut to fewer runs but never below the floor; a small one keeps all 30."""
-    assert stress.plan_runs(30, 10, left_s=1200, fixed_s=10, per_run_s=5) == 30
-    assert stress.plan_runs(30, 10, left_s=1200, fixed_s=10, per_run_s=60) == 20
-    assert stress.plan_runs(30, 10, left_s=1200, fixed_s=10, per_run_s=10_000) == 10
-    assert stress.plan_runs(30, 10, left_s=-5, fixed_s=500, per_run_s=1) == 10
+    assert stress.plan_runs(30, 10, left_s=1200, per_run_s=5) == 30
+    assert stress.plan_runs(30, 10, left_s=1200, per_run_s=60) == 21
+    assert stress.plan_runs(30, 10, left_s=1200, per_run_s=10_000) == 10
+    assert stress.plan_runs(30, 10, left_s=-5, per_run_s=1) == 10
 
 
 def test_the_runs_are_split_between_the_stores_with_none_lost() -> None:
@@ -40,20 +40,33 @@ def test_the_shuffle_is_the_seeds_and_changes_each_run_and_drops_nothing() -> No
     assert sorted(stress.shuffled(nodes, 7, 3)) == sorted(nodes)
 
 
-def test_a_repeated_case_names_its_run() -> None:
-    assert stress.run_of("tests.unit.test_x::test_a[r12]") == 12
-    assert stress.run_of("tests.unit.test_x::test_a[case-r3]") == 3
-    assert stress.run_of("tests.unit.test_x::test_a") is None
-    assert stress.run_of("tests.unit.test_x::test_a[r3-case]") == 3  # the plugin's id may come first
-    assert stress.run_of("tests.unit.test_x::test_a[a-r3-b]") == 3
-    assert stress.run_of("tests.unit.test_x::test_a[r3x]") is None
+def test_every_alone_run_is_a_fresh_process_and_none_repeats_in_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#1115's run: runs repeated in one process shared a module's broker and met their own rooms (409).
+    So a test with 5 runs is 5 pytest processes, one run each, and nothing asks for a repeat."""
+    node = "tests/unit/test_x.py::test_a"
+    runner = _runner([node])
+    calls: list[tuple[str, list[str], list[str]]] = []
+
+    def fake(label: str, nodes: list[str], store: str, extra: list[str], browser: bool) -> stress.Stage:
+        calls.append((label, nodes, extra))
+        return stress.Stage(0, 1.0, [], "")
+
+    monkeypatch.setattr(runner, "stage", fake)
+    try:
+        assert runner.alone(node, "sqlite", 3, 5) == 5.0
+    finally:
+        shutil.rmtree(runner.tmp, ignore_errors=True)
+    assert [c[0] for c in calls] == [f"alone {node} run {r}" for r in range(3, 8)]
+    assert all(c[1] == [node] and c[2] == [] for c in calls)
 
 
 def test_the_summary_names_the_test_the_run_the_store_and_the_seed() -> None:
     rep = stress.Report(4242, "origin/main", "all", "1/1", ["tests/unit/test_x.py::test_a"], [], runs=30)
     rep.failures.append(
         stress.Failure(
-            "tests.unit.test_x::test_a[r7]",
+            "tests.unit.test_x::test_a",
             "alone",
             "postgres",
             "7",
@@ -63,7 +76,7 @@ def test_the_summary_names_the_test_the_run_the_store_and_the_seed() -> None:
     )
     text = stress.summary(rep)
     assert "FAILED" in text
-    assert "test_a[r7]" in text and "postgres" in text and "| 7 |" in text and "4242" in text
+    assert "test_a" in text and "postgres" in text and "| 7 |" in text and "4242" in text
     assert "python scripts/stress.py --seed 4242" in text
 
 
@@ -107,8 +120,7 @@ def test_the_runner_fails_a_test_that_fails_in_one_run_and_names_it(tmp_path: Pa
     """A test that passes except in one run fails the stress run, which names the test, the run and the seed.
 
     The counter file stands for a race: each run of the test counts, and the fourth one loses it. It runs
-    the runner's own stages, a first run and then four repeats in one process, where the fourth call is
-    run 4 of the test's own (the first of them is run 2). A whole `go()`
+    the runner's own `alone`, four runs each in a fresh process. A whole `go()`
     takes 9 s at the floor of 10 runs (#1114 F8); `main`'s exit code is checked below, with no process.
     """
     count = tmp_path / "count"
@@ -120,16 +132,13 @@ def test_the_runner_fails_a_test_that_fails_in_one_run_and_names_it(tmp_path: Pa
     node = f"{tmp_path}/test_race.py::test_the_fourth_call_loses"
     runner = _runner([node], "--seed", "99")
     try:
-        assert runner.stage("first", [node], "sqlite", [], False).code == 0
-        st = runner.stage("rest", [node], "sqlite", ["--stress-runs", "4", "--stress-first", "2"], False)
-        assert st.code != 0
-        runner.fail(st, "alone", "sqlite", [node], "2-5", runner.repro(node))
+        runner.alone(node, "sqlite", 1, 4)
     finally:
         shutil.rmtree(runner.tmp, ignore_errors=True)
     (f,) = runner.report.failures
-    assert f.test.endswith("test_the_fourth_call_loses[r4]") and f.run == "4"
+    assert f.test.endswith("test_the_fourth_call_loses") and f.run == "4"
     text = stress.summary(runner.report)
-    assert "FAILED" in text and "test_the_fourth_call_loses[r4]" in text and "99" in text
+    assert "FAILED" in text and "test_the_fourth_call_loses" in text and "99" in text
 
 
 def test_the_runner_exits_1_when_any_run_failed(
@@ -165,11 +174,7 @@ def test_a_class_node_is_counted_and_reported_one_test_at_a_time(tmp_path: Path)
     node = f"{tmp_path}/test_cls.py::TestDerived"
     runner = _runner([node])
     try:
-        for _ in range(2):
-            assert runner.stage("x", [node], "sqlite", [], False).code == 0
-        st = runner.stage("rest", [node], "sqlite", ["--stress-runs", "2", "--stress-first", "3"], False)
-        assert st.code != 0
-        runner.fail(st, "alone", "sqlite", [node], "3-4", runner.repro(node))
+        runner.alone(node, "sqlite", 1, 4)
         tests = {n.rsplit("::", 1)[1]: t for n, t in runner.tests_of(node)}
         assert set(tests) == {"test_own", "test_inherited_ok", "test_inherited_skips", "test_inherited_races"}
         assert tests["test_own"] == [4, 0] and tests["test_inherited_skips"] == [0, 4]
@@ -177,7 +182,7 @@ def test_a_class_node_is_counted_and_reported_one_test_at_a_time(tmp_path: Path)
     finally:
         shutil.rmtree(runner.tmp, ignore_errors=True)
     (f,) = runner.report.failures
-    assert f.test.endswith("TestDerived::test_inherited_races[r3]") and f.run == "3"
+    assert f.test.endswith("TestDerived::test_inherited_races") and f.run == "3"
     runner.report.skipped = runner.skipped()
     runner.report.nodes = [n for n, _ in runner.tests_of(node)]
     text = stress.summary(runner.report)
@@ -189,11 +194,11 @@ def test_the_headline_counts_what_was_stressed_and_the_failed_tests_are_listed_a
     """CI run 46966932940: "FAILED: 7 test(s)" above seven names read as seven failures; one had failed."""
     nodes = [f"tests/unit/test_x.py::test_{c}" for c in "abcdefg"]
     rep = stress.Report(5, "origin/main", "all", "1/1", nodes, [], runs=30)
-    rep.failures.append(stress.Failure("tests.unit.test_x::test_c[r2]", "alone", "sqlite", "2", 5, "cmd"))
+    rep.failures.append(stress.Failure("tests.unit.test_x::test_c", "alone", "sqlite", "2", 5, "cmd"))
     head, _, rest = stress.summary(rep).partition("Stressed:")
     assert "**FAILED**: 7 test(s) stressed, 1 failed" in head
     stressed, _, failed = rest.partition("Failed:")
-    assert stressed.count("- `") == 7 and failed.splitlines()[2] == "- `tests.unit.test_x::test_c[r2]`"
+    assert stressed.count("- `") == 7 and failed.splitlines()[2] == "- `tests.unit.test_x::test_c`"
     assert failed.count("- `") == 1
 
 
@@ -248,3 +253,22 @@ def test_the_repeat_line_names_the_base_by_its_commit(tmp_path: Path) -> None:
         assert f"--base {sha} " in runner.repro() and "HEAD" not in runner.repro()
     finally:
         shutil.rmtree(runner.tmp, ignore_errors=True)
+
+
+def test_a_test_that_keeps_module_state_passes_every_run_because_each_run_is_fresh(tmp_path: Path) -> None:
+    """A module-scoped fixture holds a set; the test asserts its name is not in it, then adds it. Runs
+    sharing one process fail at the second of them: the old runner, whose runs 3 and 4 shared one, failed
+    at run 4. Each run in its own process starts with an empty set, so four runs all pass."""
+    (tmp_path / "test_state.py").write_text(
+        "import pytest\n\n\n@pytest.fixture(scope='module')\ndef world():\n    return set()\n\n\n"
+        "def test_creates_a_named_room(world):\n    assert 'room' not in world, 'already exists'\n"
+        "    world.add('room')\n"
+    )
+    node = f"{tmp_path}/test_state.py::test_creates_a_named_room"
+    runner = _runner([node])
+    try:
+        runner.alone(node, "sqlite", 1, 4)
+    finally:
+        shutil.rmtree(runner.tmp, ignore_errors=True)
+    assert runner.report.failures == []
+    assert list(runner.ran.values()) == [[4, 0]]

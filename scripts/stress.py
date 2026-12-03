@@ -7,9 +7,10 @@
 
 What it runs (scripts/stress_select.py picks the tests; DESIGN.md §4.4 has the reasons):
 
-1. **Alone.** Every test RUNS times by itself. The first runs are each in a fresh process, since the
-   first run in a new process is where an order bug shows (#1014); the rest are in one process
-   (scripts/stress_repeat.py), which is cheap but carries module fixtures from run to run.
+1. **Alone.** Every test RUNS times by itself, each run in a fresh process: the first run in a new
+   process is where an order bug shows (#1014), and a module-scoped fixture (a shared broker) must not
+   carry one run's rooms and messages into the next. Repeating in one process did: every browser lane
+   of #1115's run failed at run 4 on `409 ... already exists`.
 2. **Together.** The whole selection RUNS times under `-n auto`, in an order shuffled by a seed it
    prints, with scripts/cpu_load.py keeping every core busy. Each run is a fresh process.
 
@@ -46,7 +47,6 @@ import stress_select  # noqa: E402  (next to this file)
 RUNS = stress_select.RUNS
 MIN_RUNS = 10
 BUDGET_MINUTES = 20
-FRESH = 2  # runs per test and store that each get a process of their own
 TIMEOUT = 15 * 60  # seconds one pytest run may take; a hang ends with the tests named
 TAIL = 60  # lines of a failed stage's output to print
 
@@ -98,14 +98,14 @@ class Report:
 # ---- pure ------------------------------------------------------------------------------------
 
 
-def plan_runs(max_runs: int, min_runs: int, left_s: float, fixed_s: float, per_run_s: float) -> int:
+def plan_runs(max_runs: int, min_runs: int, left_s: float, per_run_s: float) -> int:
     """The most runs (between the least and the most) whose estimated time fits what is left of the budget.
 
-    `fixed_s` is what the extra fresh processes cost whatever the count, `per_run_s` one more run of
-    everything. Never under `min_runs`: a budget too small for that is overrun, and the summary says so.
+    `per_run_s` is one more run of everything, alone and together, each in a fresh process. Never under
+    `min_runs`: a budget too small for that is overrun, and the summary says so.
     """
     for r in range(max_runs, min_runs, -1):
-        if fixed_s + (r - 1) * per_run_s <= left_s:
+        if (r - 1) * per_run_s <= left_s:
             return r
     return min_runs
 
@@ -120,18 +120,6 @@ def shuffled(nodes: list[str], seed: int, run: int) -> list[str]:
     order = list(nodes)
     random.Random(f"{seed}:{run}").shuffle(order)
     return order
-
-
-_RUN = re.compile(r"\[(?:[^\]]*-)?r(\d+)(?:-[^\]]*)?\]$")
-
-
-def run_of(case_name: str) -> int | None:
-    """The run number a repeated case carries in its id: `test_x[r3]`, `[case-r3]` or `[r3-case]`.
-
-    The plugin's parameter goes wherever pytest puts it among the test's own parameters.
-    """
-    m = _RUN.search(case_name)
-    return int(m[1]) if m else None
 
 
 def node_key(node: str) -> str:
@@ -189,8 +177,6 @@ def run_pytest(
         "-q",
         "-p",
         "no:cacheprovider",
-        "-p",
-        "stress_repeat",
         f"--junitxml={xml}",
         *(["-m", "e2e"] if browser else []),
         *extra,
@@ -334,10 +320,7 @@ class Runner:
             )
             return
         for c in bad:
-            r = run_of(c.name)
-            self.report.failures.append(
-                Failure(c.name, phase, store, str(r) if r else run_hint, self.args.seed, repro)
-            )
+            self.report.failures.append(Failure(c.name, phase, store, run_hint, self.args.seed, repro))
 
     def repro(self, only: str | None = None) -> str:
         """The command that repeats a failure: the same seed, and the same tests."""
@@ -349,31 +332,17 @@ class Runner:
         return f"python scripts/stress.py{which} --seed {a.seed}"
 
     # -- alone
-    def alone(self, node: str, store: str, first: int, count: int, fresh: int) -> float:
-        """Runs `first`..`first+count-1` of one test on one store: `fresh` of them each in a process of
-        their own, the rest in one. Returns the seconds pytest spent in the test."""
+    def alone(self, node: str, store: str, first: int, count: int) -> float:
+        """Runs `first`..`first+count-1` of one test on one store, each in a process of its own, so no run
+        meets another's module fixtures. Returns the seconds the processes took."""
         browser = node in self.browser
-        seconds = 0.0
-        fresh = min(fresh, count)
-        for r in range(first, first + fresh):
+        wall = 0.0
+        for r in range(first, first + count):
             st = self.stage(f"alone {node} run {r}", [node], store, [], browser)
-            seconds += sum(c.seconds for c in st.cases)
+            wall += st.wall
             if st.code != 0:
                 self.fail(st, "alone", store, [node], str(r), self.repro(node))
-        rest = count - fresh
-        if rest > 0:
-            a = first + fresh
-            st = self.stage(
-                f"alone {node} runs {a}-{a + rest - 1}",
-                [node],
-                store,
-                ["--stress-runs", str(rest), "--stress-first", str(a)],
-                browser,
-            )
-            seconds += sum(c.seconds for c in st.cases)
-            if st.code != 0:
-                self.fail(st, "alone", store, [node], f"{a}-{a + rest - 1}", self.repro(node))
-        return seconds
+        return wall
 
     # -- together
     def together(self, run: int, store_of_browser: str) -> float:
@@ -408,16 +377,11 @@ class Runner:
         print(f"stress: {len(self.nodes)} test(s), seed {a.seed}, base {a.base}", flush=True)
 
         # 1. the first run of everything, timed: it sets how many runs fit
-        work: dict[str, float] = {}
-        overhead = 0.0
-        for n in self.nodes:
-            t = time.monotonic()
-            work[n] = self.alone(n, "sqlite", 1, 1, 1)
-            overhead += max(0.0, time.monotonic() - t - work[n]) * (FRESH + len(stores_of[n]) - 1)
+        work = {n: self.alone(n, "sqlite", 1, 1) for n in self.nodes}
         with Load(not a.no_load):
             together_1 = self.together(1, "sqlite")
         per_run = sum(work.values()) + together_1
-        self.report.runs = plan_runs(a.runs, MIN_RUNS, self.left(), overhead, per_run)
+        self.report.runs = plan_runs(a.runs, MIN_RUNS, self.left(), per_run)
         r = self.report.runs
         if r < a.runs:
             self.report.notes.append(
@@ -434,7 +398,7 @@ class Runner:
                 count = per_store[s] if n in self.browser else r
                 done = 1 if s == "sqlite" else 0  # SQLite's first run was the timing run
                 if count - done > 0:
-                    self.alone(n, s, done + 1, count - done, FRESH - done)
+                    self.alone(n, s, done + 1, count - done)
 
         # 3. together, the rest, under load
         with Load(not a.no_load):
