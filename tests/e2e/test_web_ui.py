@@ -4231,28 +4231,41 @@ def save_title_held(page: Page, held: list[Route], title: str) -> None:
     wait_for(lambda: page.evaluate("1") == 1 and len(held) == 1)
 
 
-def release_and_wait_handled(page: Page, route: Route, saved_title: str = "Rounding drops two cents") -> None:
+def release_and_wait_handled(page: Page, route: Route) -> None:
     """Let a held review POST through and wait until the page has handled its response (`boardMove`'s
     continuation). The answer is the broker's own, except that F2's title carries a marker: only the
     continuation's `setBoards` and the `renderBoard` after its cache clear can put the marker on the
     page, since a `review` frame over the WebSocket carries the real title. Seeing it means the
-    handler ran, so what a wrong cache clear would do has been done. The real `review` frame is drained
-    first: `route.fetch()` makes the broker store the move and queue that frame, but the page may not have
-    rendered it yet, and a frame landing after the marked answer would put the real title back before the
-    wait sees the marker (#1115 F7). F1's saved title shows only through that frame, since the HTTP answer
-    is still held, so seeing it means the frame is done. Nothing sleeps."""
+    handler ran, so what a wrong cache clear would do has been done. Nothing sleeps.
+
+    The two arrivals are ordered, so the save's own `review` frame cannot come after the marker and put
+    the real title back: the held answer is fulfilled only once that frame has shown the saved title on
+    F1's card (`boardMove` updates nothing before its answer, so only the frame can). A later frame (a
+    member joining, leaving or going offline republishes the boards) could still undo the marker before
+    the test looks, so a MutationObserver sets a flag the first time the marker is on the page, and the
+    wait is on that flag, which nothing undoes."""
     marker = " (from the save's answer)"
     response = route.fetch()
     body = response.json()
-    expect(page.locator('#board .board-card[data-item="F1"]')).to_contain_text(saved_title)
     for board in body["boards"]:
         for item in board["items"]:
             if item["title"] == "Second finding":
                 item["title"] += marker
-    route.fulfill(response=response, json=body)
-    expect(page.locator('#board .board-card[data-item="F2"] .board-card-title')).to_have_text(
-        "Second finding" + marker
+    expect(page.locator('#board .board-card[data-item="F1"]')).to_contain_text("Rounding drops two cents")
+    page.evaluate(
+        """marker => {
+            window.__markerSeen = false;
+            const seen = () => [...document.querySelectorAll(
+                '#board .board-card[data-item="F2"] .board-card-title')]
+                .some(n => n.textContent.includes(marker));
+            new MutationObserver(() => { if (seen()) window.__markerSeen = true; })
+                .observe(document.getElementById('board'),
+                         {subtree: true, childList: true, characterData: true});
+        }""",
+        marker,
     )
+    route.fulfill(response=response, json=body)
+    wait_js(page, "() => window.__markerSeen === true")
 
 
 def two_card_room(ui: UI, slug: str) -> tuple[Page, str]:
