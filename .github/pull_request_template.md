@@ -23,13 +23,6 @@
 $ uv run pytest -q -n auto
 ```
 
-<!-- The `stress` job's result (it runs the tests this pull request adds or changes 30 times alone and 30
-     times under load, shuffled): passed, or what it failed on and what fixed it; "no test added or changed"
-     if none was. A new test with timing, processes or sockets in it is checked there, in place of a
-     20-run loop run by hand. `uv run python scripts/stress.py` runs it locally. -->
-
-Stress:
-
 ## Docs
 
 <!-- Every pull request: what you searched the docs for, and each doc you updated (README,
