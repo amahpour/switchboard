@@ -14,8 +14,8 @@ from typing import Any
 
 import pytest
 from conftest import PHASE_REPORTS, sanitize_env
-from playwright.sync_api import Browser, expect
-from test_web_ui import PHONE, UI, no_horizontal_scroll
+from playwright.sync_api import Browser, Page, expect
+from test_web_ui import PHONE, UI, no_horizontal_scroll, open_settings
 from ui_world import UIWorld
 
 pytestmark = pytest.mark.e2e
@@ -137,3 +137,38 @@ def test_a_connected_agent_has_no_remove_button_and_the_admin_sets_the_days(ui: 
     days.fill("3")
     page.click("#settings-nc-save")
     expect(page.locator("#settings-nc-status")).to_have_text("Saved.")
+
+
+def hold_first_read(page: Page, pattern: str) -> list[Any]:
+    """Answer the first GET of ``pattern`` from the broker now but deliver it only when the test says: a slow
+    broker's read, taken before anything was typed, that lands after. Returns the (route, response) list."""
+    held: list[Any] = []
+
+    def hold(route: Any) -> None:
+        if route.request.method == "GET" and not held:
+            held.append((route, route.fetch()))
+        else:
+            route.continue_()
+
+    page.route(pattern, hold)
+    return held
+
+
+def deliver(page: Page, held: list[Any], pattern: str) -> None:
+    route, response = held[0]
+    route.fulfill(response=response)
+    page.evaluate("() => new Promise((done) => setTimeout(done, 0))")  # the page has handled the answer
+    page.unroute(pattern)
+
+
+def test_a_read_that_answers_after_the_days_were_typed_does_not_replace_them(ui: UI) -> None:
+    """The setting's first read answers late on a slow broker, after the person typed 9 days. The 9 stays:
+    the read is older than the page. Fails if the late answer puts the stored 3 back over it."""
+    page = ui.open()
+    pattern = "**/api/settings/not-connected"
+    held = hold_first_read(page, pattern)
+    open_settings(page, "agents")
+    assert len(held) == 1
+    page.fill("#settings-nc-days", "9")
+    deliver(page, held, pattern)
+    expect(page.locator("#settings-nc-days")).to_have_value("9")

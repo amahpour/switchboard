@@ -156,3 +156,31 @@ def test_a_rule_can_be_removed_and_the_reference_is_text_again(ui: UI) -> None:
     ui.world.agent_call("#" + room, "claude-1", "say", text="no link for !7 now")
     expect(page.locator("#log .line", has_text="no link for !7 now").last).to_be_visible()
     expect(page.locator(f'#log a.md-link[href="{MR_URL}7"]')).to_have_count(0)
+
+
+def test_a_read_that_answers_after_a_rule_was_typed_does_not_wipe_it(ui: UI) -> None:
+    """The form's first read of the rules answers late on a slow broker, after the person added and typed a
+    rule. The rule stays and Save works: the read is older than what is on the page. Fails if the late
+    answer empties the form and leaves Save disabled."""
+    room = room_with_agent(ui)
+    page = ui.open(room=room)
+    late: list[Any] = []
+
+    def hold(route: Any) -> None:
+        if route.request.method == "GET":
+            late.append((route, route.fetch()))  # answered now, delivered after the typing
+        else:
+            route.continue_()
+
+    page.route("**/api/settings/links", hold)
+    open_links_settings(page, False)
+    assert len(late) == 1
+    add_rule(page, 1, r"!(\d+)", MR_URL + "$1")
+    route, response = late[0]
+    route.fulfill(response=response)
+    page.evaluate("() => new Promise((done) => setTimeout(done, 0))")  # the page has handled the late answer
+    page.unroute("**/api/settings/links")
+    expect(page.locator("#settings-links-list .settings-link-row")).to_have_count(1)
+    expect(page.locator("#settings-links-save")).to_be_enabled()
+    page.click("#settings-links-save")
+    expect(page.locator("#settings-links-status")).to_have_text("Saved.")

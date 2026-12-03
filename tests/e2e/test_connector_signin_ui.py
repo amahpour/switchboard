@@ -226,3 +226,35 @@ def test_the_page_opens_the_named_site_however_its_callback_is_written(
     assert len(got) == 1 and got[0].startswith(CALLBACK + "?"), got
     revoke_all(hosted)
     allow(b, False, [])
+
+
+def test_a_read_that_answers_after_an_address_was_typed_does_not_replace_it(
+    ui: UI,
+    hosted: tuple[InProcBroker, str],  # noqa: F811
+) -> None:
+    """The list's first read answers late on a slow broker, after the admin typed an address. The address
+    stays: the read is older than the page. Fails if the late (empty) answer clears the field."""
+    b, _ = hosted
+    allow(b, False, [])
+    page = open_app(ui, hosted)
+    if not page.locator("#me-settings").is_visible():
+        page.click("#rooms-toggle")
+    held: list[Any] = []
+
+    def hold(route: Route) -> None:
+        if route.request.method == "GET" and not held:
+            held.append((route, route.fetch()))  # answered now, delivered after the typing
+        else:
+            route.continue_()
+
+    pattern = "**/api/settings/connector-redirects"
+    page.route(pattern, hold)
+    open_settings(page, "agents")
+    assert len(held) == 1
+    field = page.locator("#settings-connector-redirects")
+    field.fill("https://example.com/callback")
+    route, response = held[0]
+    route.fulfill(response=response)
+    page.evaluate("() => new Promise((done) => setTimeout(done, 0))")  # the page has handled the answer
+    page.unroute(pattern)
+    expect(field).to_have_value("https://example.com/callback")

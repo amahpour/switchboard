@@ -188,3 +188,30 @@ def test_someone_who_is_not_an_admin_does_not_see_files_settings(
     expect(page.locator("#settings-tab-profile")).to_be_visible()
     expect(page.locator("#settings-tab-files")).to_have_count(0)
     expect(page.locator("#settings-row-files")).to_have_count(0)
+
+
+def test_a_read_that_answers_after_the_days_were_typed_does_not_replace_them(
+    ui: UI, hosted: tuple[InProcBroker, str]
+) -> None:
+    """The files setting's first read answers late on a slow broker, after the admin typed 12 days. The 12
+    stays and Save is enabled: the read is older than the page. Fails if the stored 30 comes back over it."""
+    page = open_room(ui, hosted)
+    held: list[Any] = []
+
+    def hold(route: Any) -> None:
+        if route.request.method == "GET" and not held:
+            held.append((route, route.fetch()))  # answered now, delivered after the typing
+        else:
+            route.continue_()
+
+    pattern = "**/api/settings/files"
+    page.route(pattern, hold)
+    open_files_settings(page)
+    assert len(held) == 1
+    page.fill("#settings-files-days", "12")
+    route, response = held[0]
+    route.fulfill(response=response)
+    page.evaluate("() => new Promise((done) => setTimeout(done, 0))")  # the page has handled the answer
+    page.unroute(pattern)
+    expect(page.locator("#settings-files-days")).to_have_value("12")
+    expect(page.locator("#settings-files-save")).to_be_enabled()

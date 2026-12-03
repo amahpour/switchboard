@@ -5703,15 +5703,19 @@
       status.textContent = text;
       status.classList.toggle('bad', !!bad);
     }
-    input.addEventListener('input', function () { said(''); });
+    // the first read answers late on a slow broker; once the person has edited or saved, it is older than the
+    // page and must not overwrite it (#1116)
+    let edited = false;
+    input.addEventListener('input', function () { edited = true; said(''); });
     api('GET', '/api/settings/connector-redirects').then(function (res) {
-      input.value = (res.redirects || []).join('\n');
+      if (!edited) input.value = (res.redirects || []).join('\n');
       suggested = res.suggested || [];
       suggest.disabled = !suggested.length;
     }, function (e) { said(String(e.message || e), true); });
     suggest.addEventListener('click', function () {
       const have = lines();
       for (const u of suggested) if (have.indexOf(u) < 0) have.push(u);
+      edited = true;
       input.value = have.join('\n');
       said('Claude’s callbacks are in the field. Nothing is allowed until you save.');
       input.focus();
@@ -5725,6 +5729,7 @@
         input.focus();
         return;
       }
+      edited = true;
       try {
         const res = await api('PUT', '/api/settings/connector-redirects', { redirects: lines() });
         input.value = (res.redirects || []).join('\n');
@@ -5808,9 +5813,14 @@
       days.disabled = n === 0;
       if (n !== 0) days.value = String(n);
     }
-    never.addEventListener('change', function () { days.disabled = never.checked; status.textContent = ''; });
-    days.addEventListener('input', function () { status.textContent = ''; });
-    api('GET', '/api/settings/not-connected').then(function (res) { apply(res.days); }, function (e) {
+    // the first read answers late on a slow broker; once the person has edited or saved, it is older than the
+    // page and must not overwrite it (#1116)
+    let edited = false;
+    never.addEventListener('change', function () {
+      edited = true; days.disabled = never.checked; status.textContent = '';
+    });
+    days.addEventListener('input', function () { edited = true; status.textContent = ''; });
+    api('GET', '/api/settings/not-connected').then(function (res) { if (!edited) apply(res.days); }, function (e) {
       status.textContent = String(e.message || e);
       status.classList.add('bad');
     });
@@ -5822,6 +5832,7 @@
         return;
       }
       status.classList.remove('bad');
+      edited = true;
       try {
         const res = await api('PUT', '/api/settings/not-connected', { days: next });
         apply(res.days);
@@ -6422,8 +6433,13 @@
       if (n !== 0) days.value = String(n);
       bar.saved();
     }
-    never.addEventListener('change', function () { days.disabled = never.checked; });
+    // the first read answers late on a slow broker; once the person has edited or saved, it is older than the
+    // page and must not overwrite it (#1116)
+    let edited = false;
+    never.addEventListener('change', function () { edited = true; days.disabled = never.checked; });
+    days.addEventListener('input', function () { edited = true; });
     api('GET', '/api/settings/files').then(function (res) {
+      if (edited) { if (current === null) current = res.days; return; }
       apply(res.days);
     }, function (e) {
       status.textContent = String(e.message || e);
@@ -6436,6 +6452,7 @@
         status.classList.add('bad');
         return;
       }
+      edited = true;
       const shortening = current !== null && next !== current && (current === 0 || (next !== 0 && next < current));
       if (shortening) {
         if ($('app-dialog').open) $('app-dialog').close('cancel');
@@ -6474,7 +6491,10 @@
     const save = btn('btn-primary', 'Save');
     save.id = 'settings-links-save';
     let bar = null;
-    function changed() { if (bar) bar.changed(); }
+    // the first read answers late on a slow broker: once the person has typed, added, removed or saved, it is
+    // older than what is on the page, and filling the form from it would wipe their rules (#1116)
+    let edited = false;
+    function changed() { edited = true; if (bar) bar.changed(); }
     function draft() {
       return JSON.stringify(rows().map(function (r) {
         return [r.querySelector('.settings-link-pattern').value, r.querySelector('.settings-link-url').value];
@@ -6534,6 +6554,7 @@
     add.addEventListener('click', function () { addRow(null).focus(); status.textContent = ''; changed(); });
     api('GET', '/api/settings/links').then(function (res) {
       max = res.max || 8;
+      if (edited) { refresh(); return; }
       fill(res.rules || []);
       if (bar) bar.saved();
     }, function (e) {
@@ -6548,6 +6569,7 @@
         if (pattern || url) rules.push({ pattern: pattern, url: url });
       }
       status.classList.remove('bad');
+      edited = true;
       bar.saving(true);
       try {
         const res = await api('PUT', '/api/settings/links', { rules: rules });
