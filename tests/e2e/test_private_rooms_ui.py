@@ -5,6 +5,7 @@ list of private rooms in People. A public room lists its members, with who is he
 
 from __future__ import annotations
 
+import re
 import shutil
 from collections.abc import Iterator
 from typing import Any
@@ -81,8 +82,8 @@ def test_a_private_room_shows_its_lock_and_its_people(ui: UI, hosted: tuple[InPr
     page.click("#app-dialog-action")
     tab = page.locator('#tabs .room[data-room="#secret"]')
     expect(tab.locator("svg.ic-lock")).to_have_count(1)
-    lock = page.evaluate("() => document.querySelector('.head-hash path').getAttribute('d')")
-    assert lock.startswith("M5"), lock  # the header's glyph is the lock too
+    # the header's glyph is the lock too; it is redrawn after the tab, so wait for it rather than read once
+    expect(page.locator(".head-hash path")).to_have_attribute("d", re.compile(r"^M5"))
     people = page.locator("#room-people")
     expect(people.locator(".group-label")).to_have_text("People (1) · private")
     expect(people.locator('.person-row[data-name="alice"]')).to_contain_text("Leave")
