@@ -717,3 +717,36 @@ def test_a_class_with_an_imported_base_is_selected_by_its_node_id_when_anything_
     # a file widened by a line no rule places selects the class by node id too
     widened = FOREIGN + "\nprint('x')\n"
     assert names(run(FOREIGN, widened)) == {"TestDerived", "test_plain"}
+
+
+DIAMOND = code(
+    "class Root:",
+    "    def test_x(self):",
+    "        assert 1",
+    "",
+    "",
+    "class Left(Root):",
+    "    pass",
+    "",
+    "",
+    "class Right(Root):",
+    "    def test_x(self):",
+    "        assert 'right'",
+    "",
+    "",
+    "class TestDerived(Left, Right):",
+    "    pass",
+)
+
+
+def test_a_diamond_selects_the_override_pytest_runs_not_the_root_it_replaced() -> None:
+    """`TestDerived(Left, Right)` runs Right's `test_x` (C3 order: Derived, Left, Right, Root). A
+    depth-first walk copied Root's first, so editing Right's override selected nothing (#1114 F9)."""
+    sel = run(DIAMOND, edit(DIAMOND, "assert 'right'", "assert 'changed'"))
+    assert names(sel) == {"TestDerived::test_x"}
+
+
+def test_a_diamond_does_not_select_for_the_root_method_it_is_shadowed_by() -> None:
+    """Root's `test_x` is shadowed in `TestDerived`, so changing it selects no test of that class."""
+    sel = run(DIAMOND, edit(DIAMOND, "assert 1", "assert 2"))
+    assert "TestDerived::test_x" not in names(sel)

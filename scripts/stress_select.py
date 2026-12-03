@@ -450,20 +450,66 @@ def _base_name(b: ast.expr) -> str:
 
 
 def _ancestors(node: ast.ClassDef, classdefs: dict[str, ast.ClassDef]) -> tuple[list[ast.ClassDef], bool]:
-    """The classes of this file a class inherits from, nearest first through any depth, and whether it
-    has a base this file doesn't define (imported or computed), whose tests only pytest can name."""
-    out: list[ast.ClassDef] = []
+    """The classes of this file a class inherits from, in Python's own order (C3), and whether it
+    has a base this file doesn't define (imported or computed), whose tests only pytest can name.
+    The order matters: the first class to define a name wins, so a diamond's override must come
+    before the root it overrides. If the bases have no consistent order, pytest can't build the
+    class either; the plain depth-first walk is the fallback."""
     foreign = False
+
+    def local(b: ast.expr) -> ast.ClassDef | None:
+        cd = classdefs.get(_base_name(b)) if isinstance(b, ast.Name | ast.Subscript) else None
+        return cd if cd is not None and cd is not node else None
+
+    def bases_of(c: ast.ClassDef) -> list[ast.ClassDef]:
+        nonlocal foreign
+        out = []
+        for b in c.bases:
+            cd = local(b)
+            if cd is not None:
+                out.append(cd)
+            elif _base_name(b) not in _PLAIN_BASES and not _base_name(b).endswith("TestCase"):
+                foreign = True
+        return out
+
+    def mro(c: ast.ClassDef, path: tuple[int, ...]) -> list[ast.ClassDef] | None:
+        if id(c) in path:
+            return None
+        parents = bases_of(c)
+        seqs: list[list[ast.ClassDef]] = []
+        for p in parents:
+            m = mro(p, (*path, id(c)))
+            if m is None:
+                return None
+            seqs.append(m)
+        seqs.append(list(parents))
+        merged = [c]
+        while True:
+            seqs = [q for q in seqs if q]
+            if not seqs:
+                return merged
+            for q in seqs:
+                head = q[0]
+                if not any(head in t[1:] for t in seqs):
+                    break
+            else:
+                return None
+            merged.append(head)
+            seqs = [[x for x in q if x is not head] for q in seqs]
+
+    linear = mro(node, ())
+    if linear is not None:
+        return linear[1:], foreign
+    out: list[ast.ClassDef] = []
     todo = list(node.bases)
     while todo:
         b = todo.pop(0)
-        name = _base_name(b)
-        cd = classdefs.get(name) if isinstance(b, ast.Name | ast.Subscript) else None
-        if cd is not None and cd is not node:
+        cd = local(b)
+        if cd is not None:
             if cd not in out:
                 out.append(cd)
                 todo[:0] = cd.bases
-        elif name not in _PLAIN_BASES and not name.endswith("TestCase"):
+        elif _base_name(b) not in _PLAIN_BASES and not _base_name(b).endswith("TestCase"):
             foreign = True
     return out, foreign
 
