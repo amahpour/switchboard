@@ -4231,15 +4231,20 @@ def save_title_held(page: Page, held: list[Route], title: str) -> None:
     wait_for(lambda: page.evaluate("1") == 1 and len(held) == 1)
 
 
-def release_and_wait_handled(page: Page, route: Route) -> None:
+def release_and_wait_handled(page: Page, route: Route, saved_title: str = "Rounding drops two cents") -> None:
     """Let a held review POST through and wait until the page has handled its response (`boardMove`'s
     continuation). The answer is the broker's own, except that F2's title carries a marker: only the
     continuation's `setBoards` and the `renderBoard` after its cache clear can put the marker on the
     page, since a `review` frame over the WebSocket carries the real title. Seeing it means the
-    handler ran, so what a wrong cache clear would do has been done. Nothing sleeps."""
+    handler ran, so what a wrong cache clear would do has been done. The real `review` frame is drained
+    first: `route.fetch()` makes the broker store the move and queue that frame, but the page may not have
+    rendered it yet, and a frame landing after the marked answer would put the real title back before the
+    wait sees the marker (#1115 F7). F1's saved title shows only through that frame, since the HTTP answer
+    is still held, so seeing it means the frame is done. Nothing sleeps."""
     marker = " (from the save's answer)"
     response = route.fetch()
     body = response.json()
+    expect(page.locator('#board .board-card[data-item="F1"]')).to_contain_text(saved_title)
     for board in body["boards"]:
         for item in board["items"]:
             if item["title"] == "Second finding":
