@@ -4231,6 +4231,25 @@ def save_title_held(page: Page, held: list[Route], title: str) -> None:
     wait_for(lambda: page.evaluate("1") == 1 and len(held) == 1)
 
 
+def release_and_wait_handled(page: Page, route: Route) -> None:
+    """Let a held review POST through and wait until the page has handled its response (`boardMove`'s
+    continuation). The answer is the broker's own, except that F2's title carries a marker: only the
+    continuation's `setBoards` and the `renderBoard` after its cache clear can put the marker on the
+    page, since a `review` frame over the WebSocket carries the real title. Seeing it means the
+    handler ran, so what a wrong cache clear would do has been done. Nothing sleeps."""
+    marker = " (from the save's answer)"
+    response = route.fetch()
+    body = response.json()
+    for board in body["boards"]:
+        for item in board["items"]:
+            if item["title"] == "Second finding":
+                item["title"] += marker
+    route.fulfill(response=response, json=body)
+    expect(page.locator('#board .board-card[data-item="F2"] .board-card-title')).to_have_text(
+        "Second finding" + marker
+    )
+
+
 def two_card_room(ui: UI, slug: str) -> tuple[Page, str]:
     """`contest_room`'s F1 and a second finding, F2, with its codex-1 idle and the board shown."""
     page, room = contest_room(ui, slug)
@@ -4252,7 +4271,7 @@ def test_an_earlier_save_does_not_spend_the_draft_of_another_card(ui: UI) -> Non
     page.click('#board .board-card[data-item="F2"]')
     expect(page.locator("#board .board-detail h3")).to_contain_text("F2")
     page.fill("#board-reason", "a reason I am still typing")
-    held.pop().continue_()
+    release_and_wait_handled(page, held.pop())
     expect(page.locator('#board .board-card[data-item="F1"]')).to_contain_text("Rounding drops two cents")
     expect(page.locator("#board .board-detail h3")).to_contain_text("F2")
     expect(page.locator("#board-reason")).to_have_value("a reason I am still typing")
@@ -4272,7 +4291,7 @@ def test_an_earlier_save_does_not_spend_a_card_closed_and_opened_again(ui: UI) -
     expect(page.locator("#board .board-detail")).to_be_visible()
     page.click("#board-edit")
     page.fill("#board-edit-title", "typed after reopening")
-    held.pop().continue_()
+    release_and_wait_handled(page, held.pop())
     expect(card).to_contain_text("Rounding drops two cents")
     expect(page.locator("#board-edit-title")).to_be_visible()
     expect(page.locator("#board-edit-title")).to_have_value("typed after reopening")
