@@ -10,6 +10,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 import lint  # noqa: E402
@@ -122,3 +124,46 @@ def test_the_checked_in_baseline_lists_every_tool() -> None:
     pinned = json.loads((ROOT / ".lint-baseline.json").read_text())
     assert sorted(pinned) == ["mypy", "ruff", "waits"]
     assert wl.scan(["tests/unit/test_wait_lint.py"]) == []
+
+
+def test_only_the_perf_marker_exempts_a_test() -> None:
+    """The exemption matched "perf" anywhere in a decorator's text, so `parametrize("performance", ...)`
+    turned every rule off for its test (#1116 F2). Only `pytest.mark.perf`, bare or called, or `mark.perf`
+    after `from pytest import mark`, is the marker."""
+    body = "def test_a():\n    time.sleep(1)\n"
+    head = "import time\nimport pytest\n"
+    for deco in ('@pytest.mark.parametrize("performance", [1])', "@performance_check", "@perf", "@x.perf"):
+        assert rules(f"{head}{deco}\n{body}") == ["sleep-in-test"], deco
+    for deco in ("@pytest.mark.perf", "@pytest.mark.perf(reason='x')"):
+        assert rules(f"{head}{deco}\n{body}") == [], deco
+    aliased = "import time\nfrom pytest import mark as m\n@m.perf\n" + body
+    assert rules(aliased) == []
+    assert rules("import time\nfrom pytest import mark\n@mark.perf()\n" + body) == []
+    assert rules("import time\n@mark.perf\n" + body) == ["sleep-in-test"]  # no import: not pytest's
+
+
+def test_an_unparsable_test_file_fails_naming_its_path() -> None:
+    """A bare SyntaxError said nothing about which file (#1116)."""
+    with pytest.raises(SyntaxError, match="tests/unit/test_x.py"):
+        wl.check_source(UNIT, "def test_a(:\n")
+
+
+def test_a_pinned_row_with_no_finding_is_stale_and_fails(tmp_path: Path, monkeypatch, capsys) -> None:
+    """A fixed line whose row stays could let the same line come back unnoticed, so the baseline can only
+    shrink for real: a row without a finding fails as STALE, counted as a multiset (#1116 F1)."""
+    row = ["tests/unit/test_x.py", "sleep-in-test", wl.SLEEP_MESSAGE, "0" * 16]
+    pinned = tmp_path / ".lint-baseline.json"
+    monkeypatch.setattr(lint, "BASELINE", pinned)
+
+    class Old:
+        returncode, stdout = 1, ""
+
+    monkeypatch.setattr(lint, "run", lambda *a, **k: Old())
+    pinned.write_text(json.dumps({"ruff": [], "mypy": [], "waits": [row]}))
+    assert not lint.compare({"ruff": [], "mypy": [], "waits": []}, "base")
+    assert "STALE tests/unit/test_x.py sleep-in-test" in capsys.readouterr().out
+    pinned.write_text(json.dumps({"ruff": [], "mypy": [], "waits": [row, row]}))
+    assert not lint.compare({"ruff": [], "mypy": [], "waits": [row]}, "base")
+    out = capsys.readouterr().out
+    assert out.count("STALE") == 1
+    assert lint.compare({"ruff": [], "mypy": [], "waits": [row, row]}, "base")

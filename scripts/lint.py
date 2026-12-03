@@ -245,10 +245,13 @@ def compare(actual: dict[str, list[list[str]]], base: str) -> bool:
     for tool, rows in actual.items():
         pinned = expected.get(tool, [])
         added = list((Counter(map(tuple, rows)) - Counter(map(tuple, pinned))).elements())
-        print(f"{tool}: {len(rows)} existing findings, {len(added)} new")
+        stale = list((Counter(map(tuple, pinned)) - Counter(map(tuple, rows))).elements())
+        print(f"{tool}: {len(rows)} existing findings, {len(added)} new, {len(stale)} stale")
         for row in added[:30]:
             print("  NEW", *row[:3])
-        good &= not added
+        for row in stale[:30]:  # a spare row would let the same line come back unnoticed
+            print("  STALE", *row[:3], "- delete this row from .lint-baseline.json")
+        good &= not added and not stale
     old = run("git", "show", f"{base}:.lint-baseline.json", check=False, capture_output=True)
     former = json.loads(old.stdout) if old.returncode == 0 else {"ruff": [], "mypy": []}
     for tool in NO_FINDINGS:  # the baseline may only shrink; a tool the base doesn't list is landing

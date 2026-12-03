@@ -108,9 +108,32 @@ def _own_nodes(function: ast.AST):
             stack.extend(ast.iter_child_nodes(node))
 
 
-def _is_perf(function: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-    """`@pytest.mark.perf` times on purpose and is not run by the stress job."""
-    return any("perf" in ast.unparse(d) for d in function.decorator_list)
+def _is_perf(function: ast.FunctionDef | ast.AsyncFunctionDef, marks: frozenset[str] = frozenset()) -> bool:
+    """`@pytest.mark.perf` (bare or called) times on purpose and is not run by the stress job. Only the
+    marker itself counts: `pytest.mark.perf`, or `mark.perf` where the file did `from pytest import mark`;
+    a decorator that merely has "perf" in its text does not."""
+    for decorator in function.decorator_list:
+        node = decorator.func if isinstance(decorator, ast.Call) else decorator
+        if not (isinstance(node, ast.Attribute) and node.attr == "perf"):
+            continue
+        base = node.value
+        if isinstance(base, ast.Attribute) and base.attr == "mark":
+            if isinstance(base.value, ast.Name) and base.value.id == "pytest":
+                return True
+        elif isinstance(base, ast.Name) and base.id in marks:
+            return True
+    return False
+
+
+def _mark_names(tree: ast.Module) -> frozenset[str]:
+    """The names `mark` is imported as: `from pytest import mark as m` -> {"m"}."""
+    return frozenset(
+        alias.asname or alias.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and node.module == "pytest"
+        for alias in node.names
+        if alias.name == "mark"
+    )
 
 
 def _test_functions(tree: ast.AST):
@@ -232,12 +255,16 @@ def check_source(path: str, source: str) -> list[Finding]:
     parts = Path(path).parts
     if "tests" not in parts or not Path(path).name.startswith("test_"):
         return []
-    tree = ast.parse(source)
+    try:
+        tree = ast.parse(source)
+    except SyntaxError as error:
+        raise SyntaxError(f"{path}: the wait lint can't parse it: {error}") from error
+    marks = _mark_names(tree)
     imported = _from_imports(tree)
     browser = "e2e" in parts
     found: list[Finding] = []
     for function in _test_functions(tree):
-        if _is_perf(function):
+        if _is_perf(function, marks):
             continue
         measures, deadlines = _clock_names(function, imported)
         locators = _locator_names(function) if browser else set()
