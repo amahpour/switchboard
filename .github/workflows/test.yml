@@ -3,6 +3,7 @@
 # test suite (no live agent
 # CLIs, no perf timings) on Linux and macOS, split into three shards per OS, with line coverage
 # combined across all of them (the README badge, which release.yml publishes after the merge),
+# the tests the PR adds or changes run over and over (`stress`),
 # the web UI in a real browser (Playwright, the `frontend` job, its layout sweep, the `layout` job, and
 # the screenshots, the `screenshots` job),
 # and the container image behind
@@ -398,6 +399,96 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+  # The tests this PR adds or changes, run over and over (#1112, DESIGN.md §4.4), so a flaky one fails in its
+  # own PR and not days after the merge. `stress selection` finds them from the diff (scripts/stress_select.py)
+  # and sizes the matrix; `stress` runs each 30 times alone, then the whole selection 30 times under -n auto in
+  # a shuffled order with every core loaded (scripts/stress.py), browser tests on SQLite and on Postgres. A
+  # big selection is sharded, never cut. No test selected: `stress` is skipped, and `CI` reads that as a pass.
+  stress-select:
+    name: stress selection
+    needs: changes
+    if: needs.changes.outputs.tests == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      count: ${{ steps.pick.outputs.count }}
+      matrix: ${{ steps.pick.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 2   # the PR's merge commit and main (its first parent)
+      - name: Fetch the manual run's comparison base
+        if: github.event_name == 'workflow_dispatch'
+        run: git fetch --no-tags --unshallow origin +refs/heads/main:refs/remotes/origin/main
+      # a selection that can't be made fails the job: an empty one would pass it
+      - id: pick
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || 'origin/main' }}
+        run: python3 scripts/stress_select.py --base "$BASE" --github
+
+  stress:
+    name: stress (${{ matrix.kind }} ${{ matrix.shard }}/${{ matrix.of }})
+    needs: [changes, stress-select]
+    if: needs.stress-select.outputs.count != '0'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.stress-select.outputs.matrix) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40   # the runner's own budget is 20 minutes; this is what stops one that hangs
+    services:
+      postgres:
+        image: postgres:16.11@sha256:468e1f126ca5af849799cda06ac9b03d8090aae9fa5163408b3e8da44fad0702
+        env:
+          POSTGRES_USER: switchboard
+          POSTGRES_PASSWORD: switchboard  # a throwaway database in this job's own container
+          POSTGRES_DB: switchboard_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U switchboard -d switchboard_test"
+          --health-interval 2s --health-timeout 5s --health-retries 30
+    env:
+      UV_PYTHON_PREFERENCE: only-managed
+      SWITCHBOARD_TEST_POSTGRES_URL: postgresql+psycopg://switchboard:switchboard@127.0.0.1:5432/switchboard_test
+      SWITCHBOARD_E2E_ARTIFACTS: ${{ github.workspace }}/stress-artifacts/e2e
+      # what the `test` job requires: a test that skips for a missing tool would pass here without running
+      SWITCHBOARD_REQUIRE_NODE: "1"
+      SWITCHBOARD_REQUIRE_GIT_BASE: "1"
+      SWITCHBOARD_REQUIRE_PWSH: "1"
+      SWITCHBOARD_REQUIRE_COMPAT_TAG: "1"
+      BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || 'origin/main' }}
+      KIND: ${{ matrix.kind }}
+      SHARD: ${{ matrix.shard }}/${{ matrix.of }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Fetch the oldest release of this major (the plugin compatibility check, #850)
+        run: git fetch --no-tags --depth=1 origin +refs/tags/v1.0.0:refs/tags/v1.0.0
+      - name: Fetch the manual run's comparison base
+        if: github.event_name == 'workflow_dispatch'
+        run: git fetch --no-tags --unshallow origin +refs/heads/main:refs/remotes/origin/main
+      - uses: ./.github/actions/setup-uv-python
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020  # v7.0.0
+        with:
+          node-version: "22"
+      - name: lsof (the bind test uses it)
+        run: command -v lsof || (sudo apt-get update && sudo apt-get install -y --no-install-recommends lsof)
+      - run: uv sync --frozen --extra postgres
+      # only a lane of browser tests needs Chromium: the Chromium build that matches the locked playwright
+      - if: matrix.kind == 'browser'
+        run: uv run --frozen --extra postgres playwright install --with-deps chromium
+      - run: uv run --frozen --extra postgres python scripts/stress.py --base "$BASE" --kind "$KIND" --shard "$SHARD" --require-postgres
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        if: failure()
+        with:
+          name: stress-artifacts-${{ matrix.kind }}-${{ matrix.shard }}
+          path: stress-artifacts/
+          if-no-files-found: ignore
+          retention-days: 7
+
   # The container image (issue #34; docs/DEPLOY.md), built from this tree for linux/amd64 and
   # run as a platform runs it: behind a proxy that terminates TLS (tests/image, marker `image`,
   # deselected from the default run). /healthz, `docker exec … switchboard login`, the UI in
@@ -568,7 +659,7 @@ jobs:
   # test job passed or (docs only) the tree scan did.
   ci:
     name: CI
-    needs: [changes, docs, lint, test, postgres-suite, frontend, frontend-postgres, screenshots, layout, image, coverage, site]
+    needs: [changes, docs, lint, test, postgres-suite, frontend, frontend-postgres, screenshots, layout, image, coverage, site, stress-select, stress]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -584,8 +675,14 @@ jobs:
           tests = needs["changes"].get("outputs", {}).get("tests")
           if needs["changes"]["result"] != "success" or tests not in ("true", "false"):
               sys.exit("`what changed` didn't decide whether to run the tests")
-          want = ("lint", "test", "postgres-suite", "frontend", "frontend-postgres", "screenshots", "layout", "image", "coverage", "site") if tests == "true" else ("docs", "site")
+          want = ("lint", "test", "postgres-suite", "frontend", "frontend-postgres", "screenshots", "layout", "image", "coverage", "site", "stress-select") if tests == "true" else ("docs", "site")
           if failed := [job for job in want if needs[job]["result"] != "success"]:
               sys.exit(f"not passed: {', '.join(failed)}")
+          # `stress` is skipped when the PR adds or changes no test (#1112): that is a pass, and only that
+          if tests == "true":
+              picked = needs["stress-select"].get("outputs", {}).get("count")
+              stress = needs["stress"]["result"]
+              if not (stress == "success" or (stress == "skipped" and picked == "0")):
+                  sys.exit(f"not passed: stress ({stress}, {picked} runner(s) selected)")
           print("tests ran and passed" if tests == "true" else "tests skipped (docs only); tree scan and docs site passed")
           EOF
