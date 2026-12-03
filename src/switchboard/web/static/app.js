@@ -5003,7 +5003,9 @@
       if (url.value.trim()) body.url = url.value.trim();
       else if (!w().set) { say('Paste the address to post to.', true); return; }
       try {
-        state.me.webhook = await call('PUT', '/api/me/webhook', body);
+        // the object is read after the answer: a read of /api/me may have replaced it meanwhile (#1116)
+        const saved = await call('PUT', '/api/me/webhook', body);
+        state.me.webhook = saved;
         refresh('first');
         say('Saved.', false);
       } catch (e) { say(String(e.message || e), true); }
@@ -5031,7 +5033,9 @@
     });
     remove.addEventListener('click', async function () {
       try {
-        state.me.webhook = await call('DELETE', '/api/me/webhook');
+        // the object is read after the answer: a read of /api/me may have replaced it meanwhile (#1116)
+        const saved = await call('DELETE', '/api/me/webhook');
+        state.me.webhook = saved;
         refresh('all');
         say('Removed.', false);
       } catch (e) { say(String(e.message || e), true); }
@@ -5111,14 +5115,18 @@
       if (url.value.trim()) body.second_url = url.value.trim();
       else if (!(w().second || {}).set) { say('Paste the second address.', true); return; }
       try {
-        state.me.webhook = await call('PUT', '/api/me/webhook', body);
+        // the object is read after the answer: a read of /api/me may have replaced it meanwhile (#1116)
+        const saved = await call('PUT', '/api/me/webhook', body);
+        state.me.webhook = saved;
         refresh('second');
         say('Second alert saved.', false);
       } catch (e) { say(String(e.message || e), true); }
     });
     remove.addEventListener('click', async function () {
       try {
-        state.me.webhook = await call('PUT', '/api/me/webhook', { second_url: null });
+        // the object is read after the answer: a read of /api/me may have replaced it meanwhile (#1116)
+        const saved = await call('PUT', '/api/me/webhook', { second_url: null });
+        state.me.webhook = saved;
         refresh('second');
         say('Second alert removed.', false);
         save.focus();
@@ -5210,14 +5218,18 @@
       const always = kinds.map(function (k) { return k[0]; }).filter(function (k) { return boxes[k].checked; });
       const body = { quiet: { from: from.value.slice(0, 5), to: to.value.slice(0, 5), tz: tz.value.trim(), always: always } };
       try {
-        state.me.webhook = await call('PUT', '/api/me/webhook', body);
+        // the object is read after the answer: a read of /api/me may have replaced it meanwhile (#1116)
+        const saved = await call('PUT', '/api/me/webhook', body);
+        state.me.webhook = saved;
         refresh('quiet');
         say('Quiet hours saved.', false);
       } catch (e) { say(String(e.message || e), true); }
     });
     remove.addEventListener('click', async function () {
       try {
-        state.me.webhook = await call('PUT', '/api/me/webhook', { quiet: null });
+        // the object is read after the answer: a read of /api/me may have replaced it meanwhile (#1116)
+        const saved = await call('PUT', '/api/me/webhook', { quiet: null });
+        state.me.webhook = saved;
         refresh('quiet');
         say('Quiet hours turned off.', false);
         save.focus();

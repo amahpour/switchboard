@@ -85,6 +85,10 @@ def ui(browser: Browser, world: UIWorld, request: pytest.FixtureRequest) -> Iter
 
 def open_settings(ui: UI, **args: Any) -> Page:
     page = ui.open(room=None, **args)
+    return reach_webhook(page)
+
+
+def reach_webhook(page: Page) -> Page:
     if not page.locator("#me-settings").is_visible():
         page.click("#rooms-toggle")
     page.click("#me-settings")
@@ -146,6 +150,37 @@ def test_a_failed_post_and_a_refused_address_are_said_in_settings(ui: UI, hook: 
     refused = [p for p in ui.problems if "400 (Bad Request)" in p and "/api/me/webhook" in p]
     assert len(refused) == 2, ui.problems
     ui.problems[:] = [p for p in ui.problems if p not in refused]
+
+
+def test_a_read_of_me_that_lands_while_a_webhook_saves_does_not_undo_the_save(ui: UI, hook: TlsHook) -> None:
+    """Opening Settings reads /api/me again; on a slow broker that answer, taken before the webhook was saved,
+    lands while the save is out, and the page replaces its copy of /api/me. The saved webhook must end up in
+    the new copy: "Saved." is shown and the second alert's address is enabled, as for a person who saves and
+    goes on quickly. Fails (the field stays disabled, "No webhook yet.") if the answer to the save is written
+    into the copy that was replaced."""
+    page = ui.open(room=None)
+    stale: list[Any] = []
+
+    def hold_read(route: Any) -> None:
+        if route.request.method == "GET":
+            stale.append((route, route.fetch()))  # answered now, delivered while the save is out
+        else:
+            route.continue_()
+
+    def save_goes_out(route: Any) -> None:
+        late, response = stale[0]
+        late.fulfill(response=response)  # the old answer is on its way to the page before the save's
+        route.continue_()
+
+    page.route("**/api/me", hold_read)
+    page.route("**/api/me/webhook", save_goes_out)
+    reach_webhook(page)
+    assert len(stale) == 1
+    page.fill("#settings-webhook-url", hook.url)
+    page.click("#settings-webhook-save")
+    expect(page.locator("#settings-webhook-status")).to_have_text("Saved.")
+    expect(page.locator("#settings-webhook-second-url")).to_be_enabled()
+    expect(page.locator("#settings-webhook-note")).to_contain_text("Posting to")
 
 
 def test_the_form_fits_in_light_dark_and_on_a_phone(ui: UI, hook: TlsHook) -> None:
