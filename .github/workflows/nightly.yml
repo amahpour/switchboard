@@ -1,0 +1,46 @@
+# The Litestream recovery drill (tests/image/test_litestream.py), repeated on main every night: 20 runs in
+# fresh processes, then one under xdist, as CLAUDE.md asks of a test with processes and sockets in it. A pull
+# request runs the drill once, in `test.yml`'s `image` job, and a release PR and a manual run of `test.yml`
+# repeat it there; the repeats took 10 of that job's 13 minutes on every pull request (#1118). A failed night
+# fails this run, and the drill's artifacts are uploaded. It also runs by hand: `gh workflow run nightly.yml`.
+name: nightly
+
+on:
+  schedule:
+    - cron: "37 10 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  drill:
+    name: Litestream drill, repeated
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      UV_PYTHON_PREFERENCE: only-managed
+      SWITCHBOARD_IMAGE: switchboard:ci
+      SWITCHBOARD_E2E_ARTIFACTS: ${{ github.workspace }}/image-artifacts
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-image-tests
+      - name: Repeat the Litestream recovery drill
+        run: |
+          for _ in $(seq 1 20); do
+            uv run --frozen pytest -q -p no:cacheprovider -m image tests/image/test_litestream.py || exit 1
+          done
+          uv run --frozen pytest -q -n auto -m image tests/image/test_litestream.py
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        if: always()
+        with:
+          name: drill-artifacts
+          path: image-artifacts/
+          if-no-files-found: warn
+          retention-days: 7
