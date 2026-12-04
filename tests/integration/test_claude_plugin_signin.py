@@ -32,7 +32,6 @@ from test_agent_plugins import (  # noqa: F401  (impl is a fixture)
     CLAUDE_PLUGIN,
     CURRENT_IMPL,
     HELPER_COMMAND,
-    PWSH,
     SESSION_1,
     TOKEN,
     Gateway,
@@ -42,6 +41,7 @@ from test_agent_plugins import (  # noqa: F401  (impl is a fixture)
     run_listen,
     run_session,
     script_run,
+    skip_unless_pwsh,
 )
 from test_agents_http import make_token
 from test_agents_http_claude import SESSION_2
@@ -345,10 +345,8 @@ def test_the_helper_prints_an_empty_object_when_it_cant_make_a_key(tmp_path: Pat
 @pytest.fixture
 def pwsh_only() -> Any:
     """For a test of the PowerShell helper alone: ``run_headers`` runs ``headers.ps1`` under ``pwsh``.
-    Skipped where ``pwsh`` isn't installed (CI sets ``SWITCHBOARD_REQUIRE_PWSH=1``, which makes that a
-    failure)."""
-    if PWSH is None:
-        pytest.skip("pwsh is not installed (SWITCHBOARD_REQUIRE_PWSH=1 makes this an error)")
+    Skipped where this run makes no PowerShell runs (``skip_unless_pwsh``)."""
+    skip_unless_pwsh()
     CURRENT_IMPL[0] = "pwsh"
     yield
     CURRENT_IMPL[0] = "sh"

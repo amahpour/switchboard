@@ -20,6 +20,7 @@ import tempfile
 import threading
 import time
 import tomllib
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -61,13 +62,42 @@ SLOT_TWO = "plugin:switchboard:switchboard-2"
 SLOT_THREE = "plugin:switchboard:switchboard-3"
 
 PWSH = shutil.which("pwsh")
-if PWSH is None and os.environ.get("SWITCHBOARD_REQUIRE_PWSH") == "1":
-    pytest.fail(
-        "pwsh is not on PATH, and SWITCHBOARD_REQUIRE_PWSH=1 says the Windows scripts' tests must run: "
-        "install PowerShell 7 (GitHub's runners have it) or unset the variable",
-        pytrace=False,
-    )
+
+
+def pwsh_problem(environ: Mapping[str, str], pwsh: str | None) -> str | None:
+    """Why the suite must stop before the Windows scripts' tests, or None. CI's Linux jobs set
+    ``SWITCHBOARD_REQUIRE_PWSH=1``, so a missing ``pwsh`` fails them instead of skipping the tests they are
+    there to run; its macOS jobs set ``SWITCHBOARD_SKIP_PWSH=1`` instead (#1118). A run given both would
+    skip what it requires, so that stops it too."""
+    if environ.get("SWITCHBOARD_REQUIRE_PWSH") != "1":
+        return None
+    if environ.get("SWITCHBOARD_SKIP_PWSH") == "1":
+        return (
+            "SWITCHBOARD_REQUIRE_PWSH=1 says the Windows scripts' tests must run, "
+            "and SWITCHBOARD_SKIP_PWSH=1 skips them: unset one"
+        )
+    if pwsh is None:
+        return (
+            "pwsh is not on PATH, and SWITCHBOARD_REQUIRE_PWSH=1 says the Windows scripts' tests must run: "
+            "install PowerShell 7 (GitHub's runners have it) or unset the variable"
+        )
+    return None
+
+
+if (why := pwsh_problem(os.environ, PWSH)) is not None:
+    pytest.fail(why, pytrace=False)
 CURRENT_IMPL = ["sh"]  # which script the tests marked ``impl`` run now: set by the fixture
+
+
+def skip_unless_pwsh() -> None:
+    """Skip a test's run of a Windows script under ``pwsh`` where this run makes none: with
+    ``SWITCHBOARD_SKIP_PWSH=1``, which CI's macOS jobs set because its Linux jobs run the same tests under the
+    same PowerShell 7 (#1118), and where ``pwsh`` isn't installed (``SWITCHBOARD_REQUIRE_PWSH=1`` makes that
+    a failure)."""
+    if os.environ.get("SWITCHBOARD_SKIP_PWSH") == "1":
+        pytest.skip("SWITCHBOARD_SKIP_PWSH=1: CI runs the Windows scripts' tests on Linux (#1118)")
+    if PWSH is None:
+        pytest.skip("pwsh is not installed (SWITCHBOARD_REQUIRE_PWSH=1 makes this an error)")
 
 
 @pytest.fixture(params=["sh", "pwsh"])
@@ -75,12 +105,12 @@ def impl(request: pytest.FixtureRequest) -> Any:
     """Run a test once against each implementation of the listener and the session script: the ``sh``
     one for Linux and macOS, and the PowerShell one for Windows (here under ``pwsh`` 7: the same
     language, on the machine's own platform; the checks on Windows PowerShell 5.1 itself are in the
-    pull request that added it, #440). Skipped for ``sh`` without ``curl``, and for ``pwsh`` where it
-    isn't installed (CI sets ``SWITCHBOARD_REQUIRE_PWSH=1``, which makes that a failure)."""
+    pull request that added it, #440). Skipped for ``sh`` without ``curl``, and for ``pwsh`` where this
+    run makes no PowerShell runs (``skip_unless_pwsh``)."""
     if request.param == "sh" and shutil.which("curl") is None:
         pytest.skip("the listener needs curl")
-    if request.param == "pwsh" and PWSH is None:
-        pytest.skip("pwsh is not installed (SWITCHBOARD_REQUIRE_PWSH=1 makes this an error)")
+    if request.param == "pwsh":
+        skip_unless_pwsh()
     CURRENT_IMPL[0] = request.param
     yield request.param
     CURRENT_IMPL[0] = "sh"
@@ -205,6 +235,31 @@ def pinned_source(marketplace: Path, folder: str) -> dict[str, Any]:
     assert source["source"] == "git-subdir" and source["url"] == REPO_URL, source
     assert source["path"].removeprefix("./") == folder, source
     return source
+
+
+def test_a_run_that_requires_the_powershell_tests_cannot_also_skip_them() -> None:
+    """CI's Linux jobs require the Windows scripts' tests (``SWITCHBOARD_REQUIRE_PWSH=1``) and its macOS jobs
+    skip them (``SWITCHBOARD_SKIP_PWSH=1``, #1118). A job given both would skip the tests it is there to run,
+    so the suite stops at once, as it does when a required ``pwsh`` is missing. Fails if either gets through,
+    or if skipping alone, or requiring with ``pwsh`` there, is stopped."""
+    both = {"SWITCHBOARD_REQUIRE_PWSH": "1", "SWITCHBOARD_SKIP_PWSH": "1"}
+    assert "SWITCHBOARD_SKIP_PWSH=1 skips them" in (pwsh_problem(both, "/usr/bin/pwsh") or "")
+    assert "pwsh is not on PATH" in (pwsh_problem({"SWITCHBOARD_REQUIRE_PWSH": "1"}, None) or "")
+    assert pwsh_problem({"SWITCHBOARD_SKIP_PWSH": "1"}, None) is None
+    assert pwsh_problem({"SWITCHBOARD_REQUIRE_PWSH": "1"}, "/usr/bin/pwsh") is None
+
+
+def test_skip_pwsh_skips_the_powershell_runs_where_pwsh_is_installed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``SWITCHBOARD_SKIP_PWSH=1`` is how CI's macOS jobs leave the Windows scripts' tests to its Linux jobs
+    (#1118): a run under ``pwsh`` skips, saying why, though ``pwsh`` is installed, and without the variable
+    it goes ahead. Fails if the variable is ignored (macOS runs them again, a quarter of each shard's time)
+    or if the runs skip without it (Linux would no longer run them)."""
+    monkeypatch.setitem(globals(), "PWSH", "/usr/bin/pwsh")
+    monkeypatch.setenv("SWITCHBOARD_SKIP_PWSH", "1")
+    with pytest.raises(pytest.skip.Exception, match="SWITCHBOARD_SKIP_PWSH=1"):
+        skip_unless_pwsh()
+    monkeypatch.delenv("SWITCHBOARD_SKIP_PWSH")
+    skip_unless_pwsh()
 
 
 def test_the_marketplace_lists_the_plugin_where_it_is() -> None:
