@@ -180,7 +180,7 @@ def test_a_host_stops_two_apps_behind_one_server_within_its_bound(
     ``BrokerServer``'s drain, its grace and its SSE switch, and one that left any out cut the waits or never
     ended."""
     monkeypatch.setattr(restarts, "DRAIN_S", 0.3)
-    caplog.set_level(logging.WARNING, logger="switchboard.broker")
+    caplog.set_level(logging.INFO, logger="switchboard.broker")
     host = TwoApps(tmp_path).start()
     clients: list[socket.socket] = []
     try:
@@ -217,6 +217,7 @@ def test_a_host_stops_two_apps_behind_one_server_within_its_bound(
     for name in NAMES:
         assert f"switchboard-app:{name}" in caplog.text, caplog.text
         assert not host.paths[name].sock.exists() and ping(host.paths[name].sock) is None
+    assert "(cancelled requests)" in caplog.text, caplog.text  # the stop's timing line says it cancelled
 
 
 def test_only_the_stuck_app_is_named_and_its_owner_task_carries_its_name(

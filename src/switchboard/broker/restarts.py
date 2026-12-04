@@ -13,6 +13,7 @@ import logging
 import socket
 import sys
 import threading
+import time
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from typing import TYPE_CHECKING
@@ -123,17 +124,42 @@ class HostServer(uvicorn.Server):
         # The waits end first (day-long Stop hooks among them), then the requests in flight drain, then
         # uvicorn closes its connections (waiting at most GRACE_S), and only then does the lifespan's
         # cleanup run. Every app at each step, so one app's drain doesn't wait for another's.
+        began = time.monotonic()
         for runner in self.runners:
             runner.begin_shutdown()
+        waits_s = time.monotonic() - began
+        drain_s = uvicorn_s = None
+        cancelled = False
         try:
             drains = (r.drain(DRAIN_S) for r in self.runners)
             drained = await asyncio.gather(*drains, return_exceptions=True)
             for runner, result in zip(self.runners, drained, strict=True):
                 if isinstance(result, Exception):
                     log.error("broker drain failed%s", self._which(runner), exc_info=result)
+                elif result is False:
+                    cancelled = True
+            drain_s = time.monotonic() - began - waits_s
             await super().shutdown(sockets)
+            uvicorn_s = time.monotonic() - began - waits_s - drain_s
         finally:
-            await self._close()
+            closing = time.monotonic()
+            try:
+                await self._close()
+            finally:
+                # one line, so a stop that ran long says which step took the time (a step that never
+                # ran or never ended shows as "-")
+                def secs(v: float | None) -> str:
+                    return "-" if v is None else f"{v:.2f}s"
+
+                log.info(
+                    "shutdown took %s: waits ended %s, drain %s (%s), uvicorn close %s, cleanup %s",
+                    secs(time.monotonic() - began),
+                    secs(waits_s),
+                    secs(drain_s),
+                    "cancelled requests" if cancelled else "nothing cancelled",
+                    secs(uvicorn_s),
+                    secs(time.monotonic() - closing),
+                )
 
     async def _close(self) -> None:
         """Close every app, together; a failed cleanup is logged, as uvicorn's lifespan did."""
