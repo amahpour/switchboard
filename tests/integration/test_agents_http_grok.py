@@ -657,6 +657,33 @@ def test_a_message_between_two_rounds_waits_for_the_next_park_and_is_delivered_o
     assert out and out[0].json() == {}, "the message came a second time"
 
 
+def test_a_held_stop_says_whether_its_round_ran_out_or_was_ended_early(joined: Any) -> None:
+    """The hook parks again only after a round that ran out, and the broker says which, by the listener's own
+    rule (``LISTEN_AGAIN``): a round that times out answers ``X-Switchboard-Park: again``, and one a newer
+    Stop of the session ended answers ``ended``, so the older hook stops instead of parking over the newer
+    one (#1125's review). Both bodies are the same empty answer. Fails if the broker doesn't say, or says the
+    same for both."""
+    b, token, _g, _data = joined
+    t, out = post_stop(b, token, 600, False)
+    wait_for(lambda: parked(b), 10, what="the round to be held")
+    sink = next(iter(open_sink_ids(b)))
+    b.on_loop(lambda: b.state.runner.execute(b.state.engine.sink_timeout(sink)))  # the round runs out
+    t.join(10)
+    assert out and out[0].json() == {} and out[0].headers.get("x-switchboard-park") == "again", out
+    older, older_out = post_stop(b, token, 600, False)
+    wait_for(lambda: parked(b), 10, what="the older Stop to be held")
+    first = open_sink_ids(b)
+    newer, newer_out = post_stop(b, token, 600, False)  # a newer Stop of the session takes the park
+    older.join(10)
+    assert older_out and older_out[0].json() == {}, older_out
+    assert older_out[0].headers.get("x-switchboard-park") == "ended", dict(older_out[0].headers)
+    wait_for(lambda: bool(open_sink_ids(b)) and open_sink_ids(b) != first, 10, what="the newer Stop's park")
+    sink = next(iter(open_sink_ids(b)))
+    b.on_loop(lambda: b.state.runner.execute(b.state.engine.sink_timeout(sink)))
+    newer.join(10)
+    assert newer_out and newer_out[0].headers.get("x-switchboard-park") == "again", newer_out
+
+
 @pytest.mark.parametrize("code", [301, 302, 303, 307, 308])
 @pytest.mark.parametrize("name", ["PostToolUse_bash.json", "Stop.json"])
 def test_the_script_follows_no_redirect_so_the_token_reaches_no_other_address(

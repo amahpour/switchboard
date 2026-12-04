@@ -70,7 +70,8 @@ def test_a_park_that_a_message_fills_logs_its_start_and_a_filled_end_and_never_t
 
 def test_a_park_that_runs_out_logs_timeout(joined: Any, caplog: pytest.LogCaptureFixture) -> None:
     """The park's deadline passes (the engine's own ``sink_timeout``, as the broker's timer calls it):
-    the end line says ``timeout``. Fails if a timed-out park is logged as anything else or not at all."""
+    the end line says ``timeout``. The hook's round ran out, so it parks again (§49.15), and a message ends
+    its wait. Fails if a timed-out park is logged as anything else or not at all."""
     caplog.set_level(logging.INFO, logger="switchboard.agents")
     b, token, _g, data = joined
     run_hook(b, token, data, payload("UserPromptSubmit.json"))
@@ -78,9 +79,11 @@ def test_a_park_that_runs_out_logs_timeout(joined: Any, caplog: pytest.LogCaptur
     wait_for(lambda: parked(b), 10, what="the Stop hook to be held")
     sid = b.on_loop(lambda: b.state.engine.sinks.open_sinks()[0].id)
     b.on_loop(lambda: b.state.runner.execute(b.state.engine.sink_timeout(sid)))
-    stop.result()
     wait_for(lambda: park_lines(caplog, "end"), 10, what="the park's end line")
     assert ", timeout" in park_lines(caplog, "end")[0], lines(caplog)
+    wait_for(lambda: len(park_lines(caplog, "open")) == 2 and parked(b), 10, what="the next round to be held")
+    b.call("human.say", {"room": "#build", "text": "@grok-1 go"})
+    stop.result()
 
 
 def test_a_park_whose_hook_connection_is_dropped_logs_disconnect(

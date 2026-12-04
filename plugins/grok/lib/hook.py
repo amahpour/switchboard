@@ -159,9 +159,10 @@ def opener():
     return o
 
 
-def send(body, timeout, retry_stop=False):
+def send(body, timeout, retry_stop=False, info=None):
     """POST one report to ``/mcp/event`` and return the broker's JSON answer, or None. Only https, or http to
-    this machine, and only with a token: the token is never sent anywhere else."""
+    this machine, and only with a token: the token is never sent anywhere else. ``info``, when given, gets how
+    a held Stop ended (``X-Switchboard-Park``), or None from a broker that doesn't say."""
     base = os.environ.get("SWITCHBOARD_URL", "").rstrip("/")
     token = os.environ.get("SWITCHBOARD_AGENT_TOKEN", "")
     u = urlsplit(base)
@@ -181,6 +182,8 @@ def send(body, timeout, retry_stop=False):
         with opener().open(req, timeout=timeout) as response:
             if response.status != 200:
                 return None  # only a 200 answers; nothing else is read
+            if info is not None:
+                info["park"] = response.headers.get("X-Switchboard-Park")
             raw = response.read(REPLY_MAX + 1)
         return json.loads(raw) if len(raw) <= REPLY_MAX else None
     except urllib.error.HTTPError as err:
@@ -207,8 +210,8 @@ def round_s():
 def park(body):
     """Wait at Stop for a message, within the hook's own time, in rounds of at most ``round_s()`` seconds: a
     request that sends and receives nothing for longer is forgotten by a NAT or a proxy on the way (a wake
-    that filled a park after 2287 s never arrived). A round the broker ends with no message, after being held
-    for its time, starts the next at once; a message ends the wait. A round cut short by a proxy is not an
+    that filled a park after 2287 s never arrived). A round that ran out with no message (``ran_out``) starts
+    the next at once; a message, or a park ended early, ends the wait. A round cut short by a proxy is not an
     outage (#838); only time the broker could not be reached counts toward giving up."""
     stop_deadline = time.monotonic() + WAIT_S
     retry_deadline = None
@@ -219,8 +222,9 @@ def park(body):
         if remaining < 10:
             return None
         wait = min(round_s(), remaining)
+        info = {}
         try:
-            reply = send({**body, "wait_s": wait}, wait + 10, retry_stop=True)
+            reply = send({**body, "wait_s": wait}, wait + 10, retry_stop=True, info=info)
         except OSError as err:
             now = time.monotonic()
             if now - began >= 10:
@@ -245,10 +249,19 @@ def park(body):
             backoff = min(backoff * 2, 60)
             continue
         retry_deadline, backoff = None, 1
-        held = time.monotonic() - began
-        if reply == {} and held >= wait - PARK_MARGIN_S - 2:
-            continue  # the round ran out with no message (its timeout's empty answer): the next one parks
+        if reply == {} and ran_out(info.get("park"), time.monotonic() - began, wait):
+            continue  # the round ran out with no message: the next one parks
         return reply  # a message, or an answer that ended the park early (a pause, a newer Stop): the wait is over
+
+
+def ran_out(park, held, wait):
+    """Whether a round that brought nothing ran out, so the next one parks, rather than ended early (a newer
+    Stop took the park, another hook of the session, a pause). The broker says which (``X-Switchboard-Park``:
+    ``again`` or ``ended``, §49.15), and anything else it says ends the wait. A broker older than that says
+    nothing, and then a round counts as run out only when it was held for its whole time."""
+    if park is None:
+        return held >= wait - PARK_MARGIN_S - 2
+    return park == "again"
 
 
 def short(value):
