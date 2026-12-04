@@ -32,6 +32,7 @@ from typing import Any
 import pytest
 import yaml
 from conftest import FakeClock, make_tmp_home
+from fakes.serving import STOP_POLL_S
 from test_agent_plugins import CURRENT_IMPL, PWSH, impl  # noqa: F401  (impl is a fixture)
 from test_meeting_hosted import Host, Relay, World
 
@@ -203,7 +204,9 @@ class Stub:
                 pass
 
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread = threading.Thread(
+            target=self.httpd.serve_forever, kwargs={"poll_interval": STOP_POLL_S}, daemon=True
+        )
         self.thread.start()
         self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
 

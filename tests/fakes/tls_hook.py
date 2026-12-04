@@ -23,6 +23,8 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
+from fakes.serving import STOP_POLL_S
+
 HOST = "hook.example.com"
 
 
@@ -105,7 +107,9 @@ class TlsHook:
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.server.socket = server_ctx.wrap_socket(self.server.socket, server_side=True)
         self.port = self.server.server_address[1]
-        self._t = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self._t = threading.Thread(
+            target=self.server.serve_forever, kwargs={"poll_interval": STOP_POLL_S}, daemon=True
+        )
         self._t.start()
 
     @property

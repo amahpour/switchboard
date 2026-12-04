@@ -26,6 +26,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
+from fakes.serving import STOP_POLL_S
+
 # a quote may come escaped (``\\"``): a room message reaches the model inside the envelope's quoted text
 Q = r'\\?"'
 JOIN = re.compile(rf"Call join with room {Q}([^\"\\]{{1,64}}){Q} and screen_name {Q}([^\"\\]{{1,24}}){Q}")
@@ -149,7 +151,9 @@ class GrokModel:
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}/v1"
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread = threading.Thread(
+            target=self.server.serve_forever, kwargs={"poll_interval": STOP_POLL_S}, daemon=True
+        )
 
     def start(self) -> GrokModel:
         self.thread.start()
