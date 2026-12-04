@@ -11,14 +11,11 @@ from __future__ import annotations
 import threading
 import types
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import Any
 
+import httpx
+import pytest
 from conftest import InProcBroker, SubprocBroker, broker_thread_stacks
-
-if TYPE_CHECKING:
-    from _pytest.pytester import Pytester
-
-pytest_plugins = ["pytester"]
 
 
 def test_the_broker_threads_stacks_name_where_the_loop_is(broker: InProcBroker) -> None:
@@ -36,30 +33,32 @@ def test_the_broker_threads_stacks_name_where_the_loop_is(broker: InProcBroker) 
     assert "not-the-broker" not in text, text
 
 
-def test_a_timeout_against_a_broker_gets_its_threads_in_the_report(
-    pytester: Pytester, broker: InProcBroker
-) -> None:
-    """A nested run, with the repository's conftest hook, of a test that raises ``httpx.ReadTimeout`` while a
-    broker thread lives: the failure report has a section with that thread's stack. A plain assertion
-    failure gets none. Fails without the ``pytest_runtest_makereport`` addition."""
+def _report(error: BaseException) -> Any:
+    """Run the repository's ``pytest_runtest_makereport`` wrapper on a call phase that raised ``error``, as
+    pytest does: to its ``yield``, then on with the report pytest made. Driven by hand, not by a nested
+    in-process pytest run: that one puts ``sys.modules`` back afterwards, and a module it had half imported
+    then broke a later test in the same worker (#1129's review)."""
     import conftest
 
-    hooks = types.ModuleType("report_hooks")  # only the repository's report hook, not its fixtures
-    hooks.pytest_runtest_makereport = conftest.pytest_runtest_makereport  # type: ignore[attr-defined]
-    pytester.makepyfile(
-        "import httpx\n"
-        "def test_timeout():\n"
-        "    raise httpx.ReadTimeout('slow')\n"
-        "def test_plain():\n"
-        "    assert False\n"
-    )
-    result = pytester.runpytest_inprocess(
-        "-p", "no:cacheprovider", "-p", "no:playwright", "-p", "no:asyncio", plugins=[hooks]
-    )  # the nested run reads none of the repository's settings, so no plugin that needs them
-    out = result.stdout.str()
-    assert out.count("in-process broker threads at the timeout") == 1, out
-    assert "thread yk-broker" in out, out
-    assert out.count("in-process broker threads") == 1  # test_plain's failure has no such section
+    item = types.SimpleNamespace(stash=pytest.Stash())
+    call = types.SimpleNamespace(when="call", excinfo=types.SimpleNamespace(value=error))
+    rep = types.SimpleNamespace(when="call", sections=[])
+    hook = conftest.pytest_runtest_makereport(item, call)  # type: ignore[arg-type]
+    next(hook)
+    with pytest.raises(StopIteration) as done:
+        hook.send(rep)
+    return done.value.value
+
+
+def test_a_timeout_against_a_broker_gets_its_threads_in_the_report(broker: InProcBroker) -> None:
+    """A call that raised ``httpx.ReadTimeout`` (or ``TimeoutError``) while a broker thread lives gets a
+    report section with that thread's stack; a plain assertion failure gets none. Fails without the
+    ``pytest_runtest_makereport`` addition."""
+    for error in (httpx.ReadTimeout("slow"), TimeoutError("slow")):
+        sections = _report(error).sections
+        assert [title for title, _ in sections] == ["in-process broker threads at the timeout"], sections
+        assert "thread yk-broker" in sections[0][1], sections
+    assert _report(AssertionError("plain")).sections == []
 
 
 def test_a_failed_stop_can_show_the_broker_log(tmp_home: Path) -> None:
