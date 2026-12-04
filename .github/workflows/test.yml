@@ -6,7 +6,8 @@
 # the web UI in a real browser (Playwright, the `frontend` job, its layout sweep, the `layout` job, and
 # the screenshots, the `screenshots` job),
 # and the container image behind
-# a TLS proxy (the `image` job). A docs-only PR skips all that and runs the tree
+# a TLS proxy (the `image` job, which runs the Litestream recovery drill once; nightly.yml repeats it on main
+# every night, #1118). A docs-only PR skips all that and runs the tree
 # scan alone. A release PR runs it all, on its merge commit: main as the release will ship it (#970). Every PR builds the documentation site (`docs site`). `CI`, the last job, sums it up for the ruleset. `gh workflow run test.yml` runs
 # everything on a branch.
 name: test
@@ -464,47 +465,17 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-uv-python
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
-      - name: Build the image (linux/amd64, into the runner's Docker)
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
-        with:
-          context: .
-          file: deploy/image/Dockerfile
-          build-args: BUILD_COMMIT=${{ github.sha }}
-          load: true
-          tags: switchboard:ci
-          cache-from: type=gha,scope=image
-          cache-to: type=gha,scope=image,mode=max
-      - run: uv sync --frozen
-      - uses: ./.github/actions/setup-playwright
-      # #689: MinIO withdrew its public images. Build the test server/client from upstream commits,
-      # with their checked-in go.sum; never rely on an unreviewed third-party mirror.
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
-        with:
-          repository: minio/minio
-          ref: 07c3a429bfed433e49018cb0f78a52145d4bedeb  # RELEASE.2025-09-07T16-13-09Z
-          path: .cache/minio-src
-          persist-credentials: false
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
-        with:
-          repository: minio/mc
-          ref: 7394ce0dd2a80935aded936b09fa12cbb3cb8096  # RELEASE.2025-08-13T08-35-41Z
-          path: .cache/mc-src
-          persist-credentials: false
-      - name: Build test-only MinIO and provision Litestream
-        env:
-          GOTOOLCHAIN: go1.24.2
-          CGO_ENABLED: "0"
-        run: |
-          mkdir -p .cache/minio-bin
-          (cd .cache/minio-src && go build -mod=readonly -p 2 -trimpath -o ../minio-bin/minio .)
-          (cd .cache/mc-src && go build -mod=readonly -p 2 -trimpath -o ../minio-bin/mc .)
-          docker build -f tests/image/Dockerfile.minio -t switchboard:litestream-minio .cache/minio-bin
-          docker pull litestream/litestream:0.5.18@sha256:513bff62a88fc0c86c73d27333c41c54c89fe890a7c32a551600adff9309b11b
+      # the image, the locked dependencies, Chromium, and the drill's MinIO and Litestream: one copy, which
+      # nightly.yml's drill uses too
+      - uses: ./.github/actions/setup-image-tests
+      # the Litestream recovery drill runs once here, with the rest of tests/image
       - run: uv run --frozen pytest -q -p no:cacheprovider -m image tests/image
-      # Process/socket tests must survive 20 isolated runs and xdist (CLAUDE.md, "The tests").
+      # Process/socket tests must survive 20 isolated runs and xdist (CLAUDE.md, "The tests"). The repeats took
+      # 10 of this job's 13 minutes, so a pull request runs the drill once, above, and nightly.yml repeats it on
+      # main every night (#1118). A release PR (its title `release: vX.Y.Z`, as ci_scope.py reads it) and a
+      # manual run still repeat it here, so a release ships only after a repeated drill on its merge commit.
       - name: Repeat the Litestream recovery drill
+        if: "github.event_name != 'pull_request' || startsWith(github.event.pull_request.title, 'release: v')"
         run: |
           for _ in $(seq 1 20); do
             uv run --frozen pytest -q -p no:cacheprovider -m image tests/image/test_litestream.py || exit 1

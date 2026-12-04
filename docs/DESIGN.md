@@ -4604,7 +4604,9 @@ can resnapshot; upstream recommends disabling application autocheckpoints under 
 write load. Migration transactions, including `writable_schema`, are followed through the WAL.
 The image CI recovery drill replicates an old release fixture while the broker migrates and
 writes, checkpoints, loses its volume, then restores through the shipped init command and
-checks schema, integrity and all schema table counts before reopening the broker.
+checks schema, integrity and all schema table counts before reopening the broker. A pull request
+runs it once; the nightly workflow repeats it on main, 20 times alone and once under xdist, and so do a
+release PR and a manual run of the test workflow (#1118).
 
 ---
 
