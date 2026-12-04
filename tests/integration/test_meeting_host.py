@@ -10,7 +10,8 @@ argument or a variable of any process it starts, and the files they are in are t
 
 The script exists twice, ``sh`` for Linux and macOS and PowerShell for Windows (the same as the listener
 and the session script): the tests marked ``impl`` run both, the PowerShell one wherever ``pwsh`` is
-installed (CI sets ``SWITCHBOARD_REQUIRE_PWSH=1``, which makes a missing one an error). What only a real
+installed (CI's Linux jobs set ``SWITCHBOARD_REQUIRE_PWSH=1``, which makes a missing one an error, and its
+macOS jobs ``SWITCHBOARD_SKIP_PWSH=1``, which leaves them to Linux, #1118). What only a real
 GPU, a real Docker Desktop or a real Windows can show is in the pull request that added them."""
 
 from __future__ import annotations
