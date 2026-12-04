@@ -335,6 +335,9 @@ class Host:
     async def say(self, room: str, text: str) -> dict[str, Any]:
         return self.claude.call("say", room=room, text=text)
 
+    async def leave(self, room: str) -> dict[str, Any]:
+        return self.claude.call("leave", room=room)
+
     def wait_task(self, room: str, timeout_s: int = 30) -> "asyncio.Future[dict[str, Any]]":
         return asyncio.get_running_loop().run_in_executor(
             None, lambda: self.claude.call("wait", room=room, timeout_s=timeout_s)
