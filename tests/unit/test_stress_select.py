@@ -251,6 +251,16 @@ def test_shards_keep_every_test_and_a_big_selection_needs_more_than_one() -> Non
     assert ss.plan_shards(ss.Selection(), {}) == {}
 
 
+def test_many_quick_tests_need_more_than_one_runner_for_their_process_start_ups() -> None:
+    """Every run alone is a fresh process (#1117): 200 tests of 10 ms cost 200 start-ups a run, not 2 s.
+    Fails if the plan counts only the tests' own time: it gave a day of 211 quick tests one runner (#1118)."""
+    nodes = tuple(f"tests/unit/test_quick.py::test_{i}" for i in range(200))
+    plan = ss.plan_shards(ss.Selection(nodes), {n: 0.01 for n in nodes})
+    assert plan["plain"] > 1
+    alone = ss.RUNS * 200 * ss.START_SECONDS / plan["plain"]  # a runner's start-ups alone
+    assert plan["plain"] == ss.MAX_SHARDS or alone <= ss.BUDGET_SECONDS
+
+
 # ---- a change outside a test's body (#1114 F1, F4, F6) --------------------------------------------
 
 

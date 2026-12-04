@@ -56,6 +56,10 @@ EXCLUDED_DIRS = frozenset({"live", "compat", "image", "evals"})
 BROWSER_MARKER = "e2e"
 # A test file's runs, a rough cost for a test the durations file doesn't know (seconds)
 DEFAULT_SECONDS = {"plain": 3.0, "browser": 12.0}
+# What a fresh process costs a test before it runs: the interpreter, the imports, collecting its file. Each
+# run alone is a process of its own (#1117), so a quick test's run is mostly this. Measured: about 0.7 s for
+# a unit test, 2.5 s for an integration test, which imports a broker and its fixtures (#1118).
+START_SECONDS = 1.5
 RUNS = 30
 BUDGET_SECONDS = 20 * 60
 MAX_SHARDS = 6
@@ -744,8 +748,10 @@ def plan_shards(sel: Selection, durations: Mapping[str, float], cores: int = 4) 
         if not nodes:
             continue
         one_run = sum(seconds_of(n, durations, kind) for n in nodes)
-        # alone: every test RUNS times; together: RUNS runs of the whole selection, each paying a start-up
-        cost = RUNS * one_run + RUNS * (one_run / cores + 10)
+        # alone: every test RUNS times, each run a fresh process; together: RUNS runs of the whole selection,
+        # each paying a start-up. Counted without the start-ups, a day of 211 quick tests was planned one
+        # runner, for runs that need hours (#1118).
+        cost = RUNS * (one_run + START_SECONDS * len(nodes)) + RUNS * (one_run / cores + 10)
         plan[kind] = min(MAX_SHARDS, max(1, math.ceil(cost / (BUDGET_SECONDS * 0.7))), len(nodes))
     return plan
 
