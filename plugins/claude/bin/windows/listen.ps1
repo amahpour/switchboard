@@ -300,7 +300,13 @@ while (Alive) {
     $status = $answer.Status
     $body = [byte[]]$answer.Body
     if ($status -cne '401') { $refusedSince = $null }
-    if ($status -cin '200', '408', '409', '410') {
+    # Switchboard's own answer, given after the key check: a wake (200), the session's end (410), or a 408 or
+    # 409 with the server's own error word. A proxy's 408 or 409 page never is, so it records no key and
+    # clears no notice.
+    $word = [regex]::Match($utf8.GetString($body), '"error":\s*"([a-z_]+)"').Groups[1].Value
+    $checked = ($status -cin '200', '410') -or ($status -ceq '408' -and $word -ceq 'timeout') -or
+        ($status -ceq '409' -and $word -cin 'nothing', 'not_idle')
+    if ($checked) {
         # the server knew the key (or the token): keep the key, and a later refusal is told again
         if ($keyfile) { RecordKey $answerKey }
         if ($dir) { Remove-Item -ErrorAction SilentlyContinue (Join-Path $dir "stopped$n-$sid") }

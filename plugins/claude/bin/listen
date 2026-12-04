@@ -200,6 +200,20 @@ notice_once() {
 unknown_key() { # whether the server's last answer (in $body) says it doesn't know the key
   case $(cat "$body") in *'"unknown_key"'*) return 0 ;; *) return 1 ;; esac
 }
+checked() { # whether the last answer is switchboard's own, given after the key check: a wake (200), the
+  # session's end (410), or a 408 or 409 with the server's own error word. A proxy's 408 or 409 page never
+  # is, so it records no key and clears no notice.
+  case $status in
+    200 | 410) return 0 ;;
+    408) case $(cat "$body") in *'"error": "timeout"'* | *'"error":"timeout"'*) return 0 ;; esac ;;
+    409)
+      case $(cat "$body") in
+        *'"error": "nothing"'* | *'"error":"nothing"'* | *'"error": "not_idle"'* | *'"error":"not_idle"'*) return 0 ;;
+      esac
+      ;;
+  esac
+  return 1
+}
 post_round() { # one request with the bearer $1: the status in $status ('' when nothing answered), the body in $body
   : >"$body"
   printf 'header = "Authorization: Bearer %s"\n' "$1" |
@@ -248,12 +262,10 @@ while active; do
     esac
   fi
   [ "$status" = 401 ] || refused_since=
-  case $status in
-    200 | 408 | 409 | 410) # the server knew the key (or the token): keep the key, and a later refusal is told again
-      [ -z "$keyfile" ] || record_key "$token"
-      [ -n "$dir" ] && rm -f "$dir/stopped$n-$sid" 2>/dev/null
-      ;;
-  esac
+  if checked; then # the server knew the key (or the token): keep the key, and a later refusal is told again
+    [ -z "$keyfile" ] || record_key "$token"
+    [ -n "$dir" ] && rm -f "$dir/stopped$n-$sid" 2>/dev/null
+  fi
   # The broker has already acknowledged a wake by the time its text arrives.
   # A local hook may cancel the next park, but the completed wake still belongs to this session.
   if [ "$status" = 200 ]; then

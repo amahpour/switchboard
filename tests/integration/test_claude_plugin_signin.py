@@ -58,6 +58,10 @@ VERSION_HEADER = "X-Switchboard-Plugin-Version"  # the plugin's own version, sen
 UNKNOWN = '{"error": "unknown_key", "message": "the listener key was not accepted"}'
 REVOKED = '{"error": "revoked", "message": "the listener key was not accepted"}'
 WRONG = '{"error": "wrong_session", "message": "the listener key is for another session"}'
+TIMEOUT = '{"error": "timeout", "message": "nothing yet: listen again"}'  # the server's own 408
+NOTHING = '{"error": "nothing", "message": "nothing to wake for"}'  # and its 409s
+NOT_IDLE = '{"error": "not_idle", "status": "busy", "message": "busy: its next Stop listens"}'
+PROXY_408 = "<html><body><h1>408 Request Timeout</h1></body></html>"  # a proxy's, before the key check
 NO_TOKEN = ""  # nothing typed in the plugin's settings: the agent signed in through the browser
 ME = os.getpid()  # Claude Code, as the scripts these tests start see it: the process that starts them
 
@@ -649,7 +653,7 @@ def test_the_notice_is_told_again_after_an_authenticated_round(tmp_path: Path) -
     put_ok(data, KEY)
     results = []
     for answer in (UNKNOWN, UNKNOWN, None, UNKNOWN):
-        stub = Stub([(401, UNKNOWN)] * 20 if answer else [(409, "")])
+        stub = Stub([(401, UNKNOWN)] * 20 if answer else [(409, NOTHING)])
         try:
             r = run_listen(None, NO_TOKEN, SESSION_1, url=stub.url, data=data, grace_s=1)
         finally:
@@ -707,9 +711,12 @@ def test_a_recorded_key_wakes_an_idle_session_at_a_broker_that_never_learned_the
     "replies,kept",
     [
         pytest.param([(200, "a message")], True, id="200"),
-        pytest.param([(408, ""), (409, "")], True, id="408"),
-        pytest.param([(409, "")], True, id="409"),
+        pytest.param([(408, TIMEOUT), (403, WRONG)], True, id="408"),
+        pytest.param([(409, NOTHING)], True, id="409"),
+        pytest.param([(409, NOT_IDLE)], True, id="409-not_idle"),
         pytest.param([(410, "[switchboard] it ended")], True, id="410"),
+        pytest.param([(408, PROXY_408), (403, WRONG)], False, id="a-proxys-408"),
+        pytest.param([(409, "Conflict")], False, id="a-proxys-409"),
         pytest.param([(401, UNKNOWN)], False, id="401-unknown_key"),
         pytest.param([(401, REVOKED)], False, id="401-revoked"),
         pytest.param([(403, WRONG)], False, id="403-wrong_session"),
@@ -720,8 +727,9 @@ def test_a_recorded_key_wakes_an_idle_session_at_a_broker_that_never_learned_the
 def test_the_key_is_recorded_only_after_the_server_authenticated_it(
     tmp_path: Path, replies: list[tuple[int, str]], kept: bool
 ) -> None:
-    """The listener records the key it presented only when the answer shows the server checked it: 200, 408,
-    409 and 410 come after the key check; a 401, a 403 and a proxy's 5xx or a dropped connection don't. The
+    """The listener records the key it presented only when the answer shows the server checked it: a 200, a
+    410, and a 408 or 409 with the server's own error word come after the key check; a 401, a 403, a proxy's
+    408, 409 or 5xx and a dropped connection don't (#1126's review: a proxy may answer 408 itself). The
     file is the user's alone (0600), and it is made by a rename, so a link planted at its name is replaced
     and never followed. Fails if a key the server refused is recorded (a bad key would then stand in for
     the newest), or the file can be read by others or written through a link."""
@@ -816,7 +824,7 @@ def test_the_listener_takes_the_newest_key_each_round(tmp_path: Path) -> None:
     data = tmp_path / "data"
     put_key(data, KEY)
     newer = "sbl_" + "fedcba9876543210" * 4
-    stub = Stub([(408, ""), (200, "the message")])
+    stub = Stub([(408, TIMEOUT), (200, "the message")])
     try:
         with ThreadPoolExecutor(1) as pool:
             run = pool.submit(run_listen, None, NO_TOKEN, SESSION_1, stub.url, None, 10, data)

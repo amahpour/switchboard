@@ -33,7 +33,18 @@ from test_agent_plugins import (  # noqa: F401  (impl is a fixture)
     script_run,
 )
 from test_agents_http_wake import until
-from test_claude_plugin_signin import HASH_RE, HEADER, KEY, ME, OLD, UNKNOWN, ok_file, put_ok, run_headers
+from test_claude_plugin_signin import (
+    HASH_RE,
+    HEADER,
+    KEY,
+    ME,
+    NOTHING,
+    OLD,
+    UNKNOWN,
+    ok_file,
+    put_ok,
+    run_headers,
+)
 
 TOKEN_1 = "sbat_" + "1" * 43
 TOKEN_2 = "sbat_" + "2" * 43
@@ -162,7 +173,7 @@ def test_a_slots_address_is_only_its_environment_variable(tmp_path: Path) -> Non
     leftovers set, slot 2 and slot 3 start nothing; with the variable set, they wait at it. Fails if either
     script falls back to ``CLAUDE_PLUGIN_OPTION_SECOND_SERVER_URL`` or the first slot's address."""
     old = Stub([(200, "must not be heard")])
-    new = Stub([(409, "")])
+    new = Stub([(409, NOTHING)])
     leftovers = {"CLAUDE_PLUGIN_OPTION_SECOND_SERVER_URL": old.url, "SWITCHBOARD_URL": old.url}
     try:
         for slot in (2, 3):
@@ -183,7 +194,7 @@ def test_a_token_in_the_environment_is_the_fallback_for_each_slot(tmp_path: Path
     """The scripts' ``SWITCHBOARD_AGENT_TOKEN_<n>`` stands in for the setting when the plugin's is empty, for
     slots 2 and 3 alike, each sent to its own server only. Fails if slot 3 has no such fallback or reads
     slot 2's."""
-    b, c = Stub([(409, "")]), Stub([(409, "")])
+    b, c = Stub([(409, NOTHING)]), Stub([(409, NOTHING)])
     try:
         for slot, stub in ((2, b), (3, c)):
             r = run_script(
@@ -215,8 +226,8 @@ def test_each_slots_listener_waits_at_its_own_server_with_its_own_token(tmp_path
     if a token reaches the wrong server, the wake doesn't name the switchboard, the message is changed, or a
     listener of one slot is ended by another's."""
     note = "[switchboard] bob in #deploy: @claude-1 the build is green"
-    a = Stub([None], release_reply=(409, ""))
-    b = Stub([None], release_reply=(409, ""))
+    a = Stub([None], release_reply=(409, NOTHING))
+    b = Stub([None], release_reply=(409, NOTHING))
     c = Stub([None], release_reply=(200, note))
     every = {
         "first": (a.url, TOKEN_1),
@@ -329,7 +340,7 @@ def test_a_refused_token_on_one_slot_wakes_the_session_once_and_names_that_slot(
     (``listen<n>.log``) and its own once-only marker, so no other slot's listener is silenced by it nor
     silences it. Fails if the log or marker is shared, the wake doesn't name the slot or its token, or the
     same refusal wakes the session at every Stop."""
-    a = Stub([(409, "")])
+    a = Stub([(409, NOTHING)])
     b = Stub([(401, REFUSED), (401, REFUSED)])
     token = TOKEN_2 if slot == 2 else TOKEN_3
     slots = {"second" if slot == 2 else "third": (b.url, token)}
@@ -363,7 +374,7 @@ def test_each_slot_presents_its_own_listener_key_when_no_token_is_typed(tmp_path
     (tmp_path / f"listener-key-{ME}").write_text(KEY + "\n")
     (tmp_path / f"listener-key2-{ME}").write_text(KEY_2 + "\n")
     (tmp_path / f"listener-key3-{ME}").write_text(KEY_3 + "\n")
-    a, b, c = Stub([(409, "")]), Stub([(409, "")]), Stub([(409, "")])
+    a, b, c = Stub([(409, NOTHING)]), Stub([(409, NOTHING)]), Stub([(409, NOTHING)])
     every = {"first": (a.url, ""), "second": (b.url, ""), "third": (c.url, ""), "data": tmp_path}
     try:
         for slot in (1, 2, 3):
@@ -387,7 +398,7 @@ def test_a_slot_with_no_key_yet_waits_for_its_own_key_not_the_others(tmp_path: P
     for name, key in (("", KEY), ("2", KEY_2), ("3", KEY_3)):
         if name != str(slot):
             (tmp_path / f"listener-key{name}-{ME}").write_text(key + "\n")
-    a, b = Stub([(409, "")]), Stub([(409, "")])
+    a, b = Stub([(409, NOTHING)]), Stub([(409, NOTHING)])
     mine = {"second" if slot == 2 else "third": (b.url, "")}
     try:
         r = run_script("listen", slot, first=(a.url, ""), data=tmp_path, **mine)
