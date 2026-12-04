@@ -69,7 +69,6 @@ WAIT_S = 3630  # how long a Stop waits for a message; hooks.json gives the hook 
 ROUND_S = 900  # one round of that wait: a request silent for longer than this is not sent (as Claude's listener)
 ROUND_ENV = "SWITCHBOARD_GROK_ROUND_S"  # a shorter round, for tests; it can only lower ROUND_S
 MIN_ROUND_S = 10  # the broker holds a round 5 s less than asked and takes no less than 5 s
-PARK_MARGIN_S = 5  # how much less than ``wait_s`` the broker holds a round (adapters/https.py)
 KEEPALIVE_S = 60  # TCP keepalive: the first probe after this much silence, then one this often
 MAX_WAKES = 7  # Grok allows 8 Stop blocks in one turn and fires no Stop after the 8th
 REPORT_TIMEOUT = 4  # under the 5 s hooks.json gives every other event
@@ -249,18 +248,18 @@ def park(body):
             backoff = min(backoff * 2, 60)
             continue
         retry_deadline, backoff = None, 1
-        if reply == {} and ran_out(info.get("park"), time.monotonic() - began, wait):
+        if reply == {} and ran_out(info.get("park")):
             continue  # the round ran out with no message: the next one parks
         return reply  # a message, or an answer that ended the park early (a pause, a newer Stop): the wait is over
 
 
-def ran_out(park, held, wait):
+def ran_out(park):
     """Whether a round that brought nothing ran out, so the next one parks, rather than ended early (a newer
-    Stop took the park, another hook of the session, a pause). The broker says which (``X-Switchboard-Park``:
-    ``again`` or ``ended``, §49.15), and anything else it says ends the wait. A broker older than that says
-    nothing, and then a round counts as run out only when it was held for its whole time."""
-    if park is None:
-        return held >= wait - PARK_MARGIN_S - 2
+    Stop took the park, another hook of the session, a pause). Only the broker knows, and says so
+    (``X-Switchboard-Park``: ``again`` or ``ended``, §49.15); anything but ``again`` ends the wait. A broker
+    older than that says nothing, and then the wait ends after its first round: its empty answer is the same,
+    and as late, whether the round ran out or a newer Stop took the park a second before its end, so no time
+    held tells them apart, and parking again could take the park from the newer Stop (#1125's review)."""
     return park == "again"
 
 

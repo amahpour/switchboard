@@ -1,8 +1,9 @@
 """Grok's hook waits at Stop in rounds (DESIGN.md §49.15), and parks again only after a round that ran out:
 the broker says so (``X-Switchboard-Park``), by the listener's own rule. A round a newer Stop or another hook
 ended early ends the wait, however late in the round it came, so an older hook never parks over a newer one
-(#1125's review). A broker older than that says nothing, and then only a round held for its whole time counts
-as run out. A stand-in ``send`` and clock: no broker, no waiting."""
+(#1125's review). A broker older than that says nothing, and then the wait ends after one round: no time held
+tells a round that ran out from a newer Stop's takeover just before its end. A stand-in ``send`` and clock: no
+broker, no waiting."""
 
 from __future__ import annotations
 
@@ -80,13 +81,15 @@ def test_a_word_the_hook_does_not_know_ends_the_wait(monkeypatch: pytest.MonkeyP
     assert got == {} and waits == [900]
 
 
-def test_an_older_broker_that_says_nothing_is_judged_by_the_time_held(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("held", [894.0, 895.0])
+def test_an_older_broker_that_says_nothing_ends_the_wait_after_one_round(
+    monkeypatch: pytest.MonkeyPatch, held: float
 ) -> None:
-    """With no word from the broker, a round held for its whole time ran out and one answered early ended the
-    wait. Fails if a plugin newer than its broker stops waiting after the first round."""
-    got, waits = park(monkeypatch, [(895, None, {}), (12, None, {}), (1, None, BLOCK)])
-    assert got == {} and waits == [900, 900]
+    """A broker older than the header answers an empty round with no word, the same whether the round ran out
+    (895 s) or a newer Stop took the park at 894 s. The hook can't tell them apart, so it must not park over
+    the newer Stop: the wait ends. Fails if the hook judges by the time held (#1125's review, F2 reopened)."""
+    got, waits = park(monkeypatch, [(held, None, {}), (1, None, BLOCK)])
+    assert got == {} and waits == [900]
 
 
 def test_the_rounds_end_at_the_hook_s_own_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
