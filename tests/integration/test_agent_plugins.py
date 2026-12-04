@@ -25,10 +25,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from conftest import InProcBroker, child_env
 from test_agents_http import THREAD_A, Codex, make_token, sse_result
-from test_agents_http_claude import SESSION_1, Claude
+from test_agents_http_claude import DISCOVER, SESSION_1, Claude
 from test_agents_http_wake import claude_hook, codex_hook, member, parked, participant, row, until
 
 from switchboard import envelope
@@ -50,6 +51,10 @@ SESSION_COMMAND_2 = 'cd "${CLAUDE_PLUGIN_ROOT}/bin"; ./session 2; exit $LASTEXIT
 LISTEN_COMMAND_2 = 'cd "${CLAUDE_PLUGIN_ROOT}/bin"; ./listen 2; exit $LASTEXITCODE'
 SESSION_COMMAND_3 = 'cd "${CLAUDE_PLUGIN_ROOT}/bin"; ./session 3; exit $LASTEXITCODE'
 LISTEN_COMMAND_3 = 'cd "${CLAUDE_PLUGIN_ROOT}/bin"; ./listen 3; exit $LASTEXITCODE'
+# The plugin's entries are at /mcp?via=plugin, not /mcp: Claude Code drops a plugin's entry whose URL is a
+# claude.ai connector's and keeps the connector (#1121, seen in a real session of 2.1.331). The server
+# routes by path, so the query changes nothing there.
+PLUGIN_PATH = PATH + "?via=plugin"
 SLOT_ONE = "plugin:switchboard:switchboard"  # the MCP server the first slot's hooks call
 SLOT_TWO = "plugin:switchboard:switchboard-2"
 SLOT_THREE = "plugin:switchboard:switchboard-3"
@@ -270,7 +275,8 @@ def test_the_claude_plugin_asks_for_the_server_and_an_optional_secret_token() ->
     assert list(servers)[0] == "switchboard"  # first: when slots share an address, the first is the one kept
     server = servers["switchboard"]
     assert server["type"] == "http"
-    assert server["url"] == "${user_config.server_url}" + PATH
+    # not the /mcp a claude.ai connector is given, which would replace this entry (#1121)
+    assert server["url"] == "${user_config.server_url}" + PLUGIN_PATH
     assert server["headers"] == {"X-Switchboard-Token": "${user_config.token}"}
     assert not [h for h in server["headers"] if h.lower() == "authorization"]
     assert server["headersHelper"] == HELPER_COMMAND
@@ -303,10 +309,34 @@ def test_the_one_plugin_reaches_up_to_three_switchboards_and_hides_the_unused_on
     for slot, name, token in ((2, "switchboard-2", "second_token"), (3, "switchboard-3", "third_token")):
         entry = servers[name]
         assert entry["type"] == "http" and entry["timeout"] == 1800000
-        assert entry["url"] == "${SWITCHBOARD_URL_%d:-${user_config.server_url}}" % slot + PATH
+        assert entry["url"] == "${SWITCHBOARD_URL_%d:-${user_config.server_url}}" % slot + PLUGIN_PATH
         assert entry["headers"] == {"X-Switchboard-Token": "${user_config.%s}" % token}
         assert entry["headersHelper"] == f"{HELPER_COMMAND} {slot}"
     assert not (ROOT / "plugins" / "claude-second").exists()  # one plugin, not several
+
+
+def test_the_plugins_address_is_the_switchboards_mcp(broker: InProcBroker) -> None:
+    """The plugin's entries are at ``/mcp?via=plugin`` (#1121), and the server must keep treating that address
+    as ``/mcp``. Without a token it answers 401 with the same challenge, naming the protected-resource
+    metadata whose resource is ``/mcp``: the resource Claude Code asks for when it signs in through the
+    browser from the plugin's address (seen live on 2.1.331), and the only one the server accepts. With an
+    agent token, sent as the plugin sends it, the session is served as at ``/mcp``. Fails if the server
+    routes on the query or derives the resource from the request's address. The server needed no change for
+    #1121, so this guard passes on main too: it pins what the plugin now relies on."""
+    with httpx.Client(base_url=broker.base, timeout=30.0) as c:
+        bare = c.post(PATH, json=DISCOVER["body"], headers=DISCOVER["headers"])
+        plugin = c.post(PLUGIN_PATH, json=DISCOVER["body"], headers=DISCOVER["headers"])
+        assert bare.status_code == plugin.status_code == 401, plugin.text
+        challenge = plugin.headers["www-authenticate"]
+        assert challenge == bare.headers["www-authenticate"]
+        meta = re.search(r'resource_metadata="([^"]+)"', challenge)
+        assert meta is not None, challenge
+        assert c.get(meta.group(1)).json()["resource"] == broker.base + PATH
+        signed = {**DISCOVER["headers"], "x-switchboard-token": make_token(broker)}
+        bare = c.post(PATH, json=DISCOVER["body"], headers=signed)
+        plugin = c.post(PLUGIN_PATH, json=DISCOVER["body"], headers=signed)
+        assert bare.status_code == plugin.status_code == 200, plugin.text
+        assert sse_result(plugin) == sse_result(bare)
 
 
 def test_the_marketplace_lists_the_one_claude_plugin() -> None:

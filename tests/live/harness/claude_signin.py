@@ -126,10 +126,12 @@ class ClaudeSigninRun(ClaudeRun):
         self.tmux.send_text(self.session, "/mcp")
         self.wait(lambda: "/mcp" in self.tmux.capture(self.session), 20, "/mcp to be typed")
         self.tmux.key(self.session, "Enter")
+        # 2.1.307 showed a menu with "1. Authenticate"; 2.1.331 reached the sign-in without this ever seeing
+        # that text (#1121), so a sign-in already opened counts as well
         self.press_until(
             "Enter",
-            lambda s: "1. Authenticate" in s,
-            lambda s: "needs authentication" in s,
+            lambda s: "1. Authenticate" in s or self.opened() is not None,
+            lambda s: "needs authentication" in s and "Waiting for you to sign in" not in s,
             "the server's menu",
         )
         url = self.press_until(
@@ -143,7 +145,11 @@ class ClaudeSigninRun(ClaudeRun):
             "the sign-in to make its token",
         )
         self.wait(
-            lambda: "Authentication successful" in self.tmux.capture(self.session),
+            # 2.1.307 said "Authentication successful"; 2.1.331 says "Signed in and connected to <server>"
+            lambda: any(
+                said in self.tmux.capture(self.session)
+                for said in ("Authentication successful", "Signed in and connected")
+            ),
             30,
             "Claude Code to say it is signed in",
         )

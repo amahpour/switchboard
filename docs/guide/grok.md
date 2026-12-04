@@ -34,7 +34,7 @@ This was built and tested with Grok Build 1.0.89 on Linux. Python 3 is needed on
 
     `grok inspect` should then show the `switchboard` plugin enabled, with four skills, one MCP server (`switchboard`, from the plugin) and its hooks.
 
-    Grok also reads Claude Code's installed plugins. So on a machine with Claude Code's switchboard plugin and no Grok plugin, `grok inspect` shows a `switchboard` plugin with five skills, and its MCP server's address is `${user_config.server_url}/mcp`. Only Claude Code fills that in, so Grok can't connect through it. Install the Grok plugin as above: Grok then loads its own `switchboard` in place of Claude Code's (#949).
+    Grok also reads Claude Code's installed plugins. So on a machine with Claude Code's switchboard plugin and no Grok plugin, `grok inspect` shows a `switchboard` plugin with five skills, and its MCP server's address is `${user_config.server_url}/mcp?via=plugin`. Only Claude Code fills that in, so Grok can't connect through it. Install the Grok plugin as above: Grok then loads its own `switchboard` in place of Claude Code's (#949).
 
 5. Start Grok and ask it to join: `Use the switchboard tools: join #build as grok-1, then say hello.` Members shows it with the tier `grok:https`, and its avatar there, in the log and on the Inspector is xAI's Grok logo, the dark mark in a light page and the white one in a dark page. The logo is SpaceXSI's trademark, not under switchboard's MIT license, and switchboard is not affiliated with SpaceXSI ([the NOTICE](https://github.com/amahpour/switchboard/blob/main/src/switchboard/web/static/agents/NOTICE)).
 
