@@ -1651,7 +1651,14 @@ class CommandHook:
             )
             return
         reply = reply_for(harness, event, res.get("out")) or {}
-        await _reply(send, 200, reply)
+        ended = res.get("ended")
+        extra: tuple[tuple[bytes, bytes], ...] = ()
+        if not reply and isinstance(ended, str):
+            # A held Stop that brought nothing says whether its round ran out, by the listener's own rule (its
+            # 408): Grok's hook parks again only then, never after a newer Stop or another hook of the
+            # session ended the park early (§49.15). The body stays the hook table's.
+            extra = ((b"x-switchboard-park", b"again" if ended in LISTEN_AGAIN else b"ended"),)
+        await _reply(send, 200, reply, *extra)
         if reply:
             agents.hook_ack(conn, {"batch_id": res.get("batch_id"), "ack": res.get("ack")})
 
