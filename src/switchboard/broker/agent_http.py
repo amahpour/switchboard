@@ -134,10 +134,13 @@ HOOK_FIELDS = (
 )
 # a tool of switchboard's own server, by the name a harness gives it: Codex and a hand-made Claude
 # Code server say ``mcp__switchboard__<tool>``, Claude Code's plugin
-# ``mcp__plugin_switchboard_switchboard__<tool>``, Devin ``mcp__switchboard_https__<tool>``, Cursor
+# ``mcp__plugin_switchboard_switchboard__<tool>`` (the plugin's second and third switchboards,
+# ``switchboard-2`` and ``switchboard-3``, the same with that in place of the last ``switchboard``, §49.18),
+# Devin ``mcp__switchboard_https__<tool>``, Cursor
 # ``MCP:switchboard_<tool>`` and Grok Build ``switchboard__<tool>`` (its plugin's server is ``switchboard``)
 OWN_TOOL_RE = re.compile(
-    r"mcp__(?:plugin_switchboard_)?switchboard__|mcp__switchboard_https__|MCP:switchboard_|switchboard__"
+    r"mcp__(?:plugin_switchboard_switchboard(?:-[23])?|switchboard)__|mcp__switchboard_https__"
+    r"|MCP:switchboard_|switchboard__"
 )
 LISTEN_PATH = "/mcp/listen"  # Claude Code's and OpenCode's listeners wait here (§49.4, §49.12)
 SESSION_PATH = "/mcp/session"  # Claude Code's SessionStart and SessionEnd, as command hooks (§49.4)

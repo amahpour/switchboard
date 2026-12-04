@@ -29,12 +29,17 @@ $event = Plain 'hook_event_name'
 $sid = Plain 'session_id'
 if ($event -cne 'SessionStart' -and $event -cne 'SessionEnd') { exit 0 }
 if (-not $sid) { exit 0 }
-# "session 2" is the plugin's second switchboard slot (docs/DESIGN.md section 49.18, #1082): its own address, token and key
+# "session 2" and "session 3" are the plugin's second and third switchboard slots (docs/DESIGN.md section 49.18, #1082,
+# #1121): each its own address (SWITCHBOARD_URL_2 or _3), token and key
 $keyname = 'listener-key-'
 if ($args.Count -gt 0 -and $args[0] -ceq '2') {
-    $url = First $env:CLAUDE_PLUGIN_OPTION_SECOND_SERVER_URL $env:SWITCHBOARD_URL_2
+    $url = $env:SWITCHBOARD_URL_2
     $token = First $env:CLAUDE_PLUGIN_OPTION_SECOND_TOKEN $env:SWITCHBOARD_AGENT_TOKEN_2
     $keyname = 'listener-key2-'
+} elseif ($args.Count -gt 0 -and $args[0] -ceq '3') {
+    $url = $env:SWITCHBOARD_URL_3
+    $token = First $env:CLAUDE_PLUGIN_OPTION_THIRD_TOKEN $env:SWITCHBOARD_AGENT_TOKEN_3
+    $keyname = 'listener-key3-'
 } else {
     $url = First $env:CLAUDE_PLUGIN_OPTION_SERVER_URL $env:SWITCHBOARD_URL
     $token = First $env:CLAUDE_PLUGIN_OPTION_TOKEN $env:SWITCHBOARD_AGENT_TOKEN

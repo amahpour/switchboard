@@ -38,7 +38,6 @@ from switchboard.mcp.server import TOOL_NAMES
 
 ROOT = Path(__file__).resolve().parents[2]
 CLAUDE_PLUGIN = ROOT / "plugins" / "claude"
-SECOND_PLUGIN = ROOT / "plugins" / "claude-second"  # the second switchboard slot, a plugin of its own (#1100)
 LISTEN = CLAUDE_PLUGIN / "bin" / "listen"
 SESSION = CLAUDE_PLUGIN / "bin" / "session"
 LISTEN_PS = CLAUDE_PLUGIN / "bin" / "windows" / "listen.ps1"
@@ -46,11 +45,14 @@ SESSION_PS = CLAUDE_PLUGIN / "bin" / "windows" / "session.ps1"
 # how hooks.json starts a script: in sh, Git Bash and PowerShell alike (DESIGN.md §49.5, #440)
 SESSION_COMMAND = 'cd "${CLAUDE_PLUGIN_ROOT}/bin"; ./session; exit $LASTEXITCODE'
 LISTEN_COMMAND = 'cd "${CLAUDE_PLUGIN_ROOT}/bin"; ./listen; exit $LASTEXITCODE'
-# the same two for the plugin's second switchboard slot: the slot is the script's one argument (§49.18, #1082)
+# the same for the second and third switchboard slots: the slot is the script's one argument (§49.18)
 SESSION_COMMAND_2 = 'cd "${CLAUDE_PLUGIN_ROOT}/bin"; ./session 2; exit $LASTEXITCODE'
 LISTEN_COMMAND_2 = 'cd "${CLAUDE_PLUGIN_ROOT}/bin"; ./listen 2; exit $LASTEXITCODE'
+SESSION_COMMAND_3 = 'cd "${CLAUDE_PLUGIN_ROOT}/bin"; ./session 3; exit $LASTEXITCODE'
+LISTEN_COMMAND_3 = 'cd "${CLAUDE_PLUGIN_ROOT}/bin"; ./listen 3; exit $LASTEXITCODE'
 SLOT_ONE = "plugin:switchboard:switchboard"  # the MCP server the first slot's hooks call
-SLOT_TWO = "plugin:switchboard-second:switchboard-2"
+SLOT_TWO = "plugin:switchboard:switchboard-2"
+SLOT_THREE = "plugin:switchboard:switchboard-3"
 
 PWSH = shutil.which("pwsh")
 if PWSH is None and os.environ.get("SWITCHBOARD_REQUIRE_PWSH") == "1":
@@ -108,15 +110,25 @@ def load(p: Path) -> Any:
     return json.loads(p.read_text())
 
 
+def hook_slot(group: dict[str, Any]) -> int:
+    """Which switchboard slot a hook group of the one plugin belongs to: by the tool matcher or MCP server it
+    is aimed at, or the script's slot argument. The first slot's groups name no other slot."""
+    text = json.dumps(group)
+    for slot in (2, 3):
+        if f"switchboard-{slot}" in text or f"./listen {slot};" in text or f"./session {slot};" in text:
+            return slot
+    return 1
+
+
 def claude_hooks(slot: int | None = 1) -> dict[str, list[dict[str, Any]]]:
-    """The Claude plugins' hooks as one slot sees them: ``1`` (the default) the switchboard plugin's, which
-    serve the first switchboard, so each test of that behavior reads the shape it was written for; ``2`` the
-    switchboard-second plugin's (#1100); ``None`` both."""
-    files = {1: [CLAUDE_PLUGIN], 2: [SECOND_PLUGIN], None: [CLAUDE_PLUGIN, SECOND_PLUGIN]}[slot]
+    """The Claude plugin's hooks as one slot sees them: ``1`` (the default) the first switchboard's groups, so
+    each test of that behavior reads the shape it was written for; ``2`` or ``3`` the groups of that
+    switchboard (#1121); ``None`` all of them."""
     out: dict[str, list[dict[str, Any]]] = {}
-    for plugin in files:
-        for event, groups in load(plugin / "hooks" / "hooks.json")["hooks"].items():
-            out.setdefault(event, []).extend(groups)
+    for event, groups in load(CLAUDE_PLUGIN / "hooks" / "hooks.json")["hooks"].items():
+        mine = [g for g in groups if slot is None or hook_slot(g) == slot]
+        if mine:
+            out[event] = mine
     return out
 
 
@@ -210,7 +222,6 @@ def test_the_marketplaces_serve_the_release_and_not_main() -> None:
     tag of another release."""
     for marketplace, folder in (
         (ROOT / ".claude-plugin" / "marketplace.json", "plugins/claude"),
-        (ROOT / ".claude-plugin" / "marketplace.json", "plugins/claude-second"),  # #1100
         (ROOT / ".agents" / "plugins" / "marketplace.json", "plugins/codex"),
     ):
         assert pinned_source(marketplace, folder)["ref"] == release_tag(), marketplace.name
@@ -228,8 +239,6 @@ def test_the_pinned_tag_holds_the_plugin_when_this_checkout_knows_it() -> None:
     ):
         source = pinned_source(marketplace, folder)
         shown = vcs(ROOT, "show", f"{source['ref']}:{folder}/{manifest}")
-        if shown is None and folder == "plugins/claude-second":
-            continue  # a new plugin (#1100) is in no tag until the release PR that moves the pin ships it
         assert shown is not None, f"{source['ref']} has no {folder}/{manifest}"
         name = next(
             e["name"]
@@ -243,6 +252,7 @@ def test_the_pinned_tag_holds_the_plugin_when_this_checkout_knows_it() -> None:
 # and nothing else, because Claude Code runs it with sh on Linux and macOS and with cmd.exe on Windows (#499)
 HELPER_COMMAND = '"${CLAUDE_PLUGIN_ROOT}/bin/headers" "${CLAUDE_PLUGIN_DATA}"'
 HELPER_COMMAND_2 = HELPER_COMMAND + " 2"  # the second entry's: the slot, so its key is its own
+HELPER_COMMAND_3 = HELPER_COMMAND + " 3"
 
 
 def test_the_claude_plugin_asks_for_the_server_and_an_optional_secret_token() -> None:
@@ -257,7 +267,7 @@ def test_the_claude_plugin_asks_for_the_server_and_an_optional_secret_token() ->
     assert cfg["server_url"]["required"] and not cfg["token"]["required"]
     assert cfg["token"]["sensitive"] is True and "sensitive" not in cfg["server_url"]
     servers = load(CLAUDE_PLUGIN / ".mcp.json")["mcpServers"]
-    assert list(servers) == ["switchboard"]  # one server: a second one lives in its own plugin (#1100)
+    assert list(servers)[0] == "switchboard"  # first: when slots share an address, the first is the one kept
     server = servers["switchboard"]
     assert server["type"] == "http"
     assert server["url"] == "${user_config.server_url}" + PATH
@@ -267,77 +277,58 @@ def test_the_claude_plugin_asks_for_the_server_and_an_optional_secret_token() ->
     assert server["timeout"] == 1800000  # #558: measured 630 s and 1,230 s waits finish
 
 
-def test_the_second_slot_is_a_plugin_of_its_own_and_the_main_plugin_has_none_of_it() -> None:
-    """The second switchboard (#1082, §49.18) is its own plugin (#1100): Claude Code lists a plugin's MCP
-    server as failed when its URL setting is empty, and has no way to make a server optional, so a second
-    entry inside the main plugin showed a failed server to everyone who never set it. The main plugin declares
-    one server and
-    no second-slot setting; ``switchboard-second`` declares exactly the second slot's server and two settings:
-    the address (required, since installing the plugin means using it) and the token (a secret, optional: left
-    empty, Claude Code signs in through the browser), sent in ``X-Switchboard-Token`` and never in
-    ``Authorization`` (for the first's reason), with the helper told the slot so its listener key is its own.
-    Fails if the main plugin keeps any of the second slot, or the new one drifts from it."""
+def test_the_one_plugin_reaches_up_to_three_switchboards_and_hides_the_unused_ones() -> None:
+    """One plugin, three switchboards (#1121, §49.18; #1100's separate plugin is gone). Slot 1 is the plugin's
+    ``server_url`` and ``token``. Slots 2 and 3 are the MCP entries ``switchboard-2`` and ``switchboard-3``,
+    listed after it, whose address is ``${SWITCHBOARD_URL_n:-${user_config.server_url}}``: Claude Code has no
+    quiet setting, a ``user_config`` URL left unset shows a failed server, and a default on that setting shows
+    one too, so an unused slot resolves to the first slot's address, and Claude Code drops a second entry with
+    a URL it already has: nothing listed, nothing failed (tested on 2.1.331). Each slot's token is a secret,
+    optional setting (empty: sign in through the browser), sent in ``X-Switchboard-Token`` and never in
+    ``Authorization`` (for the first's reason), and the helper is told the slot so its key is its own. Fails
+    if a slot's address becomes a setting, loses the fallback, is listed before the first, or a token isn't
+    sensitive."""
     main = load(CLAUDE_PLUGIN / ".claude-plugin" / "plugin.json")
-    assert list(main["userConfig"]) == ["server_url", "token"]
-    assert list(load(CLAUDE_PLUGIN / ".mcp.json")["mcpServers"]) == ["switchboard"]
-    flat = json.dumps(load(CLAUDE_PLUGIN / "hooks" / "hooks.json"))
-    assert "switchboard-2" not in flat and "switchboard-second:" not in flat and " 2;" not in flat
-    second = load(SECOND_PLUGIN / ".claude-plugin" / "plugin.json")
-    assert second["name"] == "switchboard-second" and second["version"] == main["version"]
-    cfg = second["userConfig"]
-    assert list(cfg) == ["second_server_url", "second_token"]
-    assert cfg["second_server_url"]["title"] == "Second switchboard server"
-    assert cfg["second_token"]["title"] == "Second agent token"
-    assert cfg["second_server_url"]["required"] and not cfg["second_token"]["required"]
-    assert cfg["second_token"]["sensitive"] is True and "sensitive" not in cfg["second_server_url"]
-    servers = load(SECOND_PLUGIN / ".mcp.json")["mcpServers"]
-    assert list(servers) == ["switchboard-2"]
-    two = servers["switchboard-2"]
-    assert two["type"] == "http" and two["timeout"] == 1800000
-    assert two["url"] == "${user_config.second_server_url}" + PATH
-    assert two["headers"] == {"X-Switchboard-Token": "${user_config.second_token}"}
-    assert two["headersHelper"] == HELPER_COMMAND_2
-
-
-def test_the_second_plugin_has_the_scripts_the_main_plugin_has() -> None:
-    """A plugin can only reach files under its own root, so ``switchboard-second`` carries copies of the
-    scripts its hooks and helper run. One copy plus a release step would be a second way a release can go
-    wrong, and the files change rarely, so the copies are kept identical and this test fails when they differ.
-    Fails if any script of ``bin/`` is missing from the second plugin or differs from the main plugin's."""
-    names = sorted(
-        p.relative_to(CLAUDE_PLUGIN / "bin").as_posix() for p in (CLAUDE_PLUGIN / "bin").rglob("*")
+    cfg = main["userConfig"]
+    assert list(cfg) == ["server_url", "token", "second_token", "third_token"]
+    assert (
+        cfg["second_token"]["title"] == "Second agent token"
+        and cfg["third_token"]["title"] == "Third agent token"
     )
-    scripts = [n for n in names if (CLAUDE_PLUGIN / "bin" / n).is_file() and "meeting-host" not in n]
-    assert "listen" in scripts and "windows/session.ps1" in scripts and "headers.cmd" in scripts
-    for name in scripts:
-        a, b = CLAUDE_PLUGIN / "bin" / name, SECOND_PLUGIN / "bin" / name
-        assert b.is_file(), name
-        assert a.read_bytes() == b.read_bytes(), name
-        assert os.access(a, os.X_OK) == os.access(b, os.X_OK), name
-    extra = {p.relative_to(SECOND_PLUGIN / "bin").as_posix() for p in (SECOND_PLUGIN / "bin").rglob("*")}
-    assert {n for n in extra if (SECOND_PLUGIN / "bin" / n).is_file()} == set(scripts)
+    for name in ("second_token", "third_token"):
+        assert cfg[name]["sensitive"] is True and not cfg[name]["required"], name
+        assert "default" not in cfg[name], name  # a default shows a failed server (#1121)
+    servers = load(CLAUDE_PLUGIN / ".mcp.json")["mcpServers"]
+    assert list(servers) == ["switchboard", "switchboard-2", "switchboard-3"]
+    for slot, name, token in ((2, "switchboard-2", "second_token"), (3, "switchboard-3", "third_token")):
+        entry = servers[name]
+        assert entry["type"] == "http" and entry["timeout"] == 1800000
+        assert entry["url"] == "${SWITCHBOARD_URL_%d:-${user_config.server_url}}" % slot + PATH
+        assert entry["headers"] == {"X-Switchboard-Token": "${user_config.%s}" % token}
+        assert entry["headersHelper"] == f"{HELPER_COMMAND} {slot}"
+    assert not (ROOT / "plugins" / "claude-second").exists()  # one plugin, not several
 
 
-def test_the_marketplace_lists_both_claude_plugins() -> None:
-    """The Claude Code marketplace installs the second slot's plugin from its own folder (#1100), pinned to
-    the release's tag like the main one. Fails if it is missing, points at the wrong folder or isn't
-    pinned."""
+def test_the_marketplace_lists_the_one_claude_plugin() -> None:
+    """The Claude Code marketplace installs one plugin from its folder, pinned to the release's tag; the
+    separate plugin for a second switchboard (#1100) is gone. Fails if it names another plugin or the wrong
+    folder."""
     plugins = {p["name"]: p["source"] for p in load(ROOT / ".claude-plugin" / "marketplace.json")["plugins"]}
-    assert set(plugins) == {"switchboard", "switchboard-second"}
+    assert set(plugins) == {"switchboard"}
     assert plugins["switchboard"]["path"] == "plugins/claude"
-    assert plugins["switchboard-second"]["path"] == "plugins/claude-second"
-    assert plugins["switchboard-second"]["ref"] == plugins["switchboard"]["ref"]
 
 
 SLOTS = {
     1: (SLOT_ONE, "mcp__plugin_switchboard_switchboard__.*", LISTEN_COMMAND, SESSION_COMMAND),
-    2: (SLOT_TWO, "mcp__plugin_switchboard-second_switchboard-2__.*", LISTEN_COMMAND_2, SESSION_COMMAND_2),
+    2: (SLOT_TWO, "mcp__plugin_switchboard_switchboard-2__.*", LISTEN_COMMAND_2, SESSION_COMMAND_2),
+    3: (SLOT_THREE, "mcp__plugin_switchboard_switchboard-3__.*", LISTEN_COMMAND_3, SESSION_COMMAND_3),
 }
-# every other tool: not either slot's own, so a switchboard hears the name of no tool of the other one
-OTHERS = "^(?!mcp__plugin_switchboard(-second)?_switchboard(-2)?__)"
+# every other tool: none of the slots' own, so a switchboard hears the name of no tool of another one (the old
+# separate plugin's name stays out too, for anyone mid-upgrade, #1121)
+OTHERS = "^(?!mcp__plugin_switchboard(-second)?_switchboard(-[23])?__)"
 
 
-@pytest.mark.parametrize("slot", [1, 2])
+@pytest.mark.parametrize("slot", [1, 2, 3])
 def test_every_hook_calls_the_hook_tool_with_fields_it_takes(slot: int) -> None:
     """Each mcp_tool hook calls this plugin's own server's hook tool, with only the fields that tool
     takes; PreToolUse matches switchboard's own tools only, and each of PostToolUse and
@@ -346,8 +337,8 @@ def test_every_hook_calls_the_hook_tool_with_fields_it_takes(slot: int) -> None:
     2.1.299 refuse an mcp_tool hook there: "no MCP client context", #399); and Stop runs the listener
     in the background. Fails if a hook names a field the server doesn't take, has the wrong groups for
     a tool event, is an mcp_tool hook where Claude Code won't run one, or the listener can't wake the
-    session. Run for each of the two slots, with that slot's server, tools and scripts (#1082): the second
-    has exactly the hooks the first has, aimed at its own entry, and names no field the first doesn't."""
+    session. Run for each of the three slots, with that slot's server, tools and scripts (#1082, #1121): the
+    others have the hooks the first has, aimed at their own entry, and name no field the first doesn't."""
     server, own, listen_command, session_command = SLOTS[slot]
     hooks = claude_hooks(slot)
     assert set(hooks) == {
@@ -378,8 +369,8 @@ def test_every_hook_calls_the_hook_tool_with_fields_it_takes(slot: int) -> None:
     assert [g["matcher"] for g in hooks["PreToolUse"]] == [own]  # only says who makes a switchboard call
     for event in ("PostToolUse", "PostToolUseFailure"):
         # switchboard's own tools carry their result; every other tool doesn't (the first slot's only: an
-        # mcp_tool hook of the second slot on any other tool would show an error while it is unset, #1082)
-        if slot == 2:
+        # mcp_tool hook of another slot on any other tool would show an error while it is unset, #1082)
+        if slot != 1:
             assert [g["matcher"] for g in hooks[event]] == [own], event
             continue
         [theirs, others] = hooks[event]
@@ -402,82 +393,98 @@ def test_every_hook_calls_the_hook_tool_with_fields_it_takes(slot: int) -> None:
     assert os.access(LISTEN, os.X_OK)
 
 
-def test_the_second_slots_hooks_are_the_firsts_aimed_at_its_own_entry() -> None:
-    """Each slot reports to its own switchboard and to nowhere else (#1082): every command hook and every
-    tool-matched report of the second slot equals the first's with the server, the tool matcher and the
-    script's slot argument changed, and the second has no other hook. Fails if the second has a hook the
-    first doesn't, differs in anything but its slot, or is aimed at the other slot's entry."""
-    one, two = claude_hooks(1), claude_hooks(2)
+@pytest.mark.parametrize("slot", [2, 3])
+def test_an_extra_slots_hooks_are_the_firsts_aimed_at_its_own_entry(slot: int) -> None:
+    """Each slot reports to its own switchboard and to nowhere else (#1082, #1121): every command hook and
+    every tool-matched report of slot 2 or 3 equals the first's with the server, the tool matcher and the
+    script's slot argument changed, and it has no other hook. Fails if a slot has a hook the first doesn't,
+    differs in anything but its slot, or is aimed at another slot's entry."""
+    one, mine = claude_hooks(1), claude_hooks(slot)
     flat = json.dumps(one)
-    assert "switchboard-2" not in flat and " 2;" not in flat  # the first slot knows nothing of the second
+    assert f"switchboard-{slot}" not in flat and f" {slot};" not in flat  # the first knows nothing of it
+    server, own, _, _ = SLOTS[slot]
     mapped = json.loads(
-        flat.replace(SLOT_ONE, SLOT_TWO)
-        .replace("mcp__plugin_switchboard_switchboard__.*", SLOTS[2][1])
-        .replace("./listen;", "./listen 2;")
-        .replace("./session;", "./session 2;")
+        flat.replace(SLOT_ONE, server)
+        .replace("mcp__plugin_switchboard_switchboard__.*", own)
+        .replace("./listen;", f"./listen {slot};")
+        .replace("./session;", f"./session {slot};")
     )
-    for event, groups in two.items():
+    assert set(mine) <= set(mapped)
+    for event, groups in mine.items():
         for group in groups:
             same = [g for g in mapped[event] if g.get("matcher") == group.get("matcher")]
             firsts = [h for g in same for h in g["hooks"]]
             for h in group["hooks"]:
                 assert h in firsts, (event, group.get("matcher"))
-                assert h.get("server", SLOT_TWO) == SLOT_TWO
+                assert h.get("server", server) == server
 
 
-def second_slot_can_fire_without_its_tools(event: str, group: dict[str, Any]) -> bool:
-    """Whether a hook group may fire with no tool of the second slot running: its event has no tool, or its
-    matcher isn't the second slot's own tools."""
-    if event not in ("PreToolUse", "PostToolUse", "PostToolUseFailure"):
-        return True
-    return group.get("matcher") != SLOTS[2][1]
-
-
-def test_the_second_slot_has_no_mcp_tool_hook_that_can_fire_while_it_is_unset() -> None:
-    """Claude Code's mcp_tool hook can only report a failure (there is no quiet setting), so one aimed at
-    the unset second entry shows "MCP server 'plugin:switchboard-second:switchboard-2' not connected" on every
-    event that fires without it, which a maintainer saw on screen (#1082). Every mcp_tool hook aimed at the
-    second entry must be on a tool event matched to the second slot's own tools, which can't run unless it
-    is set. Fails at UserPromptSubmit, Notification and the every-other-tool PostToolUse groups."""
+@pytest.mark.parametrize("slot", [2, 3])
+def test_an_extra_slot_has_no_mcp_tool_hook_that_can_fire_while_it_is_unset(slot: int) -> None:
+    """Claude Code's mcp_tool hook can only report a failure (there is no quiet setting), so one aimed at an
+    unused slot's entry, which is not connected, shows "MCP server 'plugin:switchboard:switchboard-2' not
+    connected" on every event that fires without it (a maintainer saw it on screen, #1082). Every mcp_tool
+    hook aimed at slot 2 or 3 must be on a tool event matched to that slot's own tools, which can't run
+    unless it is set. Fails at UserPromptSubmit, Notification and any every-other-tool PostToolUse group."""
     found = 0
-    for event, groups in claude_hooks(2).items():
+    for event, groups in claude_hooks(slot).items():
         for group in groups:
             for h in group["hooks"]:
                 if h["type"] == "mcp_tool":
                     found += 1
-                    quiet = not second_slot_can_fire_without_its_tools(event, group)
-                    assert quiet, (event, group.get("matcher"))
+                    own_tools_only = (
+                        event in ("PreToolUse", "PostToolUse", "PostToolUseFailure")
+                        and group.get("matcher") == SLOTS[slot][1]
+                    )
+                    assert own_tools_only, (event, group.get("matcher"))
     assert found == 3  # PreToolUse, PostToolUse, PostToolUseFailure on its own tools
 
 
-def test_the_second_slots_tool_reports_carry_the_permission_mode() -> None:
-    """The approval mode still reaches the second server (the server reads permission_mode from any hook):
-    its PostToolUse report of its own tool sends it, as the first slot's does. Fails if it is dropped."""
-    [group] = claude_hooks(2)["PostToolUse"]
+@pytest.mark.parametrize("slot", [1, 2, 3])
+def test_a_slots_tool_reports_carry_the_permission_mode(slot: int) -> None:
+    """The approval mode still reaches each server (the server reads permission_mode from any hook): a slot's
+    PostToolUse report of its own tool sends it. Fails if it is dropped."""
+    [group] = [g for g in claude_hooks(slot)["PostToolUse"] if g["matcher"] == SLOTS[slot][1]]
     [h] = group["hooks"]
     assert h["input"]["permission_mode"] == "${permission_mode}"
 
 
+def test_the_firsts_every_other_tool_group_leaves_out_all_three_slots_tools() -> None:
+    """The first slot's PostToolUse and PostToolUseFailure group for every other tool (no result) must not
+    match a tool of any slot (its own, which has a group that carries the result, or another's, which only
+    its own switchboard may hear of), nor the retired ``switchboard-second`` plugin's tools. Matched as Claude
+    Code matches. Fails if a slot's tool name matches that group, which would report the call to the first
+    switchboard too (#1121)."""
+    names = [f"mcp__plugin_switchboard_switchboard{n}__say" for n in ("", "-2", "-3")]
+    names.append("mcp__plugin_switchboard-second_switchboard-2__say")
+    for event in ("PostToolUse", "PostToolUseFailure"):
+        [others] = [g for g in claude_hooks(1)[event] if g["matcher"] == OTHERS]
+        assert [n for n in names if re.search(others["matcher"], n)] == [], event
+        assert re.search(others["matcher"], "Bash") and re.search(others["matcher"], "mcp__github__say")
+
+
 def test_a_tool_of_one_switchboard_is_reported_to_that_one_only() -> None:
     """A tool call is reported to the switchboard whose tool it is, with its result for the PostToolUse
-    group; for any other tool, the name only (#422); and a call of the other slot's tool is neither: nothing
-    passes from one switchboard to the other, which matters when one is inside a company network (#1082).
-    Matched as Claude Code matches (a regular expression searched in the tool's name). Fails if a second-slot
-    tool matches the first slot's hooks, or the reverse, or a Bash call misses either slot's."""
-    first = "mcp__plugin_switchboard_switchboard__say"
-    second = "mcp__plugin_switchboard-second_switchboard-2__say"
+    group; for any other tool, the first slot's group gets the name only (#422); and a call of another slot's
+    tool is neither: nothing passes from one switchboard to another, which matters when one is inside a
+    company network (#1082, #1121). Matched as Claude Code matches (a regular expression searched in the
+    tool's name). Fails if a tool of one slot matches another slot's hooks, or a Bash call misses the
+    first's."""
+    tools = {n: f"mcp__plugin_switchboard_switchboard{'' if n == 1 else f'-{n}'}__say" for n in (1, 2, 3)}
     for event in ("PreToolUse", "PostToolUse", "PostToolUseFailure"):
-        for slot, mine, theirs in ((1, first, second), (2, second, first)):
+        for slot, mine in tools.items():
             hooks = claude_hooks(slot)[event]
             assert len(groups_for(hooks, mine)) == 1, (event, slot)
-            assert groups_for(hooks, theirs) == [], (event, slot)
+            for other, theirs in tools.items():
+                if other != slot:
+                    assert groups_for(hooks, theirs) == [], (event, slot, other)
             if event == "PostToolUse":  # the tool's own call carries its result; another tool's never does
                 assert "tool_response" in groups_for(hooks, mine)[0]["hooks"][0]["input"], slot
-            if event != "PreToolUse" and slot == 2:  # no report of other tools to the second (#1082)
+            if event != "PreToolUse" and slot != 1:  # no report of other tools to the others (#1082)
                 assert groups_for(hooks, "Bash") == [], (event, slot)
             elif event != "PreToolUse":
-                [other] = groups_for(hooks, "Bash")
-                assert "tool_response" not in other["hooks"][0]["input"], (event, slot)
+                [other_group] = groups_for(hooks, "Bash")
+                assert "tool_response" not in other_group["hooks"][0]["input"], (event, slot)
 
 
 def test_the_hook_tool_takes_every_field_a_hook_may_send(broker: InProcBroker) -> None:

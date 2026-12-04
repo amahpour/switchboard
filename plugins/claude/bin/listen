@@ -17,13 +17,14 @@
 # has told the server about the key, so at SessionStart it waits up to a minute (SWITCHBOARD_LISTEN_GRACE_S) for
 # the key's file and, while the server answers unknown_key, asks again every second; a later Stop's listener
 # doesn't wait.
-# Two switchboards (docs/DESIGN.md §49.18, #1082): "listen 2" is the same listener for the second slot, which is the
-# switchboard-second plugin (its "second switchboard server" and "second agent token" settings, the switchboard-2
-# MCP entry; a plugin of its own since #1100, with a copy of these scripts). Each plugin runs one listener, each its own hook, rather than one that waits on both: each has its own session
-# file, key, markers and log (a "2" in their names), so neither can cancel or confuse the other, and a refused
-# token on one wakes the session once with that, as it does for a single slot. A slot with no address starts
-# nothing. A message wakes the session once, from the one switchboard it came from; a wake from the second plugin
-# names the switchboard (its address) and its tools first, and the room is in the message as always.
+# Up to three switchboards (docs/DESIGN.md §49.18, #1082, #1121): "listen 2" and "listen 3" are the same listener for
+# the plugin's second and third slots (their SWITCHBOARD_URL_2 and _3 addresses, the "second agent token" and "third
+# agent token" settings, the switchboard-2 and switchboard-3 MCP entries). Each slot runs one listener, each its own
+# hook, rather than one that waits on all: each has its own session file, key, markers and log (its number in their
+# names), so none can cancel or confuse another, and a refused token on one wakes the session once with that, as it
+# does for a single slot. A slot with no address starts nothing. A message wakes the session once, from the one
+# switchboard it came from; a wake names the switchboard (its address) and its tools first when more than one has an
+# address, and the room is in the message as always.
 # Git for Windows' sh (Git Bash) is where Claude Code runs this on Windows when Git is installed; there
 # the PowerShell version does the job (windows/listen.ps1, #440). Windows without Git runs listen.cmd instead.
 case $(uname -s) in
@@ -31,7 +32,7 @@ case $(uname -s) in
     [ -f "${0%/*}/windows/listen.ps1" ] &&
       exec powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${0%/*}/windows/listen.ps1" "$@" ;;
 esac
-case ${1:-} in 2) n=2 ;; *) n= ;; esac # the slot: nothing for the first, 2 for the second
+case ${1:-} in 2) n=2 ;; 3) n=3 ;; *) n= ;; esac # the slot: nothing for the first, 2 or 3 for the others
 input=$(cat)
 field() {
   printf '%s' "$input" | grep -o "\"$1\": *\"[^\"]*\"" | head -n 1 | sed 's/.*"\([^"]*\)"$/\1/'
@@ -64,22 +65,19 @@ case $event in
   SessionStart) case $(field source) in startup | resume) ;; *) exit 0 ;; esac ;;
   *) exit 0 ;;
 esac
-if [ -n "$n" ]; then
-  url=${CLAUDE_PLUGIN_OPTION_SECOND_SERVER_URL:-$SWITCHBOARD_URL_2}
-  token=${CLAUDE_PLUGIN_OPTION_SECOND_TOKEN:-$SWITCHBOARD_AGENT_TOKEN_2}
-  other=${CLAUDE_PLUGIN_OPTION_SERVER_URL:-$SWITCHBOARD_URL}
-  keyname=listener-key2-
-else
-  url=${CLAUDE_PLUGIN_OPTION_SERVER_URL:-$SWITCHBOARD_URL}
-  token=${CLAUDE_PLUGIN_OPTION_TOKEN:-$SWITCHBOARD_AGENT_TOKEN}
-  other=${CLAUDE_PLUGIN_OPTION_SECOND_SERVER_URL:-$SWITCHBOARD_URL_2}
-  keyname=listener-key-
-fi
+# a slot's address is only ever its environment variable (a setting would show a failed server while unset, #1121)
+case $n in
+  2) url=${SWITCHBOARD_URL_2:-}; token=${CLAUDE_PLUGIN_OPTION_SECOND_TOKEN:-${SWITCHBOARD_AGENT_TOKEN_2:-}}; word=second ;;
+  3) url=${SWITCHBOARD_URL_3:-}; token=${CLAUDE_PLUGIN_OPTION_THIRD_TOKEN:-${SWITCHBOARD_AGENT_TOKEN_3:-}}; word=third ;;
+  *) url=${CLAUDE_PLUGIN_OPTION_SERVER_URL:-${SWITCHBOARD_URL:-}}
+     token=${CLAUDE_PLUGIN_OPTION_TOKEN:-${SWITCHBOARD_AGENT_TOKEN:-}}; word=first ;;
+esac
+keyname=listener-key$n-
 url=${url%/}
 [ -n "$url" ] || exit 0 # an unset slot starts nothing
-# with two switchboards, what wakes the session says which one it is: its address, with no scheme and no login
+# with more than one switchboard, what wakes the session says which one it is: its address, with no scheme and no login
 label=
-if [ -n "$other" ] || [ -n "$n" ]; then # the second slot is only in use next to a first switchboard (its own plugin, #1100)
+if [ -n "$n" ] || [ -n "${SWITCHBOARD_URL_2:-}" ] || [ -n "${SWITCHBOARD_URL_3:-}" ]; then # a slot after the first is only in use next to it
   label=${url#*://}
   label=${label%%/*}
   label=${label##*@}
@@ -143,22 +141,22 @@ if [ -n "$keyfile" ]; then
 fi
 if [ -n "$keyfile" ]; then
   fix='Sign in to switchboard again from Claude Code (/mcp, then Authenticate).'
-  [ -z "$n" ] || fix='Sign in to the second switchboard again from Claude Code (/mcp, then switchboard-2, then Authenticate).'
+  [ -z "$n" ] || fix="Sign in to the $word switchboard again from Claude Code (/mcp, then switchboard-$n, then Authenticate)."
 else
   fix='Check the plugin settings, the server address and the agent token.'
-  [ -z "$n" ] || fix='Check the plugin settings, the second server address and the second agent token.'
+  [ -z "$n" ] || fix="Check SWITCHBOARD_URL_$n and the $word agent token in the plugin settings."
 fi
-# with two, the tag also names that slot's tools: the agent knows its switchboards as two sets of tools, not as
+# with several, the tag also names that slot's tools: the agent knows its switchboards as sets of tools, not as
 # addresses, so it answers (and says "reply_to") on the one the message came from (#1082)
 tag="[switchboard]"
 if [ -n "$label" ]; then
   if [ -n "$n" ]; then
-    tag="[second switchboard $label: answer with the switchboard-2 tools (mcp__plugin_switchboard-second_switchboard-2__say and the rest)]"
+    tag="[$word switchboard $label: answer with the switchboard-$n tools (mcp__plugin_switchboard_switchboard-${n}__say and the rest)]"
   else
     tag="[first switchboard $label: answer with the switchboard tools (mcp__plugin_switchboard_switchboard__say and the rest)]"
   fi
 fi
-named() { # a wake from the server's body, naming the switchboard when there are two
+named() { # a wake from the server's body, naming the switchboard when there are several
   [ -z "$label" ] || printf '%s\n' "$tag" >&2
   cat "$1" >&2
 }

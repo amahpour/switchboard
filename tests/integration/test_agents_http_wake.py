@@ -412,7 +412,8 @@ def test_what_counts_as_a_subagents_hook() -> None:
 
 def test_the_report_of_a_second_tool_is_told_from_the_one_with_a_result() -> None:
     """``second_report`` is true only for a PostToolUse of a switchboard tool (by any harness's name
-    for it: Claude Code's, Codex's, Devin's and Cursor's) that sent no ``tool_response`` at all. Fails if
+    for it: Claude Code's, its second and third switchboards', Codex's, Devin's and Cursor's) that sent no
+    ``tool_response`` at all. Fails if
     it drops a report that has a result (empty or not), another tool's report, or a failure's (which never
     has a result)."""
     second = agent_http.second_report
@@ -420,6 +421,8 @@ def test_the_report_of_a_second_tool_is_told_from_the_one_with_a_result() -> Non
     for tool in (
         "mcp__switchboard__say",
         "mcp__plugin_switchboard_switchboard__wait",
+        "mcp__plugin_switchboard_switchboard-2__say",  # the plugin's second and third switchboards (§49.18)
+        "mcp__plugin_switchboard_switchboard-3__wait",
         "mcp__switchboard_https__wait",
         "MCP:switchboard_say",
     ):
@@ -431,6 +434,9 @@ def test_the_report_of_a_second_tool_is_told_from_the_one_with_a_result() -> Non
         "Bash",
         "mcp__github__say",
         "MCP:github_say",
+        "mcp__plugin_switchboard_switchboard-4__say",  # only slots 2 and 3 exist
+        "mcp__plugin_switchboard_switchboard-2x__say",
+        "xmcp__plugin_switchboard_switchboard-2__say",
         "xmcp__switchboard__say",
         "xMCP:switchboard_say",
         "",

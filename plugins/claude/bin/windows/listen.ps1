@@ -16,16 +16,17 @@
 # connection has told the server about the key, so at SessionStart it waits up to a minute
 # (SWITCHBOARD_LISTEN_GRACE_S) for the key's file and, while the server answers unknown_key, asks again every
 # second; a later Stop's listener doesn't wait.
-# Two switchboards (docs/DESIGN.md section 49.18, #1082): "listen 2" is the same listener for the plugin's second
-# slot (the second switchboard server and second agent token settings, the switchboard-2 MCP entry): one listener
-# per slot, each its own hook, with its own session file, key, markers and log (a 2 in their names), so neither can
-# cancel or confuse the other. A slot with no address starts nothing. A message wakes the session once, from the
-# one switchboard it came from; with both slots set the wake names the switchboard (its address) first.
+# Up to three switchboards (docs/DESIGN.md section 49.18, #1082, #1121): "listen 2" and "listen 3" are the same
+# listener for the plugin's second and third slots (their SWITCHBOARD_URL_2 and _3 addresses, the second and third
+# agent token settings, the switchboard-2 and switchboard-3 MCP entries): one listener per slot, each its own hook,
+# with its own session file, key, markers and log (its number in their names), so none can cancel or confuse another.
+# A slot with no address starts nothing. A message wakes the session once, from the one switchboard it came from;
+# with more than one address set the wake names the switchboard (its address) first.
 # It runs under Windows PowerShell 5.1, which ships with Windows, and under PowerShell 7. Keep this
 # file ASCII: 5.1 reads a file without a byte-order mark as ANSI.
 $ErrorActionPreference = 'Stop'
-$n = '' # the slot: nothing for the first, 2 for the second
-if ($args.Count -gt 0 -and $args[0] -ceq '2') { $n = '2' }
+$n = '' # the slot: nothing for the first, 2 or 3 for the others
+if ($args.Count -gt 0 -and $args[0] -cin '2', '3') { $n = $args[0] }
 function First($a, $b) { if ($a) { $a } else { $b } }
 $sid = ''
 # the plugin's own data folder, or the user's; never a shared one like %TEMP%, where another
@@ -101,26 +102,31 @@ if ($env:CLAUDE_CODE_SESSION_ATTENDED -ceq '0') { exit 0 }
 # A /clear or compaction can happen mid-turn; its next Stop starts the listener. Starting one
 # here would report that busy session idle and could deliver a wake into the running turn.
 if ($event -cne 'Stop' -and -not ($event -ceq 'SessionStart' -and (Field 'source') -cin 'startup', 'resume')) { exit 0 }
-if ($n) {
-    $url = First $env:CLAUDE_PLUGIN_OPTION_SECOND_SERVER_URL $env:SWITCHBOARD_URL_2
+# a slot's address is only ever its environment variable (a setting would show a failed server while unset, #1121)
+$word = 'first'
+if ($n -ceq '2') {
+    $url = $env:SWITCHBOARD_URL_2
     $token = First $env:CLAUDE_PLUGIN_OPTION_SECOND_TOKEN $env:SWITCHBOARD_AGENT_TOKEN_2
-    $other = First $env:CLAUDE_PLUGIN_OPTION_SERVER_URL $env:SWITCHBOARD_URL
-    $keyname = 'listener-key2-'
+    $word = 'second'
+} elseif ($n -ceq '3') {
+    $url = $env:SWITCHBOARD_URL_3
+    $token = First $env:CLAUDE_PLUGIN_OPTION_THIRD_TOKEN $env:SWITCHBOARD_AGENT_TOKEN_3
+    $word = 'third'
 } else {
     $url = First $env:CLAUDE_PLUGIN_OPTION_SERVER_URL $env:SWITCHBOARD_URL
     $token = First $env:CLAUDE_PLUGIN_OPTION_TOKEN $env:SWITCHBOARD_AGENT_TOKEN
-    $other = First $env:CLAUDE_PLUGIN_OPTION_SECOND_SERVER_URL $env:SWITCHBOARD_URL_2
-    $keyname = 'listener-key-'
 }
+$other = First $env:SWITCHBOARD_URL_2 $env:SWITCHBOARD_URL_3
+$keyname = "listener-key$n-"
 if ($url -and $url.EndsWith('/')) { $url = $url.Substring(0, $url.Length - 1) }
 if (-not $url) { exit 0 } # an unset slot starts nothing
-# with two switchboards, what wakes the session says which one it is: its address, with no scheme and no login
+# with more than one switchboard, what wakes the session says which one it is: its address, with no scheme and no login
 $label = ''
 if ($other -or $n) { $label = ($url -replace '^[^:/]*://', '' -replace '/.*$', '' -replace '^.*@', '') }
-# with two, the tag also names that slot's tools: the agent knows its switchboards as two sets of tools (#1082)
+# with several, the tag also names that slot's tools: the agent knows its switchboards as sets of tools (#1082)
 $tag = '[switchboard]'
 if ($label) {
-    if ($n) { $tag = "[second switchboard ${label}: answer with the switchboard-2 tools (mcp__plugin_switchboard-second_switchboard-2__say and the rest)]" }
+    if ($n) { $tag = "[$word switchboard ${label}: answer with the switchboard-$n tools (mcp__plugin_switchboard_switchboard-${n}__say and the rest)]" }
     else { $tag = "[first switchboard ${label}: answer with the switchboard tools (mcp__plugin_switchboard_switchboard__say and the rest)]" }
 }
 $round = 900
@@ -163,10 +169,10 @@ if ($keyfile) {
 $fix = 'Check the plugin settings, the server address and the agent token.'
 if ($keyfile) { $fix = 'Sign in to switchboard again from Claude Code (/mcp, then Authenticate).' }
 if ($n) {
-    $fix = 'Check the plugin settings, the second server address and the second agent token.'
-    if ($keyfile) { $fix = 'Sign in to the second switchboard again from Claude Code (/mcp, then switchboard-2, then Authenticate).' }
+    $fix = "Check SWITCHBOARD_URL_$n and the $word agent token in the plugin settings."
+    if ($keyfile) { $fix = "Sign in to the $word switchboard again from Claude Code (/mcp, then switchboard-$n, then Authenticate)." }
 }
-function SayWake([byte[]]$bytes) { # a wake from the server's body, naming the switchboard when there are two
+function SayWake([byte[]]$bytes) { # a wake from the server's body, naming the switchboard when there are several
     if ($label) { SayText "$tag`n" }
     Say $bytes
 }
