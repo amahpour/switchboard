@@ -1469,6 +1469,7 @@ evals/             evalkit/, scenarios/*.toml, run_evals.py (real agents graded 
   - route enumeration finds no unauthenticated writes.
 - **Fan-out:** 2 WebSocket clients and a UDS tail all receive the message (loose: < 1 s; perf: < 50 ms).
 - **CLI:** a subprocess `switchboard start --foreground --test-mode --test-trust-uds --home <tmp>`, then say, tail, who, cmd and stop. `/resume` over the UDS **without** test trust gives `forbidden`.
+- **What a timeout leaves:** a test whose call fails on a timeout while an in-process broker runs gets each broker thread's stack in its report (`conftest.broker_thread_stacks`), taken before teardown stops it; a wait for a listener's park that gives up says the member's row and the listener's output so far; and a `switchboard stop` that gives up shows the broker's log once the stop has ended, with its `shutdown took` line (§3.2).
 - **M1 replacements for manual checks:**
   - `test_bind_loopback_only`: `getsockname`, plus `lsof -nP -a -p <pid> -iTCP -sTCP:LISTEN` shows exactly one `127.0.0.1` line;
   - `test_cli_web_roundtrip`: a CLI say reaches the WebSocket, and a REST say appears in `tail --no-follow`;
