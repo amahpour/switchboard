@@ -708,6 +708,8 @@ const SCENARIOS = {
       rows: findAll(box, function (n) { return n.classList.contains('needs-row'); }).map(function (n) { return n.dataset.nkey; }),
     };
     const claude = cards().find(function (c) { return c.dataset.agent === 'claude-1'; });
+    const tileOf = function (card) { return findAll(card, function (n) { return n.classList.contains('avatar'); })[0].className; };
+    const tiles = { claude: tileOf(claude), codex: tileOf(cards().find(function (c) { return c.dataset.agent === 'codex-1'; })) };
     const opts = findAll(claude, function (n) { return n.classList.contains('nc-opt'); });
     const sendOf = function (card) { return findAll(card, function (n) { return n.classList.contains('nc-send'); })[0]; };
     const before = { opts: opts.map(function (b) { return b.textContent; }), disabled: sendOf(claude).disabled };
@@ -742,7 +744,7 @@ const SCENARIOS = {
     await settle();
     const after = { pressed: w.$('needs-toggle').attrs['aria-pressed'], mainOpen: w.$('main').classList.contains('needs-open') };
     return { count: count, opened: opened, before: before, picked: picked, answers: w.server.answers, note: note,
-             drawn: drawn, after: after };
+             drawn: drawn, after: after, tiles: tiles };
   },
 
   async focus_mode_collapsing() {

@@ -280,8 +280,9 @@ def test_the_needs_view_shows_what_each_agent_needs_and_sends_answers_to_the_ask
     the view shows a card for each and a row for devin-1, which needs nothing. A clicked answer is pressed and
     turns Send on; Send posts the option's number, and typed text posts as text, both to /answer for the
     message they answer, never the room's say. The card says who it wakes. An agent's row opens its drawer
-    from the room filter's ``from``, and opening the review board turns the view off. Fails if an answer goes
-    to say, the count or the cards are wrong, or two views cover the log at once."""
+    from the room filter's ``from``, and opening the review board turns the view off. A Claude Code agent's
+    tile takes its name's color and a vendor's logo none. Fails if an answer goes to say, the count or the
+    cards are wrong, two views cover the log at once, or a tint lands on the wrong tile."""
     out = run("needs_view")
     assert out["count"] == {"text": "2", "hidden": False, "label": "Needs view, 2 agents need you"}
     opened = out["opened"]
@@ -295,6 +296,9 @@ def test_the_needs_view_shows_what_each_agent_needs_and_sends_answers_to_the_ask
     assert "show=from" in out["drawn"]["filter"] and "name=devin-1" in out["drawn"]["filter"]
     assert out["drawn"]["lines"] == ["22"]
     assert out["after"] == {"pressed": "false", "mainOpen": False}
+    # a Claude Code agent's tile takes its name's color (claude-1's is tint 1); a vendor's logo takes none
+    assert "h-claude" in out["tiles"]["claude"].split() and "tint-1" in out["tiles"]["claude"].split()
+    assert not any(c.startswith("tint-") for c in out["tiles"]["codex"].split())
 
 
 def test_a_warn_notice_is_a_red_alert_row() -> None:

@@ -841,9 +841,10 @@
       const [mono, , glyph, word] = harnessOf(harness);
       a = el('span', 'avatar h-' + (HARNESS[harness] ? harness : 'unknown'), glyph ? '' : mono);
       if (glyph) a.append(icon(glyph));
-      // a color of its own for each Claude Code or OpenCode agent (§65), from its name, so it is the same in every
-      // room and browser; tint 0 is the tile's own. A vendor's logo and an uploaded avatar are left as they are.
-      if ((harness === 'claude' || harness === 'opencode') && name) {
+      // a color of its own for each Claude Code agent (§65), from its name, so it is the same in every room and
+      // browser; tint 0 is the tile's own. OpenCode's tile keeps its theme's color, and a vendor's logo and an
+      // uploaded avatar are left as they are.
+      if (harness === 'claude' && name) {
         const t = tintOf(name);
         if (t) a.classList.add('tint-' + t);
       }

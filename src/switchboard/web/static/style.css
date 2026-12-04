@@ -125,8 +125,8 @@
   --ctl-h: calc(32px * var(--text-scale));  /* a control's least height: min-height, never height */
   --target: 32px;  /* the least size of something to click; 44 px under a coarse pointer, below */
 
-  /* One tile color per Claude Code or OpenCode agent (§65), picked from its name; tint 0 is the tile's own
-     (--h-claude-bg). White on each passes 4.5:1, so the same colors serve both themes. */
+  /* One tile color per Claude Code agent (§65), picked from its name; tint 0 is the tile's own (--h-claude-bg).
+     White on each passes 4.5:1, so the same colors serve both themes, as --h-claude-bg does. */
   --tint-1: #2f7d6d;
   --tint-2: #4a5bc4;
   --tint-3: #8a4bb0;
