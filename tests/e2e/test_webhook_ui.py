@@ -273,10 +273,12 @@ def test_an_unknown_zone_and_an_internal_second_address_are_refused_in_settings(
 
 
 # Settings' own GET /api/me, asked as the sheet opens, held back: the broker answers it at once, and the page
-# gets the answer only once it is released, by the webhook's PUT as that goes out (`__releaseOnPut`; the PUT's
-# own answer then waits until the page has handled the GET's) or by the test (`__releaseMe()`). The hold
-# starts when the test sets `__holdMe`, after the page's own GET /api/me at load. `__meApplied` turns true
-# once the page has handled the held answer: a timeout set when its body is read runs after the handler.
+# gets the answer only once it is released, by the answer to the webhook's PUT as that arrives
+# (`__releaseOnPut`; the PUT's answer is then handed on only after the page has handled the GET's) or by the
+# test (`__releaseMe()`). The hold starts when the test sets `__holdMe`, after the page's own GET /api/me at
+# load. `__meReceived` turns true when the broker's answer has arrived, so a test that waits for it saves only
+# after the broker read the account: the held answer is the one from before the save. `__meApplied` turns
+# true once the page has handled it: a timeout set when its body is read runs after the handler.
 HOLD_SETTINGS_ME = """
 (() => {
   const real = window.fetch;
@@ -287,6 +289,7 @@ HOLD_SETTINGS_ME = """
   window.__holdMe = false;
   window.__releaseOnPut = false;
   window.__meHeld = false;
+  window.__meReceived = false;
   window.__meApplied = false;
   window.__releaseMe = function () { release(); };
   window.fetch = function (input, init) {
@@ -295,6 +298,7 @@ HOLD_SETTINGS_ME = """
     if (window.__holdMe && !window.__meHeld && method === 'GET' && url === '/api/me') {
       window.__meHeld = true;
       return real.call(window, input, init).then(function (res) {
+        window.__meReceived = true;
         const json = res.json.bind(res);
         res.json = function () {
           return json().then(function (data) {
@@ -326,7 +330,7 @@ def test_a_save_keeps_its_answer_when_the_sheets_own_check_lands_while_it_is_out
     if the save's answer is lost."""
     hold = "() => { window.__holdMe = true; window.__releaseOnPut = true; }"
     page = open_settings(ui, init_script=HOLD_SETTINGS_ME, setup=hold)
-    wait_js(page, "() => window.__meHeld")
+    wait_js(page, "() => window.__meReceived")  # the held answer is from before the save
     page.fill("#settings-webhook-url", hook.url)
     page.click("#settings-webhook-save")
     expect(page.locator("#settings-webhook-status")).to_have_text("Saved.")
@@ -340,7 +344,7 @@ def test_the_sheets_own_check_landing_after_a_save_does_not_undo_it(ui: UI, hook
     Settings opened again showed none saved, every part off, until a reload. Fails if a field the page changed
     while that answer was out is overwritten by it."""
     page = open_settings(ui, init_script=HOLD_SETTINGS_ME, setup="() => { window.__holdMe = true; }")
-    wait_js(page, "() => window.__meHeld")
+    wait_js(page, "() => window.__meReceived")  # the held answer is from before the save
     page.fill("#settings-webhook-url", hook.url)
     page.click("#settings-webhook-save")
     expect(page.locator("#settings-webhook-status")).to_have_text("Saved.")
