@@ -1494,7 +1494,7 @@ class RoomService:
             mentions=mentions,
             skip_memberships=skip,
             sender_person_id=person[1] if person is not None else None,
-            **({"unaddressed_chatter": True} if unaddressed_chatter else {}),
+            unaddressed_chatter=unaddressed_chatter,
             # the broker's one person posted here: a room they used, in the message's transaction (§63)
             quiet_member=self.person_key(person[1] if person is not None else None)
             if self.solo_room(room)
