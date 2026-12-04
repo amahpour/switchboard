@@ -284,12 +284,17 @@ jobs:
           --splits 3 --group ${{ matrix.shard }} --splitting-algorithm least_duration
 
   # The web UI in headless Chromium (Playwright): tests/e2e against a seeded test-mode broker
-  # (marker `e2e`, deselected from the default run above). Any failed test's trace and screenshots
-  # are uploaded as an artifact, pass or fail. Not part of the coverage figure.
+  # (marker `e2e`, deselected from the default run above), split across two runners. Any failed test's
+  # trace and screenshots are uploaded as an artifact, pass or fail. Not part of the coverage figure.
   frontend:
-    name: frontend (Playwright)
+    name: frontend (Playwright, ${{ matrix.shard }}/2)
     needs: changes
     if: needs.changes.outputs.tests == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        # `--e2e-shard` below must name this list's length
+        shard: [1, 2]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -313,12 +318,17 @@ jobs:
       # the screenshots run in their own job, `screenshots`, beside this one: the tests, one at a time, took 12
       # to 15 minutes and the screenshots 4 to 5 more, which took this job past its timeout (#1094's run)
       # -n 4: four workers, one per core, each module a group of its own and test_web_ui.py split in three
-      # (tests/conftest.py), as the layout sweep runs; one at a time they took 11 to 15 minutes (#1118)
-      - run: uv run --frozen pytest -q -p no:cacheprovider -m e2e -n 4 tests/e2e --ignore=tests/e2e/test_layout_sweep.py
+      # (tests/conftest.py), as the layout sweep runs; one at a time they took 11 to 15 minutes (#1118).
+      # On one runner the four still took 8 (each test drives a Chromium: the four cores are the limit), so
+      # --e2e-shard gives each runner half the groups, whole (tests/e2e_groups.py): a group's tests share a
+      # world, and some need a room an earlier one made.
+      - run: >-
+          uv run --frozen pytest -q -p no:cacheprovider -m e2e -n 4 tests/e2e --ignore=tests/e2e/test_layout_sweep.py
+          --e2e-shard ${{ matrix.shard }}/2
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         if: always()
         with:
-          name: frontend-artifacts
+          name: frontend-artifacts-${{ matrix.shard }}
           path: frontend-artifacts/
           if-no-files-found: ignore
           retention-days: 7
@@ -353,13 +363,19 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  # The same browser tests on Postgres (#1092, DESIGN.md §4.4), four workers at a time: the `frontend` job's steps with the
-  # `postgres-suite` job's service and variables, so every broker a test starts runs on a schema of its own in the
-  # service container. No screenshots (the `screenshots` job's); a failed test's trace and screenshots are uploaded.
+  # The same browser tests on Postgres (#1092, DESIGN.md §4.4), on three runners, four workers on each: the `frontend`
+  # job's steps with the `postgres-suite` job's service and variables, so every broker a test starts runs on a schema
+  # of its own in the service container. No screenshots (the `screenshots` job's); a failed test's trace and
+  # screenshots are uploaded.
   frontend-postgres:
-    name: frontend (Playwright, on Postgres)
+    name: frontend (Playwright, on Postgres, ${{ matrix.shard }}/3)
     needs: changes
     if: needs.changes.outputs.tests == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        # `--e2e-shard` below must name this list's length
+        shard: [1, 2, 3]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     services:
@@ -397,12 +413,15 @@ jobs:
           run: uv run --frozen --extra postgres
       # the layout sweep runs in its own job, `layout`, on SQLite
       # -n 4, grouped as in `frontend`: each world's home is a Postgres schema of its own (tests/pg_suite.py),
-      # as in `postgres-suite`, whose -n auto is four workers here; one at a time this took 18 minutes (#1118)
-      - run: uv run --frozen --extra postgres pytest -q -p no:cacheprovider -m e2e -n 4 tests/e2e --ignore=tests/e2e/test_layout_sweep.py
+      # as in `postgres-suite`, whose -n auto is four workers here; one at a time this took 18 minutes, and on
+      # one runner 10 (#1118). Shared out as `frontend` is, in three: a third of the groups on each runner.
+      - run: >-
+          uv run --frozen --extra postgres pytest -q -p no:cacheprovider -m e2e -n 4 tests/e2e
+          --ignore=tests/e2e/test_layout_sweep.py --e2e-shard ${{ matrix.shard }}/3
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         if: failure()
         with:
-          name: frontend-postgres-artifacts
+          name: frontend-postgres-artifacts-${{ matrix.shard }}
           path: frontend-artifacts/
           if-no-files-found: warn
           retention-days: 7

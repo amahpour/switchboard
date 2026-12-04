@@ -42,7 +42,7 @@ import threading
 import time
 import traceback
 import types
-import zlib
+from collections import Counter
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
@@ -58,6 +58,7 @@ from switchboard.paths import TEST_MARKER, Paths
 # tests/ itself, for a conftest loaded from outside it (test_leaked_homes.py's inner runs).
 if str(Path(__file__).parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).parent))
+import e2e_groups  # noqa: E402
 import tmp_homes  # noqa: E402
 
 _STRIP_PREFIXES = ("CLAUDE", "CODEX_", "CURSOR_", "DEVIN_", "CHISEL_", "AI_AGENT")
@@ -153,6 +154,33 @@ def sanitize_env(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempP
 # Each test phase's report ("setup", "call", "teardown"), kept on the item, so a fixture's
 # teardown can tell whether its test failed (tests/e2e saves a trace and a screenshot then).
 PHASE_REPORTS = pytest.StashKey[dict[str, pytest.TestReport]]()
+# ``--e2e-shard K/N``, read once when pytest starts: this runner's part of the browser tests, or None.
+E2E_SHARD = pytest.StashKey["tuple[int, int] | None"]()
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption(
+        "--e2e-shard",
+        metavar="K/N",
+        default=None,
+        help="with -m e2e, run the K-th of N parts of the browser tests, whole groups each "
+        "(CI's browser jobs; tests/e2e_groups.py)",
+    )
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    """A wrong ``--e2e-shard`` stops the run before anything is collected, rather than running some
+    other part of the tests or all of them."""
+    text = config.getoption("e2e_shard")
+    shard = None
+    if text is not None:
+        if config.getoption("markexpr") != "e2e":
+            raise pytest.UsageError("--e2e-shard splits the browser tests: run it with -m e2e")
+        try:
+            shard = e2e_groups.parse_shard(text)
+        except ValueError as e:
+            raise pytest.UsageError(str(e)) from None
+    config.stash[E2E_SHARD] = shard
 
 
 def _e2e_parallel(config: pytest.Config) -> bool:
@@ -163,6 +191,9 @@ def _e2e_parallel(config: pytest.Config) -> bool:
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    shard = config.stash.get(E2E_SHARD, None)
+    if shard is not None:
+        keep_e2e_shard(config, items, *shard)
     if config.getoption("markexpr") != "e2e" or not hasattr(config, "workerinput"):
         return
     # The controller supplies LoadGroupScheduling. A worker parses its own -n auto command
@@ -172,9 +203,19 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     for item in items:
         if item.get_closest_marker("e2e") is None:
             continue
-        name = item.path.name
-        group = f"{name}-{zlib.crc32(item.name.encode('utf-8')) % 3}" if name == "test_web_ui.py" else name
-        item.add_marker(pytest.mark.xdist_group(group))
+        item.add_marker(pytest.mark.xdist_group(e2e_groups.group(item.path.name, item.name)))
+
+
+def keep_e2e_shard(config: pytest.Config, items: list[pytest.Item], k: int, n: int) -> None:
+    """``--e2e-shard K/N``: deselect every browser test outside the groups dealt to runner K. Each worker
+    collects the same tests and so deals the same groups; a group is never split (tests/e2e_groups.py)."""
+    e2e = [item for item in items if item.get_closest_marker("e2e") is not None]
+    mine = e2e_groups.deal(Counter(e2e_groups.group(i.path.name, i.name) for i in e2e), n)[k - 1]
+    drop = [item for item in e2e if e2e_groups.group(item.path.name, item.name) not in mine]
+    if drop:
+        config.hook.pytest_deselected(items=drop)
+        gone = {id(item) for item in drop}
+        items[:] = [item for item in items if id(item) not in gone]
 
 
 @pytest.hookimpl(tryfirst=True, optionalhook=True)
