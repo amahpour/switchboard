@@ -56,15 +56,23 @@ def test_a_stop_past_its_deadline_says_so_and_restart_starts_nothing_beside_it(t
     assert not first_thread.is_alive() and b.error is None  # once let go, it stopped as any broker does
 
 
-def test_the_stop_ceiling_is_a_ceiling_not_a_wait(tmp_home: Path) -> None:
-    """A stop returns when the broker thread ends, and leaves no thread. With an hour's ceiling, a stop that
-    waited its ceiling out would hold this test for that hour instead of returning, so it checks that without
-    timing anything. Fails if the default ceiling is too short for a loaded runner's stop."""
-
-    class HourCeiling(InProcBroker):
-        STOP_TIMEOUT_S = 3600.0
-
+def test_the_stop_ceiling_is_a_ceiling_not_a_wait(tmp_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """stop() waits for the broker thread with one join bounded by the ceiling, and a join returns the moment
+    its thread ends, so the ceiling is a ceiling and not a wait. A spy on the join checks that without timing
+    anything. Fails if the default ceiling is too short for a loaded runner's stop, if stop() joins with any
+    other bound (10 s, or none), or joins more than once."""
     assert InProcBroker.STOP_TIMEOUT_S >= 30
-    b = HourCeiling(tmp_home).start()
+    b = InProcBroker(tmp_home).start()
+    thread = b.thread
+    assert thread is not None
+    joins: list[float | None] = []
+    join = thread.join
+
+    def spy(timeout: float | None = None) -> None:
+        joins.append(timeout)
+        join(timeout)
+
+    monkeypatch.setattr(thread, "join", spy)
     b.stop()
-    assert b.thread is not None and not b.thread.is_alive()
+    assert joins == [InProcBroker.STOP_TIMEOUT_S], joins
+    assert not thread.is_alive()
