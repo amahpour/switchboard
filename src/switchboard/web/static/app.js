@@ -102,6 +102,8 @@
     usageSeq: 0,       // only the newest answer is drawn
     homeData: null,    // the last GET /api/home
     homeSeq: 0,        // only the newest answer is applied
+    roomsAsked: 0,     // GET /api/rooms calls made (loadRooms)
+    roomsApplied: 0,   // the newest of them applied: an older listing landing later is dropped
     homeTimer: null,
     homeTimerMs: 0,    // the delay the pending refresh was set with
     homeSkew: 0,       // the broker's clock minus this page's, so "12 min" is the broker's
@@ -11035,7 +11037,16 @@
   // every room again from its lastId. The log is redrawn only when the active room changed,
   // so local lines (a command's reply) survive a listing that changed nothing on screen.
   async function loadRooms(helloAll) {
+    // Listings can land out of order. The one the socket asks for as it opens could land after a room made
+    // since had been listed and opened: applied, it dropped that room and sent the page Home. So a listing
+    // older than one already applied is dropped, and its hello still goes to every room the page has.
+    const seq = ++state.roomsAsked;
     const data = await api('GET', '/api/rooms');
+    if (seq < state.roomsApplied) {
+      if (helloAll) hello(Array.from(state.rooms.keys()));
+      return;
+    }
+    state.roomsApplied = seq;
     state.closed = data.closed || 0;
     const listed = new Map();
     for (const r of data.rooms) listed.set(r.name, r);
