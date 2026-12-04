@@ -59,6 +59,7 @@ from switchboard.models import (
 from switchboard.redact import notice as redact_notice
 from switchboard.redact import redact
 from switchboard.reviews import ProofRequired, ReviewError
+from switchboard.reviews import options as ask_options
 
 if TYPE_CHECKING:  # pragma: no cover
     from switchboard.broker.agent_http import HttpConn
@@ -277,6 +278,7 @@ class QueuedSay:
     file_ids: list[str]
     key_hash: str | None
     receipt: dict[str, Any]
+    options: tuple[str, ...] = ()  # an ask's answers (§65), stored once it is posted
 
 
 def _model_ok(model: Any) -> bool:
@@ -346,6 +348,8 @@ class AgentService:
 
     def on_membership_ended(self, membership_id: int, reason: str) -> None:
         self._discard_queued_says(membership_id)
+        if self.state.asks is not None:
+            self.state.asks.left(membership_id)  # its open asks close (§65)
         self.run(self.engine.on_membership_ended(membership_id, reason))
         if self.state.meetings is not None:
             self.state.meetings.member_left(membership_id)  # a call bar naming it names nobody (§52.13)
@@ -997,6 +1001,14 @@ class AgentService:
         text, kinds = redact(text)
         if kinds:
             log.info("redacted %s from a message in %s", ", ".join(kinds), room.name)
+        # answers its person can click make the say an ask (§65): checked and redacted like a review board
+        # question's, before anything is queued or posted
+        options: tuple[str, ...] = ()
+        if params.get("options") not in (None, []):
+            try:
+                options = ask_options(params.get("options"))
+            except ReviewError as e:
+                raise ServiceError("bad_request", str(e)) from None
         if "since" in params:
             try:
                 since = rules.since_id(params["since"], self.store.last_message_id(room.id))
@@ -1069,14 +1081,14 @@ class AgentService:
                 },
                 kinds,
             )
-            queue.append(QueuedSay(text, reply_to, file_ids, key_hash, receipt))
+            queue.append(QueuedSay(text, reply_to, file_ids, key_hash, receipt, options))
             if len(queue) == 1:
                 self._schedule_say(m.id, retry)
             queued = {**receipt, **unread}
             if share:
                 queued["share"] = share
             return queued
-        msg = self._post_say(p, m, room, text, reply_to, file_ids, key_hash=key_hash)
+        msg = self._post_say(p, m, room, text, reply_to, file_ids, key_hash=key_hash, options=options)
         utext, bid, count, _more, acts = self.engine.pull(p, m, "say", 50, before_id=msg.id)
         self.run(acts)
         posted = {
@@ -1168,7 +1180,14 @@ class AgentService:
         entry = queue.popleft()
         target = self.store.get_message(entry.reply_to) if entry.reply_to is not None else None
         self._post_say(
-            p, m, room, entry.text, target.id if target else None, entry.file_ids, key_hash=entry.key_hash
+            p,
+            m,
+            room,
+            entry.text,
+            target.id if target else None,
+            entry.file_ids,
+            key_hash=entry.key_hash,
+            options=entry.options,
         )
         if queue and not flushing:
             self._schedule_say(membership_id, self.cfg.delivery.rate_limit_s)
@@ -1185,9 +1204,11 @@ class AgentService:
         file_ids: list[str] | None = None,
         *,
         key_hash: str | None = None,
+        options: tuple[str, ...] = (),
     ) -> Message:
         """Post an agent's say: what it had pending counts as answered, and the message goes out
-        like any other (the delivery, the wake budget and the loop guard)."""
+        like any other (the delivery, the wake budget and the loop guard). With ``options`` it is an
+        ask (§65): it @mentions the person whose agent this is, and the ask is stored once it's posted."""
         now = self.state.clock.now()
         asked = self.store.question_batch(m.id)
         if asked is None:
@@ -1217,6 +1238,10 @@ class AgentService:
             # say() the same way it does from a person's message (service.human_say): see
             # rules.mentions_humans for why adding the literal word here is always safe.
             mentions = sorted(set(mentions) | {rules.HUMANS_MENTION})
+        if options and self.state.asks is not None:
+            owner = self.state.asks.owner_name(room, p.host or "")
+            if owner is not None:
+                mentions = sorted(set(mentions) | {owner.lower()})
         msg = self.svc._post(
             room,
             sender_name=m.screen_name,
@@ -1245,6 +1270,8 @@ class AgentService:
         if self.state.hosted_calls is not None:
             # the same for a call hosted on a person's machine (§54): the line waits for its relay's poll
             self.state.hosted_calls.speak(room.id, msg.text, membership_id=m.id, answering=answering)
+        if options and self.state.asks is not None:
+            self.state.asks.opened(room, msg, m.id, options)
         return msg
 
     def read(self, conn: "HttpConn", params: dict[str, Any]) -> dict[str, Any]:

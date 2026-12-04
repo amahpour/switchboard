@@ -227,7 +227,7 @@ def test_a_person_who_cannot_see_the_room_gets_nothing(
 def test_what_the_request_names_is_cut_clamped_and_an_unknown_filter_refused(
     team: tuple[InProcBroker, Browser, Browser, str],
 ) -> None:
-    """An unknown, empty or missing filter is a 400 that names the two it knows (never the whole room); a
+    """An unknown, empty or missing filter is a 400 that names the three it knows (never the whole room); a
     cursor that is not a whole number is a 400; a huge cursor or page size is clamped, not an error, and a
     page is never larger than ``MAX_PAGE``. Fails if an unknown value falls back to All, or a long
     parameter reaches ``int`` uncut."""
@@ -235,7 +235,7 @@ def test_what_the_request_names_is_cut_clamped_and_an_unknown_filter_refused(
     post(b, "#build", "plain chatter")
     for show in ("all", "threads", "", "x" * 5000):
         r = filtered(admin, show=show)
-        assert r.status_code == 400 and "mentions or files" in r.json()["message"], show
+        assert r.status_code == 400 and "mentions, files or from" in r.json()["message"], show
     assert admin.get("/api/rooms/build/filter").status_code == 400
     for before in ("-1", "1.5", "abc", "１２"):
         assert filtered(admin, show="files", before=before).status_code == 400, before

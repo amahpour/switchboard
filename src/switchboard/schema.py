@@ -875,3 +875,31 @@ ROOM_COORDINATORS = sa.Table(
     check("length(actions) <= 100"),
     check("length(named_by) BETWEEN 1 AND 100"),
 )
+
+# An agent's ask (DESIGN.md §65): a message it posted with answers its person can click. Open until its
+# owner answers it (``answer_message_id``, ``answered_by``) or the agent leaves the room (closed). The
+# options are the agent's words, a JSON list of 2 to 4 strings, each checked and redacted by
+# ``reviews.options``.
+ASKS = sa.Table(
+    "asks",
+    METADATA,
+    sa.Column(
+        "message_id",
+        INT,
+        sa.ForeignKey("messages.id", ondelete="CASCADE"),
+        primary_key=True,
+        autoincrement=False,
+    ),
+    sa.Column("room_id", INT, sa.ForeignKey("rooms.id", ondelete="CASCADE"), nullable=False),
+    sa.Column("membership_id", INT, sa.ForeignKey("memberships.id", ondelete="CASCADE"), nullable=False),
+    sa.Column("options", TEXT, nullable=False),
+    sa.Column("state", TEXT, nullable=False, server_default=sa.text("'open'")),
+    sa.Column("created_at", REAL, nullable=False),
+    sa.Column("answer_message_id", INT),
+    sa.Column("answered_by", TEXT),
+    sa.Column("closed_at", REAL),
+    check("state IN ('open','answered','closed')"),
+    check("length(options) BETWEEN 2 AND 2000"),
+    check("answered_by IS NULL OR length(answered_by) BETWEEN 1 AND 100"),
+)
+sa.Index("asks_room_open", ASKS.c.room_id, ASKS.c.message_id, **where("state='open'"))

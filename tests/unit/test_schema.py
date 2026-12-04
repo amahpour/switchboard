@@ -365,7 +365,7 @@ def test_every_old_home_upgrades_to_a_fresh_homes_schema(tmp_path: Path, fixture
         con.close()
 
 
-def test_a_home_at_65_is_stamped_and_schemas_66_to_71_change_only_what_they_add(tmp_path: Path) -> None:
+def test_a_home_at_65_is_stamped_and_schemas_66_to_72_change_only_what_they_add(tmp_path: Path) -> None:
     """A home a release before the baseline left at 65 is stamped, not rebuilt. Schema 66 (Postgres's search
     index, #1028) changes nothing on SQLite but the version, schema 67 (cloud agents, §49.16, #1054) only
     adds ``rooms.cloud_agents`` and ``agent_tokens.cloud``, each off for every row there (schema 71, #1077,
@@ -373,7 +373,8 @@ def test_a_home_at_65_is_stamped_and_schemas_66_to_71_change_only_what_they_add(
     sign-in, #1055) only adds
     ``agent_tokens.signed_in_from``, NULL for every token, and schema 69 (a routine wake, #1060) only adds the
     empty table ``routine_wakes`` (keyed by a token's named agent, schema 70, #1064, which renames no session
-    here, since the home has no cloud agent): every other table and row is byte for byte what it was, after a
+    here, since the home has no cloud agent), and schema 72 (an agent's ask, §65) only adds the empty table
+    ``asks`` and its index: every other table and row is byte for byte what it was, after a
     verified ``.v65.bak`` of the home as it was, and a second start does nothing. Fails if a revision touched
     anything else of SQLite's schema or its FTS5 index, turned a room or a token on, or ran without its
     backup."""
@@ -383,14 +384,21 @@ def test_a_home_at_65_is_stamped_and_schemas_66_to_71_change_only_what_they_add(
     con = db.open_db(path)
     try:
         assert recorded(con) == [HEAD]
-        assert db.schema_version(con) == 71
+        assert db.schema_version(con) == 72
         assert [tuple(r) for r in con.execute("SELECT cloud_agents FROM rooms")] == [(1,)]
         assert con.execute("SELECT count(*) FROM routine_wakes").fetchone()[0] == 0
+        assert con.execute("SELECT count(*) FROM asks").fetchone()[0] == 0
     finally:
         con.close()
     after = dump(path)
-    new_tables = [line for line in after if line.startswith("CREATE TABLE routine_wakes ")]
-    assert len(new_tables) == 1
+    new_tables = [
+        line
+        for line in after
+        if line.startswith(
+            ("CREATE TABLE routine_wakes ", "CREATE TABLE asks ", "CREATE INDEX asks_room_open ")
+        )
+    ]
+    assert len(new_tables) == 3
     after = [line for line in after if line not in new_tables]
     version = [line for line in before if "schema_version" in line]
     added = {
@@ -401,7 +409,7 @@ def test_a_home_at_65_is_stamped_and_schemas_66_to_71_change_only_what_they_add(
     want = []
     for line in before:
         if line in version:
-            want.append(line.replace("'65'", "'71'"))
+            want.append(line.replace("'65'", "'72'"))
         elif any(line.startswith(f"CREATE TABLE {t}(") for t in added):
             table = line.split("(", 1)[0].removeprefix("CREATE TABLE ")
             want.append(line.removesuffix(");") + "," + added[table] + ");")
@@ -691,7 +699,7 @@ def test_schema_70_names_a_cloud_tokens_one_agent_and_moves_its_wake_to_it(tmp_p
     con.close()
     con = db.open_db(path)
     try:
-        assert db.schema_version(con) == 71 and recorded(con) == [HEAD]
+        assert db.schema_version(con) == 72 and recorded(con) == [HEAD]
         keys = dict(con.execute(KEYS).fetchall())
         names = {r[0] for r in con.execute(NAMES, {"p": ids["p"]})}
         assert_named(keys, names, [tuple(r) for r in con.execute(WAKES)], ids)
@@ -722,7 +730,7 @@ def test_schema_70_names_a_cloud_tokens_one_agent_on_postgres(postgres_engine: s
         sql.close()
     with postgres_engine.begin() as c:
         back_to_69(lambda q, p: c.execute(sa.text(q), p), ids, V69_ROUTINE_WAKES_PG)
-    assert schema_revisions.upgrade_postgres(postgres_engine) == 71
+    assert schema_revisions.upgrade_postgres(postgres_engine) == 72
     with postgres_engine.connect() as c:
         keys = {r[0]: r[1] for r in c.execute(sa.text(KEYS))}
         names = {r[0] for r in c.execute(sa.text(NAMES), {"p": ids["p"]})}
@@ -763,7 +771,7 @@ def test_schema_71_opens_every_existing_room_to_cloud_agents(tmp_path: Path) -> 
     con.close()
     con = db.open_db(path)
     try:
-        assert db.schema_version(con) == 71 and recorded(con) == [HEAD]
+        assert db.schema_version(con) == 72 and recorded(con) == [HEAD]
         assert [tuple(r) for r in con.execute("SELECT cloud_agents FROM rooms ORDER BY id")] == [(1,)] * 3
         made = Store(con, FakeClock()).create_room("#new", "alice", 0, 20)
         assert made.cloud_agents is True
@@ -790,7 +798,7 @@ def test_schema_71_opens_every_existing_room_on_postgres(postgres_engine: sa.Eng
     with postgres_engine.begin() as c:
         back_to_70(lambda q, p: c.execute(sa.text(q), p))
         assert c.execute(sa.text("SELECT count(*) FROM rooms WHERE cloud_agents=0")).scalar() == 3
-    assert schema_revisions.upgrade_postgres(postgres_engine) == 71
+    assert schema_revisions.upgrade_postgres(postgres_engine) == 72
     with postgres_engine.connect() as c:
         assert c.execute(sa.text("SELECT count(*) FROM rooms WHERE cloud_agents=1")).scalar() == 3
     sql = store_engine.PostgresStatements(postgres_engine)

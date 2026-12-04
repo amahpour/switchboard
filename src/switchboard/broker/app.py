@@ -23,6 +23,7 @@ from switchboard.adapters import build_adapters
 from switchboard.adapters.base import waits_over_client_limit
 from switchboard.broker import agent_http, call_http, listener_keys, oauth, oidc, routine_wake, web, webhook
 from switchboard.broker.agents import AgentService
+from switchboard.broker.asks import Asks
 from switchboard.broker.auth import HostOriginGuard, LoginTokens, SecurityHeaders, Sessions, WebOrigin
 from switchboard.broker.backups import Backups
 from switchboard.broker.host import HostPolicy
@@ -95,6 +96,7 @@ class BrokerState:
     waker: Any = None  # cloud agents' routine wakes (broker/routine_wake.py, §49.17); None until wired
     agents: AgentService = None  # type: ignore[assignment]
     boards: Boards = None  # type: ignore[assignment]
+    asks: Asks = None  # type: ignore[assignment]
     room_board: Any = None  # the whiteboard (broker/room_board.py, §56)
     meetings: Any = None  # the call bridge (meeting/bridge.py, §52); None until the lifespan wires it
     # calls hosted on people's machines (meeting/hosted.py, §54); None until the lifespan wires it
@@ -418,6 +420,8 @@ def create_app(
             state.agents = AgentService(state)
             state.boards = Boards(state)
             state.service.boards = state.boards
+            state.asks = Asks(state)
+            state.service.asks = state.asks
             state.room_board = RoomBoard(state)
             from switchboard.meeting.bridge import MeetingBridge
             from switchboard.meeting.hosted import HostedCalls

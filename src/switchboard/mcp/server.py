@@ -278,11 +278,17 @@ def build_server(st: ToolBackend) -> FastMCP:
         annotations=RW,
         description=(
             "Post a message; returns earlier unread messages. since=<last id seen>: refused, with "
-            "newer chat, if any. Markdown renders; no raw HTML."
+            "newer chat, if any. Markdown renders; no raw HTML. options: 2-4 answers your user can click."
         ),
     )
     async def say(
-        room: str, text: str, ctx: Context, reply_to: int = 0, since: int = -1, key: str = ""
+        room: str,
+        text: str,
+        ctx: Context,
+        reply_to: int = 0,
+        since: int = -1,
+        key: str = "",
+        options: list[str] = EMPTY_OPTIONS,
     ) -> str:
         await st.prime(ctx)
         tid = st.thread_id(ctx)
@@ -297,6 +303,8 @@ def build_server(st: ToolBackend) -> FastMCP:
             params["since"] = since
         if key:
             params["key"] = key
+        if options:
+            params["options"] = list(options)
         res = await st.call("agent.say", params)
         return dumps(res)
 

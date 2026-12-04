@@ -417,6 +417,11 @@ _WITH_FILES = (
 ROOM_WITH_FILES = PerEngine(
     sqlite=text(_WITH_FILES.format(join="CROSS JOIN")), postgresql=text(_WITH_FILES.format(join="JOIN"))
 )
+# one agent's own messages in a room, newest first: the Needs view's drawer (§65), paged back like the filters
+ROOM_FROM_AGENT = text(
+    "SELECT * FROM messages WHERE room_id=:room AND kind='chat' AND sender_kind='agent'"
+    " AND sender_name=:name AND COALESCE(sender_host, '')=:host AND id<:before ORDER BY id DESC LIMIT :n"
+)
 COUNT_MESSAGES = {
     (before, kind): text(
         "SELECT COUNT(*) FROM messages WHERE room_id=:room AND id>:after"
@@ -998,6 +1003,37 @@ ROUTINE_WAKES_DELETE_OF = text(
 )
 ROUTINE_WAKE_GET = text("SELECT * FROM routine_wakes WHERE token_id=:token AND name=:name")
 ROUTINE_WAKES_OF_TOKEN = text("SELECT * FROM routine_wakes WHERE token_id=:token ORDER BY name")
+# an agent's ask (§65): a message with answers its person can click, open until the person answers it or the
+# agent leaves
+ASK_INSERT = text(
+    "INSERT INTO asks(message_id, room_id, membership_id, options, created_at)"
+    " VALUES (:message, :room, :membership, :options, :now)"
+)
+ASK_OPEN = text(
+    "SELECT message_id, room_id, membership_id, options FROM asks WHERE message_id=:message AND state='open'"
+)
+# what a room shows: its open asks, and the ones answered since ``since`` whose agent has said nothing
+# since the answer (the card says "You answered" until it does)
+ASKS_SHOWN = text(
+    "SELECT a.message_id, a.membership_id, a.options, a.state, a.created_at, a.answer_message_id,"
+    " a.answered_by, ms.screen_name, msg.sender_host FROM asks a"
+    " JOIN memberships ms ON ms.id=a.membership_id JOIN messages msg ON msg.id=a.message_id"
+    " WHERE a.room_id=:room AND (a.state='open' OR (a.state='answered' AND a.closed_at>=:since"
+    " AND NOT EXISTS (SELECT 1 FROM messages later WHERE later.room_id=a.room_id"
+    " AND later.sender_membership_id=a.membership_id AND later.kind='chat'"
+    " AND later.id>a.answer_message_id)))"
+    " ORDER BY a.message_id"
+)
+ASK_ANSWER = text(
+    "UPDATE asks SET state='answered', answer_message_id=:answer, answered_by=:by, closed_at=:now"
+    " WHERE message_id=:message AND state='open'"
+)
+ASKS_OPEN_ROOMS_OF = text(
+    "SELECT DISTINCT room_id FROM asks WHERE membership_id=:membership AND state='open'"
+)
+ASKS_CLOSE_OF = text(
+    "UPDATE asks SET state='closed', closed_at=:now WHERE membership_id=:membership AND state='open'"
+)
 ROUTINE_WAKES_LIVE = text(
     "SELECT w.*, t.device AS device FROM routine_wakes w JOIN agent_tokens t ON t.id=w.token_id"
     " WHERE t.revoked_at IS NULL AND t.cloud=1 ORDER BY w.token_id, w.name"
@@ -2174,6 +2210,7 @@ class Store:
         ("home_snoozes", "home_snoozes WHERE room_id=?", 1),
         ("room_people", "room_people WHERE room_id=?", 1),
         ("say_keys", f"say_keys WHERE membership_id IN ({_ROOM_MEMBERSHIPS})", 1),
+        ("asks", "asks WHERE room_id=?", 1),
         ("messages", "messages WHERE room_id=?", 1),
         ("claims", "claims WHERE room_id=?", 1),
         ("memberships", "memberships WHERE room_id=?", 1),
@@ -2342,6 +2379,7 @@ class Store:
         meeting_id: int | None = None,
         say_key_hash: str | None = None,
         addressed_only: bool = False,
+        unaddressed_chatter: bool = False,
     ) -> Message:
         """Persist a message and its per-recipient delivery rows in one transaction.
 
@@ -2361,6 +2399,9 @@ class Store:
         ``say_key_hash`` records an authenticated member's retry receipt in that same transaction (§8.4).
         ``addressed_only``: a member the message does not address (no @mention, no live claim it names)
         gets no delivery row: a review board's line for whoever acts next (§37.4, #884) reaches nobody else.
+        ``unaddressed_chatter``: a person's message is priority 0 (chatter) for a member it does not address,
+        instead of 2: an answer from the Needs view wakes the agent it answers and reaches the rest at their
+        next turn (§65).
         """
         if sender_host is not None and not valid_host(sender_host):
             raise ValueError(f"not a host name: {sender_host!r}")
@@ -2444,7 +2485,10 @@ class Store:
                     mentioned = r["screen_name"].lower() in mentions_l or r["id"] in watching
                     if addressed_only and not mentioned:
                         continue
-                    prio = 2 if sender_kind == "human" else (1 if mentioned else 0)
+                    if sender_kind == "human":
+                        prio = 2 if mentioned or not unaddressed_chatter else 0
+                    else:
+                        prio = 1 if mentioned else 0
                     self.sql.run(
                         DELIVERY_INSERT,
                         {"membership": r["id"], "message": mid, "prio": prio, "mentioned": int(mentioned)},
@@ -2622,6 +2666,21 @@ class Store:
         so it reads the room's files and not its history; a file still uploading is not one."""
         rows = self.sql.all(
             ROOM_WITH_FILES, {"room": room_id, "before": int(before), "n": max(1, min(int(limit), 1000))}
+        )
+        return [Message.from_row(r) for r in rows]
+
+    def room_from_agent(self, room_id: int, name: str, host: str, before: int, limit: int) -> list[Message]:
+        """One agent's own chat messages in a room (its screen name on ``host``, "" for this machine), newest
+        first, ``id < before``: what the Needs view's drawer shows for it (DESIGN.md §65)."""
+        rows = self.sql.all(
+            ROOM_FROM_AGENT,
+            {
+                "room": room_id,
+                "name": name,
+                "host": host,
+                "before": int(before),
+                "n": max(1, min(int(limit), 1000)),
+            },
         )
         return [Message.from_row(r) for r in rows]
 
@@ -3875,6 +3934,69 @@ class Store:
 
     # ------------------------------------------- a cloud agent's routine wake (#1060, #1064, §49.17)
     # One row a cloud token's named agent: the wake belongs to the agent, not its token.
+    # ---------------------------------------------------------------- an agent's asks (§65)
+
+    def add_ask(self, message_id: int, room_id: int, membership_id: int, options: Sequence[str]) -> None:
+        """Record that ``message_id``, an agent's say, asks its person to pick one of ``options``."""
+        self.sql.run(
+            ASK_INSERT,
+            {
+                "message": message_id,
+                "room": room_id,
+                "membership": membership_id,
+                "options": json.dumps(list(options)),
+                "now": self.clock.now(),
+            },
+        )
+
+    def ask_open(self, message_id: int) -> dict[str, Any] | None:
+        """The open ask of ``message_id`` (its room, membership and options), or None."""
+        row = self.sql.one(ASK_OPEN, {"message": message_id})
+        if row is None:
+            return None
+        return {
+            "message_id": int(row["message_id"]),
+            "room_id": int(row["room_id"]),
+            "membership_id": int(row["membership_id"]),
+            "options": json.loads(row["options"]),
+        }
+
+    def asks_shown(self, room_id: int, since: float) -> list[dict[str, Any]]:
+        """A room's open asks, and those answered since ``since`` whose agent has not spoken since, oldest
+        first: what its Needs view and chat show."""
+        return [
+            {
+                "id": int(r["message_id"]),
+                "membership_id": int(r["membership_id"]),
+                "from": r["screen_name"],
+                "host": r["sender_host"] or "",
+                "options": json.loads(r["options"]),
+                "state": r["state"],
+                "at": float(r["created_at"]),
+                "answer_id": None if r["answer_message_id"] is None else int(r["answer_message_id"]),
+                "answered_by": r["answered_by"],
+            }
+            for r in self.sql.all(ASKS_SHOWN, {"room": room_id, "since": since})
+        ]
+
+    def answer_ask(self, message_id: int, answer_id: int, by: str) -> bool:
+        """Mark an open ask answered by the message ``answer_id`` that ``by`` posted. False when it was not
+        open (answered already, or closed)."""
+        return (
+            self.sql.run(
+                ASK_ANSWER, {"message": message_id, "answer": answer_id, "by": by, "now": self.clock.now()}
+            )
+            == 1
+        )
+
+    def close_asks_of(self, membership_id: int) -> list[int]:
+        """Close a membership's open asks (its agent left the room); the rooms they were in."""
+        with self.sql.tx():
+            rooms = [int(r[0]) for r in self.sql.all(ASKS_OPEN_ROOMS_OF, {"membership": membership_id})]
+            if rooms:
+                self.sql.run(ASKS_CLOSE_OF, {"membership": membership_id, "now": self.clock.now()})
+        return rooms
+
     def routine_wake_get(self, token_id: int, name: str) -> dict[str, Any] | None:
         """The ``routine_wakes`` row of a token's agent as a dict, or None."""
         row = self.sql.one(ROUTINE_WAKE_GET, {"token": token_id, "name": name})

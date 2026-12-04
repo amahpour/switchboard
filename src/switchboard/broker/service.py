@@ -329,6 +329,7 @@ class RoomService:
         # what a cloud agent's routine wake says for Members (§49.17, #1060): set once the broker is up
         self.routine_status: Callable[[int], dict[str, Any] | None] = lambda participant_id: None
         self.boards: Any = None  # the review boards (broker/reviews.py Boards), for /review (§37.8)
+        self.asks: Any = None  # an agent's asks (broker/asks.py Asks), which a reply may answer (§65)
         self.meetings: Any = None  # the call bridge (meeting/bridge.py), for /meeting (§52)
         self.hosted_calls: Any = None  # the calls hosted on people's machines (meeting/hosted.py, §54)
         # open calls across the apps sharing a HostPolicy (§52); the lifespan sets it, else this home's own
@@ -1433,6 +1434,7 @@ class RoomService:
         person: tuple[str, int | None] | None = None,
         reply_to: int | None = None,
         redacted: list[str] | None = None,
+        unaddressed_chatter: bool = False,
     ) -> Message:
         """A message from a human. Posted literally, never parsed as a command. Obvious secrets in it are cut
         out first (``redact``, #819); ``redacted``, when given, is filled with the kinds removed so the caller
@@ -1443,7 +1445,9 @@ class RoomService:
         ``@everyone`` broadcast (issue #111) is expanded here, since every caller is a
         person's message (a /catchup post, a review board handoff, or the web/CLI say).
         ``@humans`` (issue #138) is expanded here too, though it works the same from an
-        agent's own ``say()`` (``broker/agents.py``), which expands it independently."""
+        agent's own ``say()`` (``broker/agents.py``), which expands it independently.
+        ``unaddressed_chatter``: an answer from the Needs view (§65) wakes only the agents it @mentions and
+        reaches the rest as chatter (``Store.insert_message``); every other caller leaves it off."""
         room = self.room(name)
         if not isinstance(text, str):
             raise ServiceError("bad_request", "text must be a string")
@@ -1490,6 +1494,7 @@ class RoomService:
             mentions=mentions,
             skip_memberships=skip,
             sender_person_id=person[1] if person is not None else None,
+            **({"unaddressed_chatter": True} if unaddressed_chatter else {}),
             # the broker's one person posted here: a room they used, in the message's transaction (§63)
             quiet_member=self.person_key(person[1] if person is not None else None)
             if self.solo_room(room)
@@ -1497,6 +1502,9 @@ class RoomService:
         )
         for note in self.not_connected_notes(room, mentions):
             self.post_notice(room, note, level="warn")
+        if reply_to is not None and self.asks is not None:
+            # a reply to an agent's open ask from the person who owns the agent answers it (§65)
+            self.asks.replied(room, msg, self.person_key(person[1] if person is not None else None))
         before = room.hop_count
         if before:
             self.hub.room_settings(room.name, self.settings(room))
