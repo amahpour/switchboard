@@ -309,9 +309,11 @@ jobs:
       - uses: ./.github/actions/setup-playwright
       # the layout sweep (tests/e2e/test_layout_sweep.py) runs in its own job, `layout`, beside this one:
       # its 105 cases at about 6 s each would take this job past its timeout
-      # the screenshots run in their own job, `screenshots`, beside this one: the tests take 12 to 15
-      # minutes and the screenshots 4 to 5 more, which took this job past its timeout (#1094's run)
-      - run: uv run --frozen pytest -q -p no:cacheprovider -m e2e tests/e2e --ignore=tests/e2e/test_layout_sweep.py
+      # the screenshots run in their own job, `screenshots`, beside this one: the tests, one at a time, took 12
+      # to 15 minutes and the screenshots 4 to 5 more, which took this job past its timeout (#1094's run)
+      # -n 4: four workers, one per core, each module a group of its own and test_web_ui.py split in three
+      # (tests/conftest.py), as the layout sweep runs; one at a time they took 11 to 15 minutes (#1118)
+      - run: uv run --frozen pytest -q -p no:cacheprovider -m e2e -n 4 tests/e2e --ignore=tests/e2e/test_layout_sweep.py
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         if: always()
         with:
@@ -350,7 +352,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  # The same browser tests on Postgres (#1092, DESIGN.md §4.4), serially: the `frontend` job's steps with the
+  # The same browser tests on Postgres (#1092, DESIGN.md §4.4), four workers at a time: the `frontend` job's steps with the
   # `postgres-suite` job's service and variables, so every broker a test starts runs on a schema of its own in the
   # service container. No screenshots (the `screenshots` job's); a failed test's trace and screenshots are uploaded.
   frontend-postgres:
@@ -393,7 +395,9 @@ jobs:
         with:
           run: uv run --frozen --extra postgres
       # the layout sweep runs in its own job, `layout`, on SQLite
-      - run: uv run --frozen --extra postgres pytest -q -p no:cacheprovider -m e2e tests/e2e --ignore=tests/e2e/test_layout_sweep.py
+      # -n 4, grouped as in `frontend`: each world's home is a Postgres schema of its own (tests/pg_suite.py),
+      # as in `postgres-suite`, whose -n auto is four workers here; one at a time this took 18 minutes (#1118)
+      - run: uv run --frozen --extra postgres pytest -q -p no:cacheprovider -m e2e -n 4 tests/e2e --ignore=tests/e2e/test_layout_sweep.py
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         if: failure()
         with:
