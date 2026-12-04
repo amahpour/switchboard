@@ -8076,6 +8076,9 @@
     // rebuild below along with the card itself (boardDetailFor)
     const detailFocus = open && boardDetailCache && document.activeElement && boardDetailCache.el.contains
       && boardDetailCache.el.contains(document.activeElement) ? document.activeElement : null;
+    // a rebuilt card gets a new node: the caret is read now, before the old one goes
+    const detailSel = detailFocus && typeof detailFocus.selectionStart === 'number'
+      ? [detailFocus.selectionStart, detailFocus.selectionEnd] : [0, 0];
     toggle.setAttribute('aria-pressed', String(open && !past));
     toggle.title = open && !past ? 'Back to the conversation' : "Show this room's review board";
     $('main').classList.toggle('board-open', open || !!past);
@@ -8266,6 +8269,13 @@
     if (wantTab && boardTabEls[wantTab]) boardTabEls[wantTab].focus();
     if (detailFocus && detailFocus.isConnected && document.activeElement !== detailFocus) {
       detailFocus.focus({ preventScroll: true });
+    } else if (detailFocus && !detailFocus.isConnected && detailFocus.id && boardDetailCache) {
+      // the card was built again for the same item: the field they were typing in is a new node
+      const again = boardDetailCache.el.querySelector('#' + detailFocus.id);
+      if (again) {
+        again.focus({ preventScroll: true });
+        try { again.setSelectionRange(detailSel[0], detailSel[1]); } catch (e) { /* not a text field */ }
+      }
     }
   }
 
@@ -8274,13 +8284,70 @@
   // drawn diagram back to its code, and lose the reason a person was typing (#423). The key is
   // what the card reads: its item (the consensus included), the room's agent names (the owner
   // picker) and the board's forge; a status change alone leaves it as it was.
-  let boardDetailCache = null;  // { key, el } of the card on show, or null
+  //
+  // A rebuild for the same item keeps what the person had typed and not yet sent. An agent
+  // going offline or coming back makes the hub publish the room's boards again (§37.13) and
+  // changes the item's needs_person, so the key changes while a person is mid-edit. The new
+  // card used to start with its edit form shut and the item's old values: the title they typed
+  // was gone, and the Save they were about to press was a detached node (board-card-draft). So
+  // every field the person changed carries over, the edit form stays open, and focus and the
+  // caret stay in the field; a field they did not touch shows the new item's value.
+  let boardDetailSeq = 0;       // the last id given to an opening of a card
+  let boardDetailCache = null;  // { key, el, item, url, board, id } of the card on show, or null
+  const BOARD_DRAFT_FIELDS = [  // id -> what the old card showed in it, when untouched
+    ['board-edit-title', function (i) { return i.title || ''; }],
+    ['board-edit-detail', function (i) { return i.detail || ''; }],
+    ['board-edit-file', function (i) { return i.file || ''; }],
+    ['board-edit-lines', function (i) { return i.lines || ''; }],
+    ['board-ticket', function () { return ''; }],
+    ['board-reason', function () { return ''; }],
+  ];
+  const BOARD_OWNER_IDS = ['board-owner', 'board-reassign-owner'];
+
+  function boardDraftOf(old) {
+    const draft = { fields: {}, owners: {}, edit: false };
+    for (const f of BOARD_DRAFT_FIELDS) {
+      const node = old.el.querySelector('#' + f[0]);
+      if (node && node.value !== f[1](old.item)) draft.fields[f[0]] = node.value;
+    }
+    for (const id of BOARD_OWNER_IDS) {
+      const node = old.el.querySelector('#' + id);
+      if (node && node.options.length && node.value !== node.options[0].value) draft.owners[id] = node.value;
+    }
+    const form = old.el.querySelector('.board-edit');
+    draft.edit = !!form && !form.hidden;
+    return draft;
+  }
+
+  function boardDraftApply(card, draft) {
+    for (const id of Object.keys(draft.fields)) {
+      const node = card.querySelector('#' + id);
+      if (node) node.value = draft.fields[id];
+    }
+    for (const id of Object.keys(draft.owners)) {
+      const node = card.querySelector('#' + id);
+      if (node && Array.prototype.some.call(node.options, function (o) { return o.value === draft.owners[id]; })) {
+        node.value = draft.owners[id];
+      }
+    }
+    const form = card.querySelector('.board-edit');
+    if (form && draft.edit) form.hidden = false;
+  }
+
   function boardDetailFor(r, i) {
     const key = JSON.stringify([i, (r.members || []).map(function (m) { return m.name; }), r.board.url,
       r.board.forge, r.board.closed_at]);
     if (boardDetailCache && boardDetailCache.key === key) return boardDetailCache.el;
+    const old = boardDetailCache;
     const card = boardDetail(r, i);
-    boardDetailCache = { key: key, el: card };
+    // one id per opening of a card: kept when the same card is rebuilt, new when another is opened
+    // F5: a reset gives the URL a new board, so the URL and the label can match a card of the old one.
+    // A page that missed the reset's empty snapshot would carry that card's draft into an unrelated
+    // finding: the board's id is part of what makes a card the same card.
+    const same = !!(old && old.item.label === i.label && old.url === r.board.url && old.board === r.board.id);
+    if (same) boardDraftApply(card, boardDraftOf(old));
+    const id = same ? old.id : ++boardDetailSeq;
+    boardDetailCache = { key: key, el: card, item: i, url: r.board.url, board: r.board.id, id: id };
     return card;
   }
 
@@ -8840,11 +8907,18 @@
     const r = activeRoom();
     if (!r) return;
     if (!body.url && r.board) body = Object.assign({ url: r.board.url }, body);
+    const opening = boardDetailCache ? boardDetailCache.id : null;
     try {
       const res = await api('POST', '/api/rooms/' + encodeURIComponent(r.slug) + '/review', body);
       r.boardGeneration = (r.boardGeneration || 0) + 1;
       setBoards(r, res.boards);
       if (!r.board) state.boardOpen = false;
+      // the move was sent, so what was typed for it is spent: the card is built fresh, not from its
+      // draft (boardDetailFor), and Save closes the edit form as it always did. Only if the card on
+      // show is still the opening the move was made from: the page stays live while the POST is
+      // pending, and typing in another card (F2), or in this one closed and opened again (F4), is
+      // a draft this move never sent. A members frame that rebuilt the card keeps its id.
+      if (opening !== null && boardDetailCache && boardDetailCache.id === opening) boardDetailCache = null;
       renderBoard();
       return true;
     } catch (e) {
