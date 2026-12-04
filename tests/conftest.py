@@ -40,6 +40,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import types
 import zlib
 from collections.abc import Iterator, Sequence
@@ -189,9 +190,29 @@ def pytest_xdist_make_scheduler(config: pytest.Config, log: Any) -> Any:
     return None
 
 
+def broker_thread_stacks() -> str:
+    """The stack of every live in-process broker thread (``yk-broker``), or "" when there is none."""
+    frames = sys._current_frames()
+    out = []
+    for t in threading.enumerate():
+        frame = frames.get(t.ident) if t.ident is not None else None
+        if t.name == "yk-broker" and frame is not None:
+            out.append(f"thread {t.name} ({t.ident}):\n" + "".join(traceback.format_stack(frame)))
+    return "\n".join(out)
+
+
 @pytest.hookimpl(wrapper=True, tryfirst=True)
 def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[None]) -> Iterator[pytest.TestReport]:
     rep = yield
+    # A test that timed out against an in-process broker: what its thread was doing, taken now, before the
+    # fixtures' teardown stops it (a stuck broker is otherwise gone from the report).
+    if (
+        call.when == "call"
+        and call.excinfo is not None
+        and isinstance(call.excinfo.value, (httpx.TimeoutException, TimeoutError))
+        and (stacks := broker_thread_stacks())
+    ):
+        rep.sections.append(("in-process broker threads at the timeout", stacks))
     item.stash.setdefault(PHASE_REPORTS, {})[rep.when] = rep
     return rep
 
@@ -814,6 +835,14 @@ class SubprocBroker:
         if code is not None:
             raise RuntimeError(f"subprocess broker exited {code} before the socket answered: {output}")
         raise RuntimeError(f"subprocess broker did not start within {self.START_TIMEOUT_S:g} s: {output}")
+
+    def log_tail(self, lines: int = 40) -> str:
+        """The last lines of the broker's own log, for a failure message (what a stop that gave up did)."""
+        try:
+            text = self.paths.log.read_text(errors="replace")
+        except OSError as e:
+            return f"(no broker log: {e.__class__.__name__})"
+        return "broker.log, last lines:\n" + "\n".join(text.splitlines()[-lines:])
 
     def cli(
         self, *args: str, input: str | None = None, timeout: float = 20.0, under: Sequence[str] = ()

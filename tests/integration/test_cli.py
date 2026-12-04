@@ -83,7 +83,7 @@ def test_say_tail_who_cmd_stop(subproc_broker: SubprocBroker) -> None:
     assert r.returncode == 0 and f"http://switchboard.localhost:{b.port}/login?t=" in r.stdout
 
     r = b.cli("stop")
-    assert r.returncode == 0 and "stopped" in r.stdout, r.stderr
+    assert r.returncode == 0 and "stopped" in r.stdout, f"{r.stderr}\n{b.log_tail()}"
     assert b.proc is not None
     b.proc.wait(10)
     assert ping(b.paths.sock) is None
