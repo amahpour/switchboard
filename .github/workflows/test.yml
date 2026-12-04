@@ -309,8 +309,8 @@ jobs:
       - uses: ./.github/actions/setup-playwright
       # the layout sweep (tests/e2e/test_layout_sweep.py) runs in its own job, `layout`, beside this one:
       # its 105 cases at about 6 s each would take this job past its timeout
-      # the screenshots run in their own job, `screenshots`, beside this one: the tests take 12 to 15
-      # minutes and the screenshots 4 to 5 more, which took this job past its timeout (#1094's run)
+      # the screenshots run in their own job, `screenshots`, beside this one: the tests, one at a time, took 12
+      # to 15 minutes and the screenshots 4 to 5 more, which took this job past its timeout (#1094's run)
       # -n 4: four workers, one per core, each module a group of its own and test_web_ui.py split in three
       # (tests/conftest.py), as the layout sweep runs; one at a time they took 11 to 15 minutes (#1118)
       - run: uv run --frozen pytest -q -p no:cacheprovider -m e2e -n 4 tests/e2e --ignore=tests/e2e/test_layout_sweep.py
@@ -352,7 +352,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  # The same browser tests on Postgres (#1092, DESIGN.md §4.4), serially: the `frontend` job's steps with the
+  # The same browser tests on Postgres (#1092, DESIGN.md §4.4), four workers at a time: the `frontend` job's steps with the
   # `postgres-suite` job's service and variables, so every broker a test starts runs on a schema of its own in the
   # service container. No screenshots (the `screenshots` job's); a failed test's trace and screenshots are uploaded.
   frontend-postgres:
