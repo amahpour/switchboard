@@ -39,7 +39,7 @@ TOKEN_1 = "sbat_" + "1" * 43
 TOKEN_2 = "sbat_" + "2" * 43
 TOKEN_3 = "sbat_" + "3" * 43
 KEY_2 = "sbl_" + "fedcba9876543210" * 4
-KEY_3 = "sbl_" + "0123456789abcdef" * 4
+KEY_3 = "sbl_" + "abcdef0123456789" * 4  # not KEY: a slot-1/slot-3 swap must show
 WORDS = {2: "second", 3: "third"}
 
 
