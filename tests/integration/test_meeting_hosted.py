@@ -238,8 +238,9 @@ def test_world_stop_stops_the_broker_even_when_a_close_raises(tmp_path: Path) ->
 
 
 def test_world_stop_keeps_the_home_of_a_broker_that_would_not_stop(tmp_path: Path) -> None:
-    """``InProcBroker.stop()`` joins its thread for 10 s and may return with it alive: then the home is kept
-    and ``stop()`` raises, naming it, rather than removing it from under the running broker (review F2).
+    """A broker whose thread outlives its stop (``InProcBroker.stop()`` raises past its ceiling) keeps its
+    home: ``stop()`` raises, naming it, rather than removing it from under the running broker (review F2).
+    The stand-in's stop doesn't raise, so this is the World's own check of the thread.
 
     Fails on a ``stop()`` that removes the home whatever the thread is doing."""
     home = tmp_path / "home"

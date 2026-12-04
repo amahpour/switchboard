@@ -9,12 +9,16 @@ thread, with a ceiling for a loaded runner, and says so when the thread outlives
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import threading
-import time
 from pathlib import Path
 
 import pytest
 from conftest import InProcBroker
+
+# how long the cleanup waits for a broker once it is let go: a literal, since the run that shows these tests
+# failing without the change has no STOP_TIMEOUT_S to read
+CLEANUP_JOIN_S = 60.0
 
 
 def test_a_stop_past_its_deadline_says_so_and_restart_starts_nothing_beside_it(tmp_home: Path) -> None:
@@ -43,18 +47,24 @@ def test_a_stop_past_its_deadline_says_so_and_restart_starts_nothing_beside_it(t
         assert b.app is first_app and b.thread is first_thread  # ...and no second one was started
     finally:
         held.set()
-        first_thread.join(InProcBroker.STOP_TIMEOUT_S)
-        b.tcp.close()
+        first_thread.join(CLEANUP_JOIN_S)
+        if b.thread is not first_thread and b.thread is not None:  # a second broker started beside it
+            b.server.should_exit = True
+            b.thread.join(CLEANUP_JOIN_S)
+        with contextlib.suppress(OSError):
+            b.tcp.close()
     assert not first_thread.is_alive() and b.error is None  # once let go, it stopped as any broker does
 
 
 def test_the_stop_ceiling_is_a_ceiling_not_a_wait(tmp_home: Path) -> None:
-    """A normal stop returns as soon as the broker thread ends, whatever the ceiling, and leaves no thread.
-    Fails if the ceiling is short enough for a loaded runner's stop to outlive it, or if stop() waits it
-    out."""
+    """A stop returns when the broker thread ends, and leaves no thread. With an hour's ceiling, a stop that
+    waited its ceiling out would hold this test for that hour instead of returning, so it checks that without
+    timing anything. Fails if the default ceiling is too short for a loaded runner's stop."""
+
+    class HourCeiling(InProcBroker):
+        STOP_TIMEOUT_S = 3600.0
+
     assert InProcBroker.STOP_TIMEOUT_S >= 30
-    b = InProcBroker(tmp_home).start()
-    t = time.monotonic()
+    b = HourCeiling(tmp_home).start()
     b.stop()
-    assert time.monotonic() - t < 10
     assert b.thread is not None and not b.thread.is_alive()
