@@ -1457,7 +1457,7 @@ evals/             evalkit/, scenarios/*.toml, run_evals.py (real agents graded 
 - **web static lint:** no `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write`, `eval`, `new Function`, inline `<script>` or `style=` in `web/static`.
 
 ### 12.2 Integration tests (in-process broker, temp home)
-- **Broker lifecycle:** after uvicorn shuts down, the test broker cancels and awaits any loop-level tasks (including the SSE shutdown watcher started by an MCP response) before closing its event loop (#473). A completed `/mcp` response followed by `stop()` leaves no pending watcher.
+- **Broker lifecycle:** after uvicorn shuts down, the test broker cancels and awaits any loop-level tasks (including the SSE shutdown watcher started by an MCP response) before closing its event loop (#473). A completed `/mcp` response followed by `stop()` leaves no pending watcher. `stop()` waits for the broker thread, with a ceiling for a loaded runner (`STOP_TIMEOUT_S`, 60 s, as `START_TIMEOUT_S`), and raises when the thread outlives it, so `restart()` never starts a second broker on the same home and port beside one that is still closing.
 - **Persistence:** post, restart the broker, and check that history and pending/unread items survive, and that offered batches expire and revert.
 - **Web auth:**
   - 421 on other hosts, including a WebSocket with `Host: 127.0.0.1` and a valid cookie;

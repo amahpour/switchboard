@@ -627,18 +627,28 @@ class InProcBroker:
             time.sleep(0.01)
         return self
 
+    # How long stop() waits for the broker thread: like START_TIMEOUT_S, a ceiling for a loaded runner, not a
+    # wait, since the join returns the moment the thread ends. The server's own stop may take DRAIN_S, GRACE_S
+    # and a cancelled request's cleanup (broker/restarts.py, lifecycle.py). This was 10 s, and a stop that ran
+    # past it went on as if the broker had gone, so restart() could start a second broker on the same home and
+    # port while the first was still closing.
+    STOP_TIMEOUT_S = 60.0
+
     def stop(self) -> None:
         if self.server is not None:
             self.server.should_exit = True
         if self.thread is not None:
-            self.thread.join(10)
+            self.thread.join(self.STOP_TIMEOUT_S)
+            if self.thread.is_alive():
+                # its socket is still its own: closing it under a running loop breaks that loop's shutdown
+                raise RuntimeError(f"in-process broker did not stop within {self.STOP_TIMEOUT_S:g} s")
         try:
             self.tcp.close()
         except Exception:
             pass
 
     def restart(self) -> "InProcBroker":
-        self.stop()
+        self.stop()  # raises, rather than start a second broker beside one that is still closing
         return self.start()
 
     @property
