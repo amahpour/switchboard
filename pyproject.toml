@@ -121,8 +121,11 @@ markers = [
     "sqlite_only(reason): a test about SQLite's own file (its pragmas, a migration, a backup): skipped only when the whole suite runs on Postgres (SWITCHBOARD_TEST_STORE=postgres, tests/pg_suite.py)",
     "image: the container image behind a TLS proxy, tests/image (opt-in: -m image; needs Docker and Playwright's Chromium)",
 ]
-# pytest-split's per-test durations, which balance CI's shards (CONTRIBUTING.md, "Shards in CI")
-addopts = "-m 'not live and not eval and not perf and not e2e and not image and not compat' --durations-path=tests/.test_durations"
+# pytest-split's per-test durations, which balance CI's shards (CONTRIBUTING.md, "Shards in CI"). With -n,
+# xdist's work stealing (#1118): each worker starts on a slice of the suite of its own and takes half of
+# another's rest when it runs out. xdist's default sends batches that stay where they were sent, so the run
+# waited for the worker given slow tests last. Without -n it does nothing; a --dist on the command line wins.
+addopts = "-m 'not live and not eval and not perf and not e2e and not image and not compat' --durations-path=tests/.test_durations --dist worksteal"
 # A warning doesn't fail anything on its own, so each one here either fails the suite or is a
 # named, understood exception. error::PytestUnraisableExceptionWarning (#277): a leaked object's
 # __del__ raising (an asyncio transport whose server was already closed, #276) printed a warning
