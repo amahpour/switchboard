@@ -344,7 +344,8 @@ jobs:
 
   # docs/media/ui_shots.py into a temp dir, never the tree: the screenshots, and the trace of any shot
   # that fails (`--traces`, #1001), are uploaded as one artifact, pass or fail. Its own job, beside
-  # `frontend`, so neither runs into its timeout.
+  # `frontend`, so neither runs into its timeout. The run's two halves go side by side on the runner's cores
+  # (`--part`, #1118), each in worlds of its own: one at a time they took 4 to 5 minutes.
   screenshots:
     name: screenshots (Playwright)
     needs: changes
@@ -360,10 +361,19 @@ jobs:
       - uses: ./.github/actions/setup-uv-python
       - run: uv sync --frozen
       - uses: ./.github/actions/setup-playwright
-      # --traces: a shot that hangs keeps the page's trace (console, DOM, screenshots) for the artifact
-      - run: >-
-          uv run --frozen python docs/media/ui_shots.py --out screenshot-artifacts/screenshots
-          --traces screenshot-artifacts/shot-traces
+      # --traces: a shot that hangs keeps the page's trace (console, DOM, screenshots) for the artifact.
+      # Each half's lines start with its name, and the step fails if either half does.
+      - run: |
+          set -o pipefail
+          pids=""
+          for half in 1 2; do
+            uv run --frozen python docs/media/ui_shots.py --part "$half/2" --out screenshot-artifacts/screenshots \
+              --traces "screenshot-artifacts/shot-traces-$half" 2>&1 | sed -u "s|^|[$half/2] |" &
+            pids="$pids $!"
+          done
+          status=0
+          for pid in $pids; do wait "$pid" || status=1; done
+          exit "$status"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         if: always()
         with:
