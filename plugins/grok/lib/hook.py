@@ -6,7 +6,8 @@ It reports the session's status to the broker at ``/mcp/event`` and prints only 
 
 - after a tool call (``PostToolUse``, ``PostToolUseFailure``), a busy session's priority messages as
   ``hookSpecificOutput.additionalContext``, which Grok shows the model as a system reminder;
-- at ``Stop``, after waiting up to an hour for a message, ``{"decision": "block", "reason": ...}``, which
+- at ``Stop``, after waiting up to an hour for a message (in rounds of at most 900 s, on a connection with TCP
+  keepalive, so nothing on the way forgets it), ``{"decision": "block", "reason": ...}``, which
   Grok shows the model as Stop hook feedback and continues the turn with. Grok ends a turn after 8 blocks
   and fires no Stop for the last one, so this listens for 7 at most; then it reports a plain Stop and the
   session is idle and not listening until its person types.
@@ -31,9 +32,11 @@ serialized whole.
 """
 
 import hashlib
+import http.client
 import json
 import os
 import re
+import socket
 import sys
 import threading
 import time
@@ -63,6 +66,11 @@ EVENTS = frozenset(
 )
 APPROVAL = "permission_prompt"  # the Notification type of an open tool approval prompt
 WAIT_S = 3630  # how long a Stop waits for a message; hooks.json gives the hook 3660 s
+ROUND_S = 900  # one round of that wait: a request silent for longer than this is not sent (as Claude's listener)
+ROUND_ENV = "SWITCHBOARD_GROK_ROUND_S"  # a shorter round, for tests; it can only lower ROUND_S
+MIN_ROUND_S = 10  # the broker holds a round 5 s less than asked and takes no less than 5 s
+PARK_MARGIN_S = 5  # how much less than ``wait_s`` the broker holds a round (adapters/https.py)
+KEEPALIVE_S = 60  # TCP keepalive: the first probe after this much silence, then one this often
 MAX_WAKES = 7  # Grok allows 8 Stop blocks in one turn and fires no Stop after the 8th
 REPORT_TIMEOUT = 4  # under the 5 s hooks.json gives every other event
 RETRY_STATUSES = (429, 500, 502, 503, 504)
@@ -86,6 +94,55 @@ def plugin_version():
     return version if isinstance(version, str) and VERSION.fullmatch(version) else None
 
 
+def set_keepalive(sock):
+    """Turn on TCP keepalive on the hook's connection (first probe after ``KEEPALIVE_S`` of silence, one every
+    ``KEEPALIVE_S`` after), so a NAT or proxy sees traffic on a round that is otherwise silent. Best effort,
+    option by option: a platform without one keeps the rest, and no failure ever breaks a hook."""
+    def option(level, name, value):
+        try:
+            sock.setsockopt(level, name, value)
+        except (OSError, AttributeError, ValueError):
+            pass
+
+    option(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+    idle = getattr(socket, "TCP_KEEPIDLE", None) or getattr(socket, "TCP_KEEPALIVE", None)  # Linux, macOS
+    if idle is not None:
+        option(socket.IPPROTO_TCP, idle, KEEPALIVE_S)
+    interval, count = getattr(socket, "TCP_KEEPINTVL", None), getattr(socket, "TCP_KEEPCNT", None)
+    if interval is not None:
+        option(socket.IPPROTO_TCP, interval, KEEPALIVE_S)
+    if count is not None:
+        option(socket.IPPROTO_TCP, count, 5)
+    vals = getattr(socket, "SIO_KEEPALIVE_VALS", None)  # Windows
+    if vals is not None:
+        try:
+            sock.ioctl(vals, (1, KEEPALIVE_S * 1000, KEEPALIVE_S * 1000))
+        except (OSError, AttributeError, ValueError):
+            pass
+
+
+class KeepaliveHTTPConnection(http.client.HTTPConnection):
+    def connect(self):
+        super().connect()
+        set_keepalive(self.sock)
+
+
+class KeepaliveHTTPSConnection(http.client.HTTPSConnection):
+    def connect(self):
+        super().connect()
+        set_keepalive(self.sock)
+
+
+class KeepaliveHTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(KeepaliveHTTPConnection, req)
+
+
+class KeepaliveHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(KeepaliveHTTPSConnection, req, context=self._context)
+
+
 def opener():
     """urllib's handlers without its redirect handler and with no proxy: a 3xx answer is a failure
     (``HTTPError``) and is never followed, and no ``http_proxy`` or ``https_proxy`` of the environment is used,
@@ -93,8 +150,8 @@ def opener():
     o = urllib.request.OpenerDirector()
     for handler in (
         urllib.request.ProxyHandler({}),
-        urllib.request.HTTPHandler(),
-        urllib.request.HTTPSHandler(),
+        KeepaliveHTTPHandler(),
+        KeepaliveHTTPSHandler(),
         urllib.request.HTTPDefaultErrorHandler(),
         urllib.request.HTTPErrorProcessor(),
     ):
@@ -139,9 +196,20 @@ def send(body, timeout, retry_stop=False):
         return None
 
 
+def round_s():
+    """The longest one round waits: ``ROUND_S``, or less when the environment says so (never more)."""
+    try:
+        return max(MIN_ROUND_S, min(ROUND_S, int(os.environ.get(ROUND_ENV, ROUND_S))))
+    except ValueError:
+        return ROUND_S
+
+
 def park(body):
-    """Wait at Stop for a message, within the hook's own time. A round cut short by a proxy is not an outage
-    (#838); only time the broker could not be reached counts toward giving up."""
+    """Wait at Stop for a message, within the hook's own time, in rounds of at most ``round_s()`` seconds: a
+    request that sends and receives nothing for longer is forgotten by a NAT or a proxy on the way (a wake
+    that filled a park after 2287 s never arrived). A round the broker ends with no message, after being held
+    for its time, starts the next at once; a message ends the wait. A round cut short by a proxy is not an
+    outage (#838); only time the broker could not be reached counts toward giving up."""
     stop_deadline = time.monotonic() + WAIT_S
     retry_deadline = None
     backoff = 1
@@ -150,8 +218,9 @@ def park(body):
         remaining = int(stop_deadline - began)
         if remaining < 10:
             return None
+        wait = min(round_s(), remaining)
         try:
-            return send({**body, "wait_s": remaining}, remaining + 10, retry_stop=True)
+            reply = send({**body, "wait_s": wait}, wait + 10, retry_stop=True)
         except OSError as err:
             now = time.monotonic()
             if now - began >= 10:
@@ -174,6 +243,12 @@ def park(body):
                 delay = min(delay, retry_deadline - now)
             time.sleep(min(delay, max(0, stop_deadline - now - 10)))
             backoff = min(backoff * 2, 60)
+            continue
+        retry_deadline, backoff = None, 1
+        held = time.monotonic() - began
+        if reply == {} and held >= wait - PARK_MARGIN_S - 2:
+            continue  # the round ran out with no message (its timeout's empty answer): the next one parks
+        return reply  # a message, or an answer that ended the park early (a pause, a newer Stop): the wait is over
 
 
 def short(value):
