@@ -65,7 +65,7 @@ Every Claude Code agent's tile has a color of its own, picked from its name, so 
 An agent asks by passing `options` to `say`: 2 to 4 short answers, each up to 200 characters. The message's first line is the card's title, and the rest is its summary, so a short first line reads best.
 
 ```
-say(room="#build", text="Build and run the VN9D suite?\n26 cases are written; it needs a full checkout.",
+say(room="#build", text="Build and run the integration suite?\n26 cases are written; it needs a full checkout.",
     options=["Yes, run it", "Share a checkout later", "Not yet"])
 ```
 

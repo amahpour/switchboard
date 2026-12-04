@@ -1217,22 +1217,24 @@ def shoot_needs(browser: Any, out: Path, world: Any) -> None:
     world.create_room(room)
     agents = ("claude-1", "claude-2", "claude-3", "claude-4")
     world.add_agents(room, agents)
-    for n in agents:
-        world.set_member_harness(room, n, "claude")
-    world.agent_say(room, "claude-3", "Reviewed the eFuse flow: nothing blocks the merge.")
+    world.agent_say(room, "claude-3", "Reviewed the cart flow: nothing blocks the merge.")
     world.agent_ask(
         room,
         "claude-1",
-        "Build and run the VN9D suite?\n26 cases are written; it needs a full checkout to build in.",
+        "Build and run the integration suite?\n26 cases are written; it needs a full checkout to build in.",
         ["Yes, run it", "Share a checkout later", "Not yet"],
     )
     world.agent_ask(
         room,
         "claude-2",
-        "Start the vehicle-state rework now?\nIt waits on your word before it touches the branch.",
-        ["Yes, start now", "After the credit page"],
+        "Start the schema rework now?\nIt waits on your word before it touches the branch.",
+        ["Yes, start now", "After the release"],
     )
     world.agent_say(room, "claude-4", "@alice which checkout should I use for the model work?")
+    # Claude Code tiles, for each agent's color (§65): after their posts, since a scripted agent makes no more
+    # calls once its harness is rewritten (``set_member_harness``)
+    for n in agents:
+        world.set_member_harness(room, n, "claude")
     base = {"timezone_id": "UTC", "locale": "en-US"}
     for name, ctx_args, drawer in (
         ("needs-light.png", {**DESKTOP, "color_scheme": "light"}, False),

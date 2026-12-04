@@ -291,7 +291,7 @@ def test_the_needs_view_shows_what_each_agent_needs_and_sends_answers_to_the_ask
     assert "row|devin-1" in opened["rows"]
     assert out["before"] == {"opts": ["Yes, run it", "Not yet"], "disabled": True}
     assert out["picked"] == {"pressed": ["true", "false"], "disabled": False}
-    assert out["answers"] == [{"message": 20, "option": 1}, {"message": 21, "text": "new_repo4"}]
+    assert out["answers"] == [{"message": 20, "option": 1}, {"message": 21, "text": "the spare checkout"}]
     assert out["note"].startswith("Wakes codex-1; the others see it at their next turn.")
     assert "show=from" in out["drawn"]["filter"] and "name=devin-1" in out["drawn"]["filter"]
     assert out["drawn"]["lines"] == ["22"]

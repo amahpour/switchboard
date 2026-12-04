@@ -686,12 +686,12 @@ const SCENARIOS = {
   async needs_view() {
     const { w, ws } = await buildRoom(MEMBERS);
     ws.deliver({ t: 'msg', room: '#build',
-      msg: chat(20, 'claude-1', 'Build and run the VN9D suite?\nIt needs a checkout.', { mentions: ['alice'] }) });
+      msg: chat(20, 'claude-1', 'Build and run the integration suite?\nIt needs a checkout.', { mentions: ['alice'] }) });
     ws.deliver({ t: 'msg', room: '#build',
       msg: chat(21, 'codex-1', '@alice which checkout should I use?', { harness: 'codex', mentions: ['alice'] }) });
     ws.deliver({ t: 'msg', room: '#build', msg: chat(22, 'devin-1', 'nothing unusual here', { harness: 'devin' }) });
     ws.deliver({ t: 'asks', room: '#build', asks: [{ id: 20, from: 'claude-1', host: '', options: ['Yes, run it', 'Not yet'],
-      state: 'open', at: TS + 20, answer_id: null, answered_by: null, text: 'Build and run the VN9D suite?\nIt needs a checkout.',
+      state: 'open', at: TS + 20, answer_id: null, answered_by: null, text: 'Build and run the integration suite?\nIt needs a checkout.',
       ts: TS + 20, mentions: ['alice'] }] });
     await settle();
     const count = { text: w.$('needs-count').textContent, hidden: w.$('needs-count').classList.contains('hidden'),
@@ -722,7 +722,7 @@ const SCENARIOS = {
     await settle();
     const codex = cards().find(function (c) { return c.dataset.agent === 'codex-1'; });
     const ta = findAll(codex, function (n) { return n.tag === 'textarea'; })[0];
-    ta.value = 'new_repo4';
+    ta.value = 'the spare checkout';
     ta.dispatch('input', {});
     click(sendOf(codex));
     await settle();

@@ -18,7 +18,7 @@ from ui_world import UIWorld
 
 pytestmark = pytest.mark.e2e
 
-QUESTION = "Build and run the VN9D suite?\nIt needs a full checkout."
+QUESTION = "Build and run the integration suite?\nIt needs a full checkout."
 OPTIONS = ["Yes, run it", "Not yet"]
 
 
@@ -77,7 +77,7 @@ def test_the_needs_view_shows_a_card_for_each_agent_that_needs_you(ui: UI) -> No
     expect(page.locator("#needs")).to_be_visible()
     expect(page.locator("#log")).to_be_hidden()
     expect(page.locator("#needs .needs-card")).to_have_count(2)
-    expect(card(page, "asker").locator(".nc-body")).to_contain_text("Build and run the VN9D suite?")
+    expect(card(page, "asker").locator(".nc-body")).to_contain_text("Build and run the integration suite?")
     expect(card(page, "asker").locator(".nc-opt")).to_have_text(OPTIONS)
     expect(card(page, "mentioner").locator(".nc-opt")).to_have_count(0)
     expect(card(page, "mentioner").locator("textarea")).to_be_visible()
@@ -101,7 +101,7 @@ def test_a_clicked_answer_and_a_typed_one_are_sent_and_the_cards_follow(ui: UI) 
     asker.locator(".nc-send").click()
     expect(asker.locator(".nc-answered")).to_contain_text("You answered")
     mentioner = card(page, "mentioner")
-    mentioner.locator("textarea").fill("new_repo4, after asker is done")
+    mentioner.locator("textarea").fill("the spare checkout, after asker is done")
     mentioner.locator(".nc-send").click()
     expect(card(page, "mentioner")).to_have_count(0)
     expect(page.locator("#needs-count")).to_be_hidden()
@@ -113,7 +113,7 @@ def test_a_clicked_answer_and_a_typed_one_are_sent_and_the_cards_follow(ui: UI) 
 
     got = ui.world.broker.on_loop(answers)
     assert ("@asker: option 1 of your ask.", ids["asker"]) in got, got
-    assert ("@mentioner new_repo4, after asker is done", ids["mentioner"]) in got, got
+    assert ("@mentioner the spare checkout, after asker is done", ids["mentioner"]) in got, got
 
 
 def test_an_agents_drawer_lists_its_own_messages_and_escape_closes_it(ui: UI) -> None:

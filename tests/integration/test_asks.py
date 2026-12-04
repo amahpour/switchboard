@@ -33,7 +33,7 @@ HOUR = 3600.0
 QUIET = Config(human_name="alice").with_delivery(
     quiet_s=HOUR, max_hold_s=HOUR, unaddressed_hold_s=HOUR, rate_limit_s=0.0
 )
-QUESTION = "Build and run the VN9D suite?\nIt needs a full checkout."
+QUESTION = "Build and run the integration suite?\nIt needs a full checkout."
 OPTIONS = ["Yes, run it", "Not yet"]
 
 
@@ -157,7 +157,7 @@ async def test_a_clicked_answer_wakes_the_asker_and_reaches_the_rest_as_chatter(
             "alice",
         )
         assert [(a["id"], a["state"]) for a in shown(broker)] == [(ask_id, "answered")]
-        await claude.say("#build", "Building in new_repo4.")
+        await claude.say("#build", "Building in the spare checkout.")
         assert shown(broker) == []
 
 
@@ -174,10 +174,12 @@ async def test_a_typed_answer_wakes_the_agents_it_mentions_too(broker: InProcBro
         await codex.join("#build", "codex-1")
         await bravo.join("#build", "bravo-1")
         ask_id = int((await claude.call("say", room="#build", text=QUESTION, options=OPTIONS))["posted_id"])
-        status, body = answer(broker, {"message": ask_id, "text": "Use new_repo4 after @codex-1 is done."})
+        status, body = answer(
+            broker, {"message": ask_id, "text": "Use the spare checkout after @codex-1 is done."}
+        )
         assert status == 200, body
         assert row(broker, "SELECT text FROM messages WHERE id=?", body["id"]) == (
-            "@claude-1 Use new_repo4 after @codex-1 is done.",
+            "@claude-1 Use the spare checkout after @codex-1 is done.",
         )
         assert classified(broker, "claude-1", body["id"]) == (2, 1)
         assert classified(broker, "codex-1", body["id"]) == (2, 1)
@@ -192,7 +194,7 @@ async def test_an_open_question_without_options_takes_a_typed_answer(broker: InP
         await codex.join("#build", "codex-1")
         q = int((await claude.say("#build", "@alice which checkout should I use?"))["posted_id"])
         assert answer(broker, {"message": q, "option": 1})[0] == 409
-        status, body = answer(broker, {"message": q, "text": "new_repo4"})
+        status, body = answer(broker, {"message": q, "text": "the spare checkout"})
         assert status == 200, body
         assert classified(broker, "claude-1", body["id"]) == (2, 1)
         assert classified(broker, "codex-1", body["id"]) == (0, 0)
