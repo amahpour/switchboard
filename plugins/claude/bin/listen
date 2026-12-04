@@ -15,8 +15,13 @@
 # it presents the listener key that bin/headers made for this Claude Code instead (docs/DESIGN.md §49.11):
 # a bearer for this one route, for one session. A resumed session's listener starts before the connection
 # has told the server about the key, so at SessionStart it waits up to a minute (SWITCHBOARD_LISTEN_GRACE_S) for
-# the key's file and, while the server answers unknown_key, asks again every second; a later Stop's listener
-# doesn't wait.
+# the key's file and, while the server answers unknown_key, asks again every second. A reconnect that never
+# reached the server (it was down or restarting) leaves a key the server never learned, so after every round the
+# server authenticated (200, 408, 409, 410) the listener keeps the key it presented in listener-keyok<n>-<pid>
+# (0600, written by a rename), and a round refused unknown_key tries that recorded key at once. When no key works,
+# a Stop's listener too asks again every second for up to a minute (the connection's own request may claim the
+# new key a moment later), then wakes the session once, saying to reconnect switchboard in Claude Code, and so does
+# SessionStart past its grace: a listener that stops without a word leaves the session deaf (#436).
 # Up to three switchboards (docs/DESIGN.md §49.18, #1082, #1121): "listen 2" and "listen 3" are the same listener for
 # the plugin's second and third slots (their SWITCHBOARD_URL_2 and _3 addresses, the "second agent token" and "third
 # agent token" settings, the switchboard-2 and switchboard-3 MCP entries). Each slot runs one listener, each its own
@@ -73,6 +78,8 @@ case $n in
      token=${CLAUDE_PLUGIN_OPTION_TOKEN:-${SWITCHBOARD_AGENT_TOKEN:-}}; word=first ;;
 esac
 keyname=listener-key$n-
+reconnect="/mcp, choose switchboard, then Reconnect, or Authenticate if it asks"
+[ -z "$n" ] || reconnect="/mcp, choose switchboard-$n, then Reconnect, or Authenticate if it asks"
 url=${url%/}
 [ -n "$url" ] || exit 0 # an unset slot starts nothing
 # with more than one switchboard, what wakes the session says which one it is: its address, with no scheme and no login
@@ -104,12 +111,22 @@ if [ -z "$token" ]; then
   [ -n "$dir" ] || exit 0
   keyfile="$dir/$keyname$owner"
 fi
-read_key() { # the key in the key file, if it holds one (sbl_ and 64 hex)
-  k=$(cat "$keyfile" 2>/dev/null)
+okfile=
+[ -z "$keyfile" ] || okfile="$dir/listener-keyok$n-$owner" # the last key the server accepted for this session
+read_key() { # the key in a key file ($1, else the newest key's), if it holds one (sbl_ and 64 hex)
+  k=$(cat "${1:-$keyfile}" 2>/dev/null)
   case $k in sbl_*) ;; *) return 1 ;; esac
   case ${k#sbl_} in '' | *[!0-9a-f]*) return 1 ;; esac
   [ "${#k}" -eq 68 ] || return 1
   printf '%s' "$k"
+}
+record_key() { # $1 is a key the server just accepted: keep it apart from the newest, by a rename (a planted link
+  # at the name is replaced, never followed), readable by the user only
+  [ "$(cat "$okfile" 2>/dev/null)" = "$1" ] && return 0
+  t=$(umask 077; mktemp "$dir/.listener-keyok.XXXXXX" 2>/dev/null) || return 0
+  chmod 600 "$t" 2>/dev/null
+  { printf '%s\n' "$1" >"$t" 2>/dev/null && mv -f "$t" "$okfile" 2>/dev/null; } || rm -f "$t"
+  return 0
 }
 flat() { # what the server said, on one line and cut short: $1 is the body's file
   tr '\r\n' '  ' <"$1" | cut -c1-300
@@ -177,13 +194,12 @@ notice_once() {
   printf '%s\n' "$2" >&2
   exit 2
 }
-unreachable_since=
-outage_limit=120
-while active; do
-  rounds=$((rounds + 1))
-  began=$(date +%s)
-  if [ -n "$keyfile" ]; then k=$(read_key) && token=$k; fi # a reconnect makes a new key: the newest one
-  printf 'header = "Authorization: Bearer %s"\n' "$token" |
+unknown_key() { # whether the server's last answer (in $body) says it doesn't know the key
+  case $(cat "$body") in *'"unknown_key"'*) return 0 ;; *) return 1 ;; esac
+}
+post_round() { # one request with the bearer $1: the status in $status ('' when nothing answered), the body in $body
+  : >"$body"
+  printf 'header = "Authorization: Bearer %s"\n' "$1" |
     curl -s --connect-timeout 10 --max-time $((round + 30)) -K - -o "$body" -w '%{http_code}' -X POST \
       -H "X-Switchboard-Session: $sid" -H "X-Switchboard-Wait: $round" -H "X-Switchboard-Again: $again" \
       -H "X-Switchboard-Resume-Idle: ${park_file:+1}" \
@@ -207,10 +223,35 @@ while active; do
     status= # an interrupted transfer can report HTTP 200 with an incomplete body
   fi
   kill "$watch" 2>/dev/null
+}
+unreachable_since=
+refused_since=
+outage_limit=120
+while active; do
+  rounds=$((rounds + 1))
+  began=$(date +%s)
+  if [ -n "$keyfile" ]; then k=$(read_key) && token=$k; fi # a reconnect makes a new key: the newest one
+  sent_again=$again
+  post_round "$token"
+  if [ -n "$keyfile" ] && [ "$status" = 401 ] && unknown_key && ok=$(read_key "$okfile") && [ "$ok" != "$token" ]; then
+    # the newest key never reached the server: the last one it accepted may still be good
+    keep=$(cat "$body")
+    post_round "$ok"
+    case $status in
+      401 | 403) status=401; printf '%s' "$keep" >"$body" ;; # no key works: the newest's refusal is the answer
+      *) token=$ok ;;
+    esac
+  fi
+  [ "$status" = 401 ] || refused_since=
+  case $status in
+    200 | 408 | 409 | 410) # the server knew the key (or the token): keep the key, and a later refusal is told again
+      [ -z "$keyfile" ] || record_key "$token"
+      [ -n "$dir" ] && rm -f "$dir/stopped$n-$sid" 2>/dev/null
+      ;;
+  esac
   # The broker has already acknowledged a wake by the time its text arrives.
   # A local hook may cancel the next park, but the completed wake still belongs to this session.
   if [ "$status" = 200 ]; then
-    [ -n "$dir" ] && rm -f "$dir/stopped$n-$sid" 2>/dev/null
     named "$body"
     exit 2
   fi
@@ -229,9 +270,6 @@ while active; do
       ;;
     408)
       unreachable_since=
-      if [ -n "$dir" ] && [ "$(cat "$dir/stopped$n-$sid" 2>/dev/null)" = unreachable ]; then
-        rm -f "$dir/stopped$n-$sid" 2>/dev/null
-      fi
       backoff=1; sleep 1
       ;;
     '' | 000 | 429 | 500 | 502 | 503 | 504)
@@ -262,17 +300,21 @@ while active; do
       case $said in *'"not_idle"'*) logline 409 "$said" ;; esac
       exit 0
       ;;
-    401) # with a key: not known yet is asked again, for a minute at SessionStart; any other refusal is told
+    401) # with a key: not known yet is asked again, for a minute; then, and for any other refusal, it is told
       if [ -n "$keyfile" ]; then
         case $said in
           *'"unknown_key"'*)
-            if [ "$event" = SessionStart ] && [ $(($(date +%s) - first)) -lt "$grace" ]; then
-              again=0 # not parked yet: this is still the first round
+            now=$(date +%s)
+            refused_since=${refused_since:-$now}
+            if [ $((now - refused_since)) -lt "$grace" ]; then
+              again=$sent_again # a first round stays one: not parked yet
               sleep 1
               continue
             fi
-            logline "$status" "$said" # a Stop's listener, or a key that is not coming: nothing to wake for
-            exit 0
+            logline "$status" "$said"
+            notice_once unknown_key "$tag The listener for this session stopped, so room messages can no longer wake \
+it while it is idle: switchboard didn't recognize its listener key. Reconnect switchboard in Claude Code \
+($reconnect). The listener starts again at the end of this session's next turn. Details: $dir/listen$n.log"
             ;;
         esac
       fi

@@ -33,7 +33,7 @@ from test_agent_plugins import (  # noqa: F401  (impl is a fixture)
     script_run,
 )
 from test_agents_http_wake import until
-from test_claude_plugin_signin import HASH_RE, HEADER, KEY, ME, run_headers
+from test_claude_plugin_signin import HASH_RE, HEADER, KEY, ME, OLD, UNKNOWN, ok_file, put_ok, run_headers
 
 TOKEN_1 = "sbat_" + "1" * 43
 TOKEN_2 = "sbat_" + "2" * 43
@@ -424,6 +424,72 @@ def test_each_slot_reports_session_start_and_end_to_its_own_server(tmp_path: Pat
         assert json.loads(stub.requests[0][3])["session_id"] == SESSION_1
 
 
+@pytest.mark.usefixtures("impl")
+@pytest.mark.parametrize("slot", [1, 2, 3])
+def test_each_slot_falls_back_to_its_own_recorded_key_and_tells_its_own_notice(
+    tmp_path: Path, slot: int
+) -> None:
+    """Each slot has its own newest key and its own recorded key (``listener-keyok<n>-<pid>``). With the
+    newest unknown, a slot's listener and its session report present that slot's recorded key, never another
+    slot's, and when no key of its own works the notice names its own entry (``switchboard-<n>``) and its
+    own log. Fails if a slot borrows another's recorded key, or tells another slot's way to reconnect."""
+    suffix = "" if slot == 1 else str(slot)
+    for name, newest, recorded in (("", KEY, OLD), ("2", KEY_2, KEY_3), ("3", KEY_3, KEY_2)):
+        (tmp_path / f"listener-key{name}-{ME}").write_text(newest + "\n")
+        put_ok(tmp_path, recorded, slot=name)
+    mine = {1: OLD, 2: KEY_3, 3: KEY_2}[slot]
+    others = {"first": ("http://127.0.0.1:9", ""), "second": ("http://127.0.0.1:9", "")}
+    for script, event in (("listen", "Stop"), ("session", "SessionEnd")):
+        stub = Stub([(401, UNKNOWN), (200, "woken")])
+        which = {1: "first", 2: "second", 3: "third"}[slot]
+        try:
+            r = run_script(script, slot, **{**others, which: (stub.url, "")}, event=event, data=tmp_path)
+        finally:
+            stub.close()
+        assert r.returncode == (2 if script == "listen" else 0), r
+        newest = {1: KEY, 2: KEY_2, 3: KEY_3}[slot]
+        assert sent(stub, "Authorization") == [f"Bearer {newest}", f"Bearer {mine}"], script
+    stub = Stub([(401, UNKNOWN)] * 50)
+    (tmp_path / f"stopped{suffix}-{SESSION_1}").unlink(missing_ok=True)
+    try:
+        r = run_script(
+            "listen",
+            slot,
+            **{**others, which: (stub.url, "")},
+            data=tmp_path,
+            stale={"SWITCHBOARD_LISTEN_GRACE_S": "1"},
+        )
+    finally:
+        stub.close()
+    assert r.returncode == 2, r
+    entry = "switchboard" if slot == 1 else f"switchboard-{slot}"
+    assert f"(/mcp, choose {entry}, then Reconnect, or Authenticate if it asks)" in r.stderr, r.stderr
+    assert f"listen{suffix}.log" in r.stderr
+    assert sent(stub, "Authorization")[:2] == [f"Bearer {newest}", f"Bearer {mine}"]
+
+
+@pytest.mark.usefixtures("impl")
+def test_a_slots_helper_clears_only_its_own_slots_recorded_keys(tmp_path: Path) -> None:
+    """The clean-up of gone Claude Codes' files removes a slot's ``listener-keyok<n>-<pid>`` of a process
+    that has gone, with that slot's key, and touches no other slot's recorded key. Fails if a slot's helper
+    removes another slot's recorded key (that slot's listener would lose its fallback), or leaves its own."""
+    gone = subprocess.Popen(["sleep", "0"])
+    gone.wait()
+    for slot in (1, 2, 3):
+        put_ok(tmp_path, OLD, owner=gone.pid, slot="" if slot == 1 else str(slot))
+    hash_of(run_slot_headers(tmp_path, 3))
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted(
+        [f"listener-keyok-{gone.pid}", f"listener-keyok2-{gone.pid}", key_file(3)]
+    )
+    hash_of(run_slot_headers(tmp_path, 2))
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted(
+        [f"listener-keyok-{gone.pid}", key_file(2), key_file(3)]
+    )
+    hash_of(run_slot_headers(tmp_path, 1))
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted(key_file(s) for s in (1, 2, 3))
+    assert not ok_file(tmp_path, gone.pid).exists()
+
+
 def run_slot_headers(data: Path, slot: int) -> subprocess.CompletedProcess[str]:
     """The helper as the entry of a slot starts it: the extra entries' command adds the slot (``sh``), or
     ``headers.ps1`` gets the slot as its second argument (``pwsh``, what ``headers.cmd`` passes)."""
@@ -508,7 +574,14 @@ def test_the_scripts_name_the_slots_files_apart_from_each_other() -> None:
         for one, two in zip(names[a], names[b], strict=True):
             assert not two.startswith(one) and not one.startswith(two)
     text = (CLAUDE_PLUGIN / "bin" / "listen").read_text()
-    for needle in ("listening$n-$sid", "stopped$n-$sid", "ended$n-$sid", "listen$n.log", "listener-key$n-"):
+    for needle in (
+        "listening$n-$sid",
+        "stopped$n-$sid",
+        "ended$n-$sid",
+        "listen$n.log",
+        "listener-key$n-",
+        "listener-keyok$n-",
+    ):
         assert needle in text, needle
     assert re.search(r"^case \$\{1:-\} in 2\) n=2 ;; 3\) n=3 ;; \*\) n= ;; esac", text, re.M)
 

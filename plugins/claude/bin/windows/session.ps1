@@ -11,6 +11,8 @@
 # bin/headers.cmd made for this Claude Code (docs/DESIGN.md section 49.11), once and with no waiting: a
 # SessionStart can come before the connection has told the server about the key, and the listener
 # (listen.ps1), which does wait for it, reports the session then; the server takes a key for one session only.
+# When the server doesn't know the newest key (a reconnect that never reached it), it presents the last key the
+# server accepted, which the listener keeps in listener-keyok<n>-<pid> (section 49.11), once, at once.
 # It runs under Windows PowerShell 5.1, which ships with Windows, and under PowerShell 7. Keep this
 # file ASCII: 5.1 reads a file without a byte-order mark as ANSI.
 $ErrorActionPreference = 'Stop'
@@ -46,20 +48,28 @@ if ($args.Count -gt 0 -and $args[0] -ceq '2') {
 }
 if ($url -and $url.EndsWith('/')) { $url = $url.Substring(0, $url.Length - 1) }
 if (-not $url) { exit 0 }
-if (-not $token) { # no typed token: the key bin/headers.cmd made for this Claude Code, in the plugin's data folder
-    $profile_dir = [Environment]::GetFolderPath('UserProfile')
-    $dir = First $env:CLAUDE_PLUGIN_DATA $(if ($profile_dir) { Join-Path (Join-Path $profile_dir '.cache') 'switchboard' })
-    if (-not $dir -or $env:CLAUDE_PID -cnotmatch '^[0-9]{1,9}\z') { exit 0 }
+function ReadKey([string]$path) { # the key in a key file, if it holds one (sbl_ and 64 hex), else ''
     try {
         # shared for reading, writing and deleting, so the helper can replace the file while this reads it
-        $fs = [IO.File]::Open((Join-Path $dir "$keyname$env:CLAUDE_PID"), [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+        $fs = [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
         try {
             $buffer = New-Object byte[] 256
             $text = [Text.Encoding]::ASCII.GetString($buffer, 0, $fs.Read($buffer, 0, 256)).Trim()
         } finally { $fs.Dispose() }
-    } catch { exit 0 }
-    if ($text -cnotmatch '^sbl_[0-9a-f]{64}\z') { exit 0 }
+        if ($text -cmatch '^sbl_[0-9a-f]{64}\z') { $text } else { '' }
+    } catch { '' }
+}
+$ok = '' # the last key the server accepted, tried when it doesn't know the newest
+if (-not $token) { # no typed token: the key bin/headers.cmd made for this Claude Code, in the plugin's data folder
+    $profile_dir = [Environment]::GetFolderPath('UserProfile')
+    $dir = First $env:CLAUDE_PLUGIN_DATA $(if ($profile_dir) { Join-Path (Join-Path $profile_dir '.cache') 'switchboard' })
+    if (-not $dir -or $env:CLAUDE_PID -cnotmatch '^[0-9]{1,9}\z') { exit 0 }
+    $text = ReadKey (Join-Path $dir "$keyname$env:CLAUDE_PID")
+    if (-not $text) { exit 0 }
     $token = $text
+    $okName = ($keyname -replace '^listener-key', 'listener-keyok') + $env:CLAUDE_PID
+    $ok = ReadKey (Join-Path $dir $okName)
+    if ($ok -ceq $text) { $ok = '' }
 }
 $body = '{{"event": "{0}", "session_id": "{1}", "source": "{2}", "reason": "{3}", "permission_mode": "{4}"}}' -f
     $event, $sid, (Plain 'source'), (Plain 'reason'), (Plain 'permission_mode')
@@ -76,13 +86,23 @@ $handler = New-Object Net.Http.HttpClientHandler
 $handler.AllowAutoRedirect = $false # a redirect would carry the token to wherever it points; curl doesn't follow one either
 $client = New-Object Net.Http.HttpClient $handler
 $client.Timeout = [TimeSpan]::FromSeconds($limit)
-$req = New-Object Net.Http.HttpRequestMessage ([Net.Http.HttpMethod]::Post), "$url/mcp/session"
-[void]$req.Headers.TryAddWithoutValidation('Authorization', "Bearer $token")
-[void]$req.Headers.TryAddWithoutValidation('User-Agent', 'switchboard-claude-plugin')
-$req.Headers.ExpectContinue = $false
-$req.Content = New-Object Net.Http.StringContent $body, (New-Object Text.UTF8Encoding $false), 'application/json'
+$override = '' # the recorded key, while it is being tried in place of the newest
+function Post { # the response; a refused or failed request is an exit 0 in the caller
+    $req = New-Object Net.Http.HttpRequestMessage ([Net.Http.HttpMethod]::Post), "$url/mcp/session"
+    $auth = "Bearer $token"
+    if ($override) { $auth = "Bearer $override" }
+    [void]$req.Headers.TryAddWithoutValidation('Authorization', $auth)
+    [void]$req.Headers.TryAddWithoutValidation('User-Agent', 'switchboard-claude-plugin')
+    $req.Headers.ExpectContinue = $false
+    $req.Content = New-Object Net.Http.StringContent $body, (New-Object Text.UTF8Encoding $false), 'application/json'
+    $client.SendAsync($req).Result
+}
 try {
-    $res = $client.SendAsync($req).Result
+    $res = Post
+    if ($ok -and [int]$res.StatusCode -eq 401 -and $res.Content.ReadAsStringAsync().Result.Contains('"unknown_key"')) {
+        $override = $ok
+        $res = Post
+    }
     if (-not $res.IsSuccessStatusCode) { exit 0 }
     $out = $res.Content.ReadAsByteArrayAsync().Result
 } catch { exit 0 }
