@@ -146,6 +146,7 @@ async def test_the_relay_joins_goes_live_wakes_the_named_agent_speaks_and_leaves
     w = world
     claude, codex = await hosting(w)
     run: Run | None = None
+    claude_waiting: asyncio.Future[dict[str, Any]] | None = None
     try:
         run = Run(w, joinly)
         await until(live(w), what="the call to go live")
@@ -197,6 +198,11 @@ async def test_the_relay_joins_goes_live_wakes_the_named_agent_speaks_and_leaves
     finally:
         if run is not None and not run.task.done():
             run.task.cancel()
+        if claude_waiting is not None and not claude_waiting.done():
+            # claude-1's wait() holds a thread of the loop's executor, and closing the loop waits for that
+            # thread: leaving ends the wait now rather than when the broker times it out, 15 s on (#1118)
+            await claude.leave("#build")
+            await asyncio.wait_for(claude_waiting, 10)
         await claude.close()
         await codex.close()
 

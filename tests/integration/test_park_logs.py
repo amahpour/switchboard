@@ -190,6 +190,7 @@ def test_a_park_whose_task_ends_with_no_closed_sink_logs_no_close(
 
     b, stop, sid = end_of_held_park(joined, caplog)
     assert b.loop is not None
+    held = b.on_loop(lambda: b.state.runner.futures[sid])  # the held Stop's, which the second park replaces
     task = asyncio.run_coroutine_threadsafe(
         b.state.agents._park(SimpleNamespace(id=987654), sid, []),  # type: ignore[arg-type]
         b.loop,
@@ -198,8 +199,13 @@ def test_a_park_whose_task_ends_with_no_closed_sink_logs_no_close(
     task.cancel()
     wait_for(lambda: park_lines(caplog, "end"), 10, what="the park's end line")
     assert "no-close" in park_lines(caplog, "end")[0], lines(caplog)
-    # the first hook's future was replaced by the second park's: it ends with the broker, not here
+    # the first hook's future was replaced by the second park's: nothing but the broker's stop would end it
     assert stop.thread.is_alive()
+    # So give it its future back and end it as a person would: left held, it kept the broker's stop draining
+    # for its full 8 s before the stop cancelled it (#1118)
+    b.on_loop(lambda: b.state.runner.futures.__setitem__(sid, held))
+    assert b.call("human.command", {"room": "#build", "text": "/pause"})
+    stop.result()
 
 
 def test_a_log_call_that_raises_never_breaks_the_park_or_the_stop_s_answer(
