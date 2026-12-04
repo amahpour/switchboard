@@ -18,10 +18,13 @@
 # second. A reconnect that never reached the server (it was down or restarting) leaves a key the server never
 # learned, so after every round the server authenticated (200, 408, 409, 410) the listener keeps the key it
 # presented in listener-keyok<n>-<pid> (only the user can read it, written by a rename), and a round refused
-# unknown_key tries that recorded key at once. When no key works, a Stop's listener too asks again every second for
-# up to a minute (the connection's own request may claim the new key a moment later), then wakes the session once,
-# saying to reconnect switchboard in Claude Code, and so does SessionStart past its grace: a listener that stops
-# without a word leaves the session deaf (#436).
+# unknown_key tries that recorded key at once. When no key works and there is a recorded key, a Stop's listener too
+# asks again every second for up to a minute (the connection's own request may claim the new key a moment later),
+# then wakes the session once, saying to reconnect switchboard in Claude Code, and so does SessionStart past its
+# grace: a listener that stops without a word leaves the session deaf (#436). With no recorded key (this Claude Code
+# never had a key the server accepted, as when its person never signed in) nothing wakes the session: a Stop's
+# listener ends at once and SessionStart's after its minute, each with a line in listen.log, since a wake would
+# start a turn in a session nobody asked to be reachable.
 # Up to three switchboards (docs/DESIGN.md section 49.18, #1082, #1121): "listen 2" and "listen 3" are the same
 # listener for the plugin's second and third slots (their SWITCHBOARD_URL_2 and _3 addresses, the second and third
 # agent token settings, the switchboard-2 and switchboard-3 MCP entries): one listener per slot, each its own hook,
@@ -277,14 +280,15 @@ while (Alive) {
     $rounds++
     $began = Get-Date
     if ($keyfile) { $newest = ReadKey; if ($newest) { $token = $newest } } # a reconnect makes a new key: the newest one
+    $recorded = '' # the last key the server accepted from this Claude Code, if it ever accepted one
+    if ($keyfile) { $recorded = ReadKey $okfile }
     $sentAgain = $again
     $answer = Round $again
     if ($null -eq $answer) { exit 0 }
     $answerKey = $sentKey
-    if ($keyfile -and $answer.Status -ceq '401' -and $utf8.GetString([byte[]]$answer.Body).Contains('"unknown_key"')) {
+    if ($recorded -and $answer.Status -ceq '401' -and $utf8.GetString([byte[]]$answer.Body).Contains('"unknown_key"')) {
         # the newest key never reached the server: the last one it accepted may still be good
-        $recorded = ReadKey $okfile
-        if ($recorded -and $recorded -cne $answerKey) {
+        if ($recorded -cne $answerKey) {
             $fallback = $recorded
             $second = Round $again
             $fallback = ''
@@ -352,13 +356,17 @@ while (Alive) {
         }
         '401' { # with a key: not known yet is asked again, for a minute; then, and for any other refusal, it is told
             if ($keyfile -and $said.Contains('"unknown_key"')) {
+                # With no recorded key this Claude Code never had a key the server accepted (its person may never
+                # have signed in), so it stays as it was: SessionStart asks for its minute, a Stop ends at once, and
+                # neither wakes the session, since that would start a turn in a session nobody asked to be reachable.
                 $now = Get-Date
                 if ($null -eq $refusedSince) { $refusedSince = $now }
-                if (($now - $refusedSince).TotalSeconds -lt $grace) {
+                if (($recorded -or $event -ceq 'SessionStart') -and ($now - $refusedSince).TotalSeconds -lt $grace) {
                     $again = $sentAgain # a first round stays one: not parked yet
                     Start-Sleep -Seconds 1
                 } else {
                     LogLine $status $said
+                    if (-not $recorded) { exit 0 }
                     NoticeOnce 'unknown_key' ("$tag The listener for this session stopped, so room messages can no longer wake it while it is idle: switchboard didn't recognize its listener key. Reconnect switchboard in Claude Code ($reconnect). The listener starts again at the end of this session's next turn. Details: " + (Join-Path $dir "listen$n.log"))
                 }
             } else { Stopped }

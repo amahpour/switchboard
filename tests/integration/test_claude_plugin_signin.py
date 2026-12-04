@@ -551,18 +551,51 @@ def test_a_listener_at_session_start_asks_again_while_the_server_doesnt_know_the
 
 
 @pytest.mark.usefixtures("impl")
+def test_a_listener_gives_up_quietly_on_a_key_the_server_never_learns(tmp_path: Path) -> None:
+    """A person who never signed in has a key the server never hears of. At SessionStart the listener asks
+    again for the grace it has (here 2 s, a minute in the plugin), then ends: logged, and no wake, because
+    nobody asked this session to be woken, and a wake would start a turn in a session that did nothing.
+    A Stop's listener doesn't ask twice. Fails if it wakes the model, never ends, or leaves no line."""
+    data = tmp_path / "data"
+    put_key(data)
+    stub = Stub([(401, UNKNOWN)] * 50)
+    try:
+        r = run_listen(
+            None,
+            NO_TOKEN,
+            SESSION_1,
+            url=stub.url,
+            data=data,
+            event="SessionStart",
+            source="startup",
+            grace_s=2,
+        )
+        assert (r.returncode, r.stderr) == (0, ""), r
+        assert 2 <= len(stub.requests) < 10
+        [line] = listen_log(data)
+        assert "status=401" in line and "unknown_key" in line, line
+        stub.requests.clear()
+        r = run_listen(None, NO_TOKEN, SESSION_1, url=stub.url, data=data)  # a Stop's
+        assert (r.returncode, r.stderr, len(stub.requests)) == (0, "", 1), r
+    finally:
+        stub.close()
+
+
+@pytest.mark.usefixtures("impl")
 @pytest.mark.parametrize("event,source", [("SessionStart", "startup"), ("Stop", "")])
 def test_a_listener_that_no_key_works_for_asks_for_a_minute_then_wakes_the_session_once(
     tmp_path: Path, event: str, source: str
 ) -> None:
-    """The server never learned the key (a reconnect that never reached it) and there is no recorded key.
-    A Stop's listener as much as a SessionStart's asks again every second for the grace it has (here 2 s, a
-    minute in the plugin: the connection's own request may claim the key a moment later), then wakes the
-    session once, in a notice that says switchboard didn't recognize the key and to reconnect it in
-    Claude Code; the same refusal at the next one is logged and quiet. Fails if the session goes deaf without
-    a word (#436: the 3-day sweep then removed such sessions from their rooms), or is woken at every Stop."""
+    """This Claude Code had a key the server accepted (it is recorded), and the server no longer knows it
+    (it aged out, or the server lost it), so no key works. A Stop's listener as much as a SessionStart's asks
+    again every second for the grace it has (here 2 s, a minute in the plugin: the connection's own request
+    may claim a new key a moment later), then wakes the session once, in a notice that says switchboard
+    didn't recognize the key and to reconnect it in Claude Code; the same refusal at the next one is logged
+    and quiet. Fails if the session goes deaf without a word (#436: the 3-day sweep then removed such
+    sessions from their rooms), or is woken at every Stop."""
     data = tmp_path / "data"
     put_key(data)
+    put_ok(data, KEY)
     stub = Stub([(401, UNKNOWN)] * 50)
     try:
         r = run_listen(
@@ -608,10 +641,12 @@ def test_a_recorded_key_the_server_refuses_too_is_no_key_that_works(tmp_path: Pa
 def test_the_notice_is_told_again_after_an_authenticated_round(tmp_path: Path) -> None:
     """The once-only marker is cleared by any round the server authenticated, not only by a wake, so a later
     outage is told too: refusal (told), the same refusal (quiet), a round the server answered (here 409),
-    the refusal (told again). Fails if the marker outlives a working listener, which would leave the next
-    outage silent, or isn't there to keep the same refusal from waking the session at every Stop."""
+    the refusal (told again), for a Claude Code that had a working key (it is recorded). Fails if the marker
+    outlives a working listener, which would leave the next outage silent, or isn't there to keep the same
+    refusal from waking the session at every Stop."""
     data = tmp_path / "data"
     put_key(data)
+    put_ok(data, KEY)
     results = []
     for answer in (UNKNOWN, UNKNOWN, None, UNKNOWN):
         stub = Stub([(401, UNKNOWN)] * 20 if answer else [(409, "")])
