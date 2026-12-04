@@ -5,9 +5,12 @@
     uv run python docs/media/ui_shots.py --out /tmp/shots --only quiet   # one set of pictures
     uv run python docs/media/ui_shots.py --out /tmp/shots --only claim_board
     uv run python docs/media/ui_shots.py --out /tmp/shots --traces /tmp/traces  # a trace of a shot that fails
+    uv run python docs/media/ui_shots.py --out /tmp/shots --part 1/2   # half of a full run, worlds of its own
 
-Run by hand (and by CI's ``screenshots`` job, into a temp dir it uploads, with ``--traces`` beside it, #1001),
-never by pytest: it is not under tests/ and nothing imports it. It needs Playwright's Chromium, once per machine::
+Run by hand (and by CI's ``screenshots`` job, into a temp dir it uploads, with ``--traces`` beside it, #1001,
+as two halves side by side, ``--part``), never by pytest: it is not under tests/, and a unit test loads it
+only to check how a full run splits in half (``tests/unit/test_ui_shots_parts.py``). It needs Playwright's
+Chromium, once per machine::
 
     uv run playwright install chromium          # add --with-deps on a bare Linux box
 
@@ -5791,6 +5794,85 @@ ONLY: dict[str, Any] = {
     "routine_wake": shoot_routine_wake,
 }
 
+# A full run, in order: each shot with the worlds it is given. "world" is the seeded desktop world (UIWorld);
+# every other name is a hosted broker of its own (HostedWorld). Within the desktop world the order matters: a
+# shot that makes a room of its own comes after the shots whose sidebar it would otherwise show up in.
+FULL_RUN: list[tuple[tuple[str, ...], Any]] = [
+    (("world",), shoot),
+    (("world",), shoot_board),
+    (("world",), shoot_review_card),
+    (("world",), shoot_review_abstain),
+    (("world",), shoot_contest_flow),
+    (("world",), shoot_board_tabs),
+    (("world",), shoot_outdated_board),
+    (("world",), shoot_icon_theme),
+    (("world",), shoot_gitlab_lines),
+    (("world",), shoot_claims),
+    (("world",), shoot_proof_board),
+    (("world",), shoot_handoff_board),
+    (("world",), shoot_mentions),
+    (("world",), shoot_mention_highlight),
+    (("world",), shoot_broadcast_popover),
+    (("world",), shoot_broadcast_mention),
+    (("world",), shoot_humans_popover),
+    (("world",), shoot_humans_mention),
+    (("world",), shoot_claude_avatar),
+    (("world",), shoot_offline),
+    # its two rooms' unread backlog would otherwise show up (unread is recomputed per page load) in
+    # shoot_offline's sidebar too
+    (("world",), shoot_room_badges),
+    (("world",), shoot_focus_mode),
+    (("world",), shoot_wake_settings),
+    (("world",), shoot_room_rename),
+    (("world",), shoot_settings_tabs),
+    (("world",), shoot_agent_icons),
+    (("world",), shoot_settings_agents),
+    (("world",), shoot_connect_codex),
+    (("world",), shoot_connect_opencode),
+    (("world", "consent"), shoot_oauth_consent),  # an admin whose check has run out (#386)
+    (("world",), shoot_confirmed_check),  # rooms of its own, so after the others
+    (("world",), shoot_approval),
+    (("world",), shoot_opencode_avatar),  # a room of its own, so after the others
+    (("world",), shoot_opencode_upload),  # in that room, so right after
+    (("world",), shoot_link_card),  # a room of its own, after the others
+    (("world",), shoot_quiet),  # quiets a #build agent for a moment
+    (("world",), shoot_claim_board),  # a room of its own, after that
+    (("world",), shoot_not_connected),  # a room of its own too
+    (("world",), shoot_notifications),  # Settings only
+    (("hosted",), shoot_hosted),
+    (("weak",), shoot_common_password),
+    (("people",), shoot_mention_people),  # alice, bob and carol, for mentioning a person (#418)
+    (("names",), shoot_real_names),  # alice and bob, shown by their real names (#563)
+    (("admin_names",), shoot_admin_names),  # the admin sets a person's names from their card (#566)
+    (("admins",), shoot_admins),  # an Owner badge, an Admin badge and Make admin (#569)
+    (("backups",), shoot_backups),  # background admin backup (#688)
+    (("owners",), shoot_agent_owner),  # alice, bob and an agent each, for whose an agent is (#496)
+]
+
+# CI's screenshots job runs a full run as two halves side by side (`--part 1/2`, `--part 2/2`), each in worlds
+# of its own, so the job takes about half as long (#1118). The second half starts at this shot, where the
+# halves take about the same time: 88 and 86 seconds side by side on one machine, where a full run took 163.
+# Its desktop world is a fresh one: a shot in it shows a sidebar without the rooms the first half's shots
+# made, so the docs' pictures come from a full run.
+SECOND_HALF = shoot_settings_tabs
+PARTS = ("1/2", "2/2")
+
+
+def shots_for(part: str | None) -> list[tuple[tuple[str, ...], Any]]:
+    """The shots of a full run (``part`` None), or of one half of it, in the full run's order."""
+    if part is None:
+        return list(FULL_RUN)
+    if part not in PARTS:
+        raise ValueError(f"--part is one of {', '.join(PARTS)}, not {part!r}")
+    cut = next(i for i, (_, fn) in enumerate(FULL_RUN) if fn is SECOND_HALF)
+    return FULL_RUN[:cut] if part == PARTS[0] else FULL_RUN[cut:]
+
+
+def worlds_for(shots: list[tuple[tuple[str, ...], Any]]) -> list[str]:
+    """The worlds these shots are given, each once, in the order they are first needed: a half starts only
+    its own."""
+    return list(dict.fromkeys(name for needs, _ in shots for name in needs))
+
 
 # -------------------------------------------------------------------- main
 def traced(browser: Any, args: argparse.Namespace) -> Any:
@@ -5836,98 +5918,26 @@ def run(args: argparse.Namespace, pw: Any) -> None:
         return
     out = Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
-    world = UIWorld(keep=args.keep)
-    hosted = HostedWorld(keep=args.keep)
-    weak = HostedWorld(keep=args.keep)
-    people = HostedWorld(keep=args.keep)  # alice, bob and carol, for mentioning a person (#418)
-    consent = HostedWorld(keep=args.keep)  # an admin whose check has run out, for the consent page (#386)
-    owners = HostedWorld(keep=args.keep)  # alice, bob and an agent each, for whose an agent is (#496)
-    names = HostedWorld(keep=args.keep)  # alice and bob, shown by their real names (#563)
-    admin_names = HostedWorld(keep=args.keep)  # the admin sets a person's names from their card (#566)
-    backups = HostedWorld(keep=args.keep)  # background admin backup, #688
-    admins = HostedWorld(keep=args.keep)  # an Owner badge, an Admin badge and Make admin (#569)
+    shots = shots_for(args.part)
+    worlds = {
+        n: UIWorld(keep=args.keep) if n == "world" else HostedWorld(keep=args.keep) for n in worlds_for(shots)
+    }
     try:
-        world.start()
-        hosted.start()
-        weak.start()
-        people.start()
-        consent.start()
-        owners.start()
-        names.start()
-        admin_names.start()
-        admins.start()
-        backups.start()
+        for w in worlds.values():
+            w.start()
         env = {**os.environ, "TZ": "UTC", "HOME": REAL_HOME or os.environ["HOME"]}
         browser = traced(pw.chromium.launch(executable_path=args.chrome or None, env=env), args)
         try:
-            shoot(browser, out, world)
-            shoot_board(browser, out, world)
-            shoot_review_card(browser, out, world)
-            shoot_review_abstain(browser, out, world)
-            shoot_contest_flow(browser, out, world)
-            shoot_board_tabs(browser, out, world)
-            shoot_outdated_board(browser, out, world)
-            shoot_icon_theme(browser, out, world)
-            shoot_gitlab_lines(browser, out, world)
-            shoot_claims(browser, out, world)
-            shoot_proof_board(browser, out, world)
-            shoot_handoff_board(browser, out, world)
-            shoot_mentions(browser, out, world)
-            shoot_mention_highlight(browser, out, world)
-            shoot_broadcast_popover(browser, out, world)
-            shoot_broadcast_mention(browser, out, world)
-            shoot_humans_popover(browser, out, world)
-            shoot_humans_mention(browser, out, world)
-            shoot_claude_avatar(browser, out, world)
-            shoot_offline(browser, out, world)
-            # last of this world's shots: its two rooms' unread backlog would otherwise show up
-            # (unread is recomputed per page load) in shoot_offline's sidebar too
-            shoot_room_badges(browser, out, world)
-            shoot_focus_mode(browser, out, world)
-            shoot_wake_settings(browser, out, world)
-            shoot_room_rename(browser, out, world)
-            shoot_settings_tabs(browser, out, world)
-            shoot_agent_icons(browser, out, world)
-            shoot_settings_agents(browser, out, world)
-            shoot_connect_codex(browser, out, world)
-            shoot_connect_opencode(browser, out, world)
-            shoot_oauth_consent(browser, out, world, consent)
-            shoot_confirmed_check(browser, out, world)  # rooms of its own, so last in this world
-            shoot_approval(browser, out, world)
-            shoot_opencode_avatar(browser, out, world)  # a room of its own, so after the others
-            shoot_opencode_upload(browser, out, world)  # in that room, so right after
-            shoot_link_card(browser, out, world)  # a room of its own, after the others
-            shoot_quiet(browser, out, world)  # quiets a #build agent for a moment: last in this world
-            shoot_claim_board(browser, out, world)  # a room of its own, after that
-            shoot_not_connected(browser, out, world)  # a room of its own too
-            shoot_notifications(browser, out, world)  # Settings only
-            shoot_hosted(browser, out, hosted)
-            shoot_common_password(browser, out, weak)
-            shoot_mention_people(browser, out, people)
-            shoot_real_names(browser, out, names)
-            shoot_admin_names(browser, out, admin_names)
-            shoot_admins(browser, out, admins)
-            shoot_backups(browser, out, backups)
-            shoot_agent_owner(browser, out, owners)
+            for needs, fn in shots:
+                fn(browser, out, *(worlds[n] for n in needs))
         finally:
             browser.close()
     finally:
-        names.stop()
-        admin_names.stop()
-        admins.stop()
-        backups.stop()
-        owners.stop()
-        consent.stop()
-        people.stop()
-        weak.stop()
-        hosted.stop()
-        world.stop()
+        for w in reversed(worlds.values()):
+            w.stop()
         if args.keep:
-            print(
-                f"kept: {world.home} {world.home2} {hosted.home} {weak.home} {people.home}"
-                f" {owners.home} {names.home} {admin_names.home} {admins.home} {backups.home}",
-                file=sys.stderr,
-            )
+            homes = [f"{w.home} {w.home2}" if n == "world" else str(w.home) for n, w in worlds.items()]
+            print(f"kept: {' '.join(homes)}", file=sys.stderr)
 
 
 def main() -> None:
@@ -5941,7 +5951,14 @@ def main() -> None:
     ap.add_argument(
         "--traces", help="keep a Playwright trace of each shot that fails, in this directory (#1001)"
     )
+    ap.add_argument(
+        "--part",
+        choices=PARTS,
+        help="shoot one half of a full run, in worlds of its own (CI runs both side by side, #1118)",
+    )
     args = ap.parse_args()
+    if args.only and args.part:
+        ap.error("--only and --part: one or the other")
     from playwright.sync_api import sync_playwright
 
     # Playwright's driver starts before HOME moves: it finds its downloaded browsers under the
