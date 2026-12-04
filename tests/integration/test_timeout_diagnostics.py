@@ -24,10 +24,16 @@ pytest_plugins = ["pytester"]
 def test_the_broker_threads_stacks_name_where_the_loop_is(broker: InProcBroker) -> None:
     """A running in-process broker's thread shows its event loop's wait (``select``/``run_forever``), and a
     thread that is not the broker's is left out. Fails if the stacks are empty or take every thread."""
-    text = broker_thread_stacks()
+    release = threading.Event()
+    other = threading.Thread(target=release.wait, name="not-the-broker", daemon=True)
+    other.start()  # alive while the stacks are taken, or leaving it out proves nothing
+    try:
+        text = broker_thread_stacks()
+    finally:
+        release.set()
+        other.join(10)
     assert "thread yk-broker" in text and "run_forever" in text, text
-    other = threading.Thread(target=lambda: None, name="not-the-broker")
-    assert "not-the-broker" not in text and other.name not in text
+    assert "not-the-broker" not in text, text
 
 
 def test_a_timeout_against_a_broker_gets_its_threads_in_the_report(
@@ -47,7 +53,9 @@ def test_a_timeout_against_a_broker_gets_its_threads_in_the_report(
         "def test_plain():\n"
         "    assert False\n"
     )
-    result = pytester.runpytest_inprocess("-p", "no:cacheprovider", "-p", "no:playwright", plugins=[hooks])
+    result = pytester.runpytest_inprocess(
+        "-p", "no:cacheprovider", "-p", "no:playwright", "-p", "no:asyncio", plugins=[hooks]
+    )  # the nested run reads none of the repository's settings, so no plugin that needs them
     out = result.stdout.str()
     assert out.count("in-process broker threads at the timeout") == 1, out
     assert "thread yk-broker" in out, out
