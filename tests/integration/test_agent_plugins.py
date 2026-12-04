@@ -550,11 +550,13 @@ def run_listen(
     grace_s: int | None = None,
     attended: str | None = None,
     notification_type: str = "",
+    capture: Path | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """``bin/listen`` as Claude Code runs it at Stop or SessionStart: the hook's input on stdin,
     the plugin's settings in ``CLAUDE_PLUGIN_OPTION_*``, and Claude Code's own pid in
     ``CLAUDE_PID`` (here the test's, or ``owner``). ``round_s`` shortens a round. The test's
-    timeout is a safety net."""
+    timeout is a safety net. With ``capture`` (a folder), its output goes to files there as it is
+    written, so a test that gives up waiting can say what the listener had printed (``park_report``)."""
     env = {
         "PATH": os.environ["PATH"],
         "CLAUDE_PLUGIN_OPTION_SERVER_URL": url or (b.base if b else ""),
@@ -585,10 +587,49 @@ def run_listen(
     )
     argv, throwaway = script_run("listen", env)
     try:
-        return subprocess.run(argv, input=stop, env=env, capture_output=True, text=True, timeout=60)
+        if capture is None:
+            return subprocess.run(argv, input=stop, env=env, capture_output=True, text=True, timeout=60)
+        with open(capture / LISTEN_OUT, "w") as out, open(capture / LISTEN_ERR, "w") as err:
+            r = subprocess.run(argv, input=stop, env=env, stdout=out, stderr=err, text=True, timeout=60)
+        return subprocess.CompletedProcess(
+            r.args, r.returncode, (capture / LISTEN_OUT).read_text(), (capture / LISTEN_ERR).read_text()
+        )
     finally:
         if throwaway is not None:
             shutil.rmtree(throwaway, ignore_errors=True)
+
+
+LISTEN_OUT, LISTEN_ERR = "listen.out", "listen.err"
+
+
+def park_report(b: InProcBroker, name: str, capture: Path) -> str:
+    """What a wait for a listener's park should say when it gives up: the member as the broker has it (its
+    status, and whether and why it is parked) and what the listener had printed so far."""
+
+    def so_far(f: str) -> str:
+        try:
+            return (capture / f).read_text(errors="replace") or "(nothing)"
+        except OSError:
+            return "(not started)"
+
+    try:
+        member = row(b, name)
+        keys = ("status", "parked", "parked_reason", "listen", "queued", "inflight", "away", "plugin_state")
+        seen = ", ".join(f"{k}={member.get(k)!r}" for k in keys)
+    except Exception as e:  # the report must never hide the failure it describes
+        seen = f"(could not read the member: {e!r})"
+    return (
+        f"{name} never parked. The broker has: {seen}\n"
+        f"listener stdout so far: {so_far(LISTEN_OUT)}\nlistener stderr so far: {so_far(LISTEN_ERR)}"
+    )
+
+
+def until_parked(b: InProcBroker, pid: int, name: str, capture: Path, timeout: float = 30) -> None:
+    """``until(parked)``, and when it gives up, a failure that says what it last saw (``park_report``)."""
+    try:
+        until(lambda: parked(b, pid), timeout=timeout)
+    except AssertionError:
+        raise AssertionError(park_report(b, name, capture)) from None
 
 
 @pytest.mark.usefixtures("impl")
@@ -626,7 +667,7 @@ def test_the_listener_wakes_with_the_message_and_is_quiet_otherwise(broker: InPr
 
 
 @pytest.mark.usefixtures("impl")
-def test_a_resumed_claude_is_woken_before_its_first_turn(broker: InProcBroker) -> None:
+def test_a_resumed_claude_is_woken_before_its_first_turn(broker: InProcBroker, tmp_path: Path) -> None:
     """A stand-in Claude quits and resumes while still a member. Its SessionStart hooks start the
     listener without a prompt or Stop; an @mention wakes it before its first turn (#412). Fails if
     SessionStart only reports the restart, leaving the member parked and deaf."""
@@ -646,9 +687,16 @@ def test_a_resumed_claude_is_woken_before_its_first_turn(broker: InProcBroker) -
     assert listener["command"] == LISTEN_COMMAND
     with ThreadPoolExecutor(1) as pool:
         waking = pool.submit(
-            run_listen, broker, token, SESSION_1, event="SessionStart", source="resume", attended="1"
+            run_listen,
+            broker,
+            token,
+            SESSION_1,
+            event="SessionStart",
+            source="resume",
+            attended="1",
+            capture=tmp_path,
         )
-        until(lambda: parked(broker, pid), timeout=30)
+        until_parked(broker, pid, "claude-1", tmp_path)
         broker.call("human.say", {"room": "#build", "text": "@claude-1 resume now"})
         r = waking.result(60)
     assert r.returncode == 2 and "resume now" in r.stderr, r
@@ -1930,3 +1978,20 @@ def test_a_gateway_that_cuts_the_rounds_does_not_end_the_listener(broker: InProc
         gw.close()
     assert r.returncode == 2 and "are you still there" in r.stderr, r
     assert gw.again == ["0", "1", "1"], gw.again
+
+
+def test_a_wait_for_a_park_that_gives_up_says_what_it_saw(broker: InProcBroker, tmp_path: Path) -> None:
+    """Nothing parks the member, and the listener has printed a line: ``until_parked`` fails with the
+    member's row as the broker has it and the listener's output so far. Fails without ``park_report``:
+    the wait said only "not in time" (a CI run that timed out here left nothing to go on)."""
+    broker.call("room.create", {"name": "#build"})
+    claude = Claude(broker, make_token(broker, "laptop"), SESSION_1)
+    assert claude.call("join", room="#build", screen_name="claude-1")["ok"]
+    pid = participant(broker, "claude-1").id
+    (tmp_path / LISTEN_ERR).write_text("curl: (28) timed out\n")
+    with pytest.raises(AssertionError) as e:
+        until_parked(broker, pid, "claude-1", tmp_path, timeout=0.05)
+    text = str(e.value)
+    assert "claude-1 never parked" in text and "status='starting'" in text, text
+    assert "listener stderr so far: curl: (28) timed out" in text, text
+    assert "listener stdout so far: (not started)" in text, text
