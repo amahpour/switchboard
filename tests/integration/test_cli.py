@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import json
 import os
 import select
@@ -84,12 +83,9 @@ def test_say_tail_who_cmd_stop(subproc_broker: SubprocBroker) -> None:
     assert r.returncode == 0 and f"http://switchboard.localhost:{b.port}/login?t=" in r.stdout
 
     r = b.cli("stop")
-    assert b.proc is not None
-    if r.returncode != 0:
-        # the broker logs its stop's timing line when the stop ends: let it end, so the failure shows it
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            b.proc.wait(60)
+    # a stop that gave up is still running: its log's last "shutdown:" line says which step it got past
     assert r.returncode == 0 and "stopped" in r.stdout, f"{r.stderr}\n{b.log_tail()}"
+    assert b.proc is not None
     b.proc.wait(10)
     assert ping(b.paths.sock) is None
     assert not b.paths.sock.exists() and not b.paths.pidfile.exists()
