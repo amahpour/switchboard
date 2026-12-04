@@ -275,6 +275,28 @@ def test_focus_mode_collapses_agent_chat_not_addressed_to_you() -> None:
     assert not any("collapsible" in classes(r) for r in off["rows"])
 
 
+def test_the_needs_view_shows_what_each_agent_needs_and_sends_answers_to_the_ask_route() -> None:
+    """The Needs view (§65): the header counts the two agents that need alice (an open ask, an @mention), and
+    the view shows a card for each and a row for devin-1, which needs nothing. A clicked answer is pressed and
+    turns Send on; Send posts the option's number, and typed text posts as text, both to /answer for the
+    message they answer, never the room's say. The card says who it wakes. An agent's row opens its drawer
+    from the room filter's ``from``, and opening the review board turns the view off. Fails if an answer goes
+    to say, the count or the cards are wrong, or two views cover the log at once."""
+    out = run("needs_view")
+    assert out["count"] == {"text": "2", "hidden": False, "label": "Needs view, 2 agents need you"}
+    opened = out["opened"]
+    assert opened["pressed"] == "true" and opened["mainOpen"] is True and opened["hidden"] is False
+    assert sorted(opened["cards"]) == ["claude-1", "codex-1"]
+    assert "row|devin-1" in opened["rows"]
+    assert out["before"] == {"opts": ["Yes, run it", "Not yet"], "disabled": True}
+    assert out["picked"] == {"pressed": ["true", "false"], "disabled": False}
+    assert out["answers"] == [{"message": 20, "option": 1}, {"message": 21, "text": "new_repo4"}]
+    assert out["note"].startswith("Wakes codex-1; the others see it at their next turn.")
+    assert "show=from" in out["drawn"]["filter"] and "name=devin-1" in out["drawn"]["filter"]
+    assert out["drawn"]["lines"] == ["22"]
+    assert out["after"] == {"pressed": "false", "mainOpen": False}
+
+
 def test_a_warn_notice_is_a_red_alert_row() -> None:
     rows = [r for r in run("warn_notice")["rows"] if "k-notice" in classes(r)]
     assert "warn" in classes(rows[0]) and rows[0]["role"] == "alert"

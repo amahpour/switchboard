@@ -1016,7 +1016,7 @@ ASK_OPEN = text(
 # since the answer (the card says "You answered" until it does)
 ASKS_SHOWN = text(
     "SELECT a.message_id, a.membership_id, a.options, a.state, a.created_at, a.answer_message_id,"
-    " a.answered_by, ms.screen_name, msg.sender_host FROM asks a"
+    " a.answered_by, ms.screen_name, msg.sender_host, msg.text, msg.ts, msg.mentions FROM asks a"
     " JOIN memberships ms ON ms.id=a.membership_id JOIN messages msg ON msg.id=a.message_id"
     " WHERE a.room_id=:room AND (a.state='open' OR (a.state='answered' AND a.closed_at>=:since"
     " AND NOT EXISTS (SELECT 1 FROM messages later WHERE later.room_id=a.room_id"
@@ -3975,6 +3975,9 @@ class Store:
                 "at": float(r["created_at"]),
                 "answer_id": None if r["answer_message_id"] is None else int(r["answer_message_id"]),
                 "answered_by": r["answered_by"],
+                "text": r["text"],
+                "ts": float(r["ts"]),
+                "mentions": json.loads(r["mentions"] or "[]"),
             }
             for r in self.sql.all(ASKS_SHOWN, {"room": room_id, "since": since})
         ]

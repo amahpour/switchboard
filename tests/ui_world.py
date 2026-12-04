@@ -675,6 +675,14 @@ class UIWorld:
         call(room, "claude-1", "review", action="ask", url=pr, title="Keep the old endpoint?",
              options=["Keep it", "Remove it"], recommend=2)  # fmt: skip
 
+    def agent_ask(self, room: str, name: str, text: str, options: list[str]) -> int:
+        """An ask (§65), a say with answers to click, from an agent ``add_agents`` joined: its message id."""
+        agent = self._extra_named.get((room, name))
+        assert agent is not None, f"{name} was not added to UIWorld"
+        result = self._scripted(agent.call("say", room=room, text=text, options=options))
+        assert result.get("posted_id"), result
+        return int(result["posted_id"])
+
     def agent_say(self, room: str, name: str, text: str, reply_to: int | None = None) -> int:
         """Post from an agent joined by ``add_agents``; returns the posted message id."""
         agent = self._extra_named.get((room, name))

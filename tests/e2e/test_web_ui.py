@@ -706,7 +706,14 @@ def test_a_phones_room_header_is_one_row_and_the_log_starts_near_the_top(ui: UI,
             )
     for sel in ("#st-handsfree", "#st-state", "#st-budget", "#st-hops", ".head-tools"):
         expect(page.locator(sel)).to_be_hidden()
-    for sel in ("#whiteboard-toggle", "#room-rules", "#focus-toggle", "#room-wake", "#room-calls"):
+    for sel in (
+        "#whiteboard-toggle",
+        "#room-rules",
+        "#focus-toggle",
+        "#needs-toggle",
+        "#room-wake",
+        "#room-calls",
+    ):
         expect(page.locator(sel)).to_be_hidden()
     more = page.locator("#room-more")
     expect(more).to_have_attribute("aria-label", "More")
@@ -788,6 +795,7 @@ def test_more_opens_a_sheet_that_names_every_room_button_in_words(ui: UI, size: 
         "Past boards",
         "Room rules",
         "Focus mode",
+        "Needs",
         "Wake settings",
         "Call settings",
     ], names
@@ -947,6 +955,7 @@ def test_a_desktop_header_is_unchanged_with_no_more_button(ui: UI) -> None:
         "#whiteboard-toggle",
         "#room-rules",
         "#focus-toggle",
+        "#needs-toggle",
         "#room-wake",
         "#room-calls",
         "#st-state",

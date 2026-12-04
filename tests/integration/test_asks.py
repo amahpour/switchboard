@@ -88,8 +88,8 @@ def shown(b: InProcBroker) -> list[dict]:
 
 async def test_an_ask_is_stored_open_and_mentions_its_owner(broker: InProcBroker) -> None:
     """A say with options is an open ask with those options, and its message @mentions alice, whose agent
-    claude-1 is, so Home, the badge and Mentions treat it as addressed to her. Fails if the options are
-    dropped, the ask isn't recorded, or it pings nobody."""
+    claude-1 is, so Home (asserted here), the badge and Mentions treat it as addressed to her. Fails if the
+    options are dropped, the ask isn't recorded, or it pings nobody."""
     async with FakeAgent(broker.home, "ask-asker") as claude:
         await claude.join("#build", "claude-1")
         res = await claude.call("say", room="#build", text=QUESTION, options=OPTIONS)
@@ -104,6 +104,10 @@ async def test_an_ask_is_stored_open_and_mentions_its_owner(broker: InProcBroker
             (ask_id, "claude-1", OPTIONS, "open")
         ]
         assert "membership_id" not in asks[0]
+        # the mention is what Home reads: the ask waits on alice there, as an @mention of her would
+        home = broker.web.get("/api/home")  # type: ignore[attr-defined]
+        assert home.status_code == 200, home.text
+        assert [(c["kind"], c["id"]) for c in home.json()["waiting"]] == [("question", ask_id)]
 
 
 async def test_bad_options_are_refused_and_nothing_is_posted(broker: InProcBroker) -> None:
