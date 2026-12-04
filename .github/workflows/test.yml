@@ -304,8 +304,9 @@ jobs:
         with:
           node-version: "22"
       - run: uv sync --frozen
-      # the Chromium build that matches the locked playwright, plus its system libraries
-      - run: uv run --frozen playwright install --with-deps chromium
+      # the Chromium build that matches the locked playwright, plus its system libraries, whose .deb files
+      # are cached: a slow apt mirror ran three Playwright jobs into their timeouts (setup-playwright)
+      - uses: ./.github/actions/setup-playwright
       # the layout sweep (tests/e2e/test_layout_sweep.py) runs in its own job, `layout`, beside this one:
       # its 105 cases at about 6 s each would take this job past its timeout
       # the screenshots run in their own job, `screenshots`, beside this one: the tests take 12 to 15
@@ -336,7 +337,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-uv-python
       - run: uv sync --frozen
-      - run: uv run --frozen playwright install --with-deps chromium
+      - uses: ./.github/actions/setup-playwright
       # --traces: a shot that hangs keeps the page's trace (console, DOM, screenshots) for the artifact
       - run: >-
           uv run --frozen python docs/media/ui_shots.py --out screenshot-artifacts/screenshots
@@ -386,8 +387,11 @@ jobs:
         with:
           node-version: "22"
       - run: uv sync --frozen --extra postgres
-      # the Chromium build that matches the locked playwright, plus its system libraries
-      - run: uv run --frozen --extra postgres playwright install --with-deps chromium
+      # the Chromium build that matches the locked playwright, plus its system libraries, whose .deb files
+      # are cached: a slow apt mirror ran three Playwright jobs into their timeouts (setup-playwright)
+      - uses: ./.github/actions/setup-playwright
+        with:
+          run: uv run --frozen --extra postgres
       # the layout sweep runs in its own job, `layout`, on SQLite
       - run: uv run --frozen --extra postgres pytest -q -p no:cacheprovider -m e2e tests/e2e --ignore=tests/e2e/test_layout_sweep.py
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
@@ -426,7 +430,7 @@ jobs:
         with:
           node-version: "22"
       - run: uv sync --frozen
-      - run: uv run --frozen playwright install --with-deps chromium
+      - uses: ./.github/actions/setup-playwright
       # The step stops before the job does: a job killed at its timeout loses its log (#1094's run hung
       # here for 15 minutes and left none). A test that runs past 5 minutes dumps every thread's stack
       # first, so the log says where it waited. The sweep takes 2 to 3 minutes.
@@ -469,7 +473,7 @@ jobs:
           cache-from: type=gha,scope=image
           cache-to: type=gha,scope=image,mode=max
       - run: uv sync --frozen
-      - run: uv run --frozen playwright install --with-deps chromium
+      - uses: ./.github/actions/setup-playwright
       # #689: MinIO withdrew its public images. Build the test server/client from upstream commits,
       # with their checked-in go.sum; never rely on an unreviewed third-party mirror.
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
