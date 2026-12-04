@@ -28,6 +28,7 @@ from typing import Any
 import httpx
 import pytest
 from conftest import InProcBroker, child_env
+from fakes.serving import STOP_POLL_S
 from test_agents_http import THREAD_A, Codex, make_token, sse_result
 from test_agents_http_claude import DISCOVER, SESSION_1, Claude
 from test_agents_http_wake import claude_hook, codex_hook, member, parked, participant, row, until
@@ -1274,7 +1275,9 @@ class Stub:
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(
+            target=self.server.serve_forever, kwargs={"poll_interval": STOP_POLL_S}, daemon=True
+        ).start()
 
     def close(self) -> None:
         self.release.set()
@@ -1935,7 +1938,9 @@ class Gateway:
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(
+            target=self.server.serve_forever, kwargs={"poll_interval": STOP_POLL_S}, daemon=True
+        ).start()
 
     def close(self) -> None:
         self.server.shutdown()

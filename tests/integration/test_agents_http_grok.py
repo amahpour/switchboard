@@ -21,6 +21,7 @@ from typing import Any
 import httpx
 import pytest
 from conftest import InProcBroker, child_env
+from fakes.serving import STOP_POLL_S
 from fakes.waiting import wait_for
 from test_agents_http import make_token, sse_result
 
@@ -338,7 +339,7 @@ def test_the_script_prints_only_the_shapes_grok_may_read_whatever_the_server_say
             self.wfile.write(data)
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), H)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": STOP_POLL_S}, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_address[1]}"
     try:
         for p in sorted(FIX.glob("*.json")):
@@ -409,7 +410,9 @@ class StandIn:
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), H)
         self.port = self.server.server_address[1]
         self.url = f"http://127.0.0.1:{self.port}"
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(
+            target=self.server.serve_forever, kwargs={"poll_interval": STOP_POLL_S}, daemon=True
+        ).start()
 
     def close(self) -> None:
         self.server.shutdown()
