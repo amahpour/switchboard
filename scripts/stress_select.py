@@ -2,6 +2,7 @@
 
     python3 scripts/stress_select.py --base HEAD^1            # what is selected, as text
     python3 scripts/stress_select.py --base HEAD^1 --github   # and the job's outputs and summary
+    python3 scripts/stress_select.py --nightly-base "$CRON"   # a nightly run's base (`window_start`)
 
 `select` is a pure function: a unified diff (`git diff -U0`) and the old and new text of each file in
 it go in, test node ids come out, so every rule has a unit test with no git in it
@@ -46,6 +47,7 @@ import subprocess
 import sys
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -775,6 +777,34 @@ def read_durations(root: Path = ROOT) -> dict[str, float]:
         return {}
 
 
+# ---- the nightly window ---------------------------------------------------------------------
+
+_DAILY = re.compile(r"(\d{1,2}) (\d{1,2}) \* \* \*")
+DAY = timedelta(days=1)
+
+
+def window_start(schedule: str, now: datetime) -> datetime:
+    """Where a nightly run's selection starts (DESIGN.md §4.4): the slot before this run's, by its cron line.
+
+    GitHub makes a scheduled run at its slot (`schedule`, the cron line that fired it: `M H * * *`, UTC) or
+    later, the run checks out `main` as it was then, and its steps start later still. A window a day back from
+    the step's own clock began after the last run's checkout whenever this run started later than that one,
+    and what merged in between was in neither night (#1136). From the slot before this run's, every merge is
+    in at least one night's selection, and one made during a run's delay is in two. A manual run (`schedule`
+    empty) takes the day before `now`. Any other cron line raises SelectError: its period isn't a day.
+    """
+    if not schedule.strip():
+        return now - DAY
+    m = _DAILY.fullmatch(schedule.strip())
+    if not m or int(m[1]) > 59 or int(m[2]) > 23:
+        raise SelectError(f"not a daily cron line: {schedule!r}")
+    now = now.astimezone(timezone.utc)
+    slot = now.replace(hour=int(m[2]), minute=int(m[1]), second=0, microsecond=0)
+    if slot > now:  # a run so late it started after midnight belongs to the day before's slot
+        slot -= DAY
+    return slot - DAY
+
+
 # ---- git ------------------------------------------------------------------------------------
 
 
@@ -783,6 +813,16 @@ def _git(*args: str, root: Path = ROOT) -> str:
     if r.returncode != 0:
         raise SelectError(f"git {' '.join(args)} failed: {r.stderr.strip() or r.returncode}")
     return r.stdout
+
+
+def nightly_base(schedule: str, now: datetime, root: Path = ROOT) -> str:
+    """The commit a nightly run's selection starts from: HEAD as it was at `window_start`, by commit time (a
+    merge's, on `main`). Raises SelectError when no commit is that old."""
+    since = window_start(schedule, now).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    base = _git("rev-list", "-1", f"--before={since}", "HEAD", root=root).strip()
+    if not base:
+        raise SelectError(f"no commit before {since}: nothing to compare with")
+    return base
 
 
 def selection_from_git(base: str, root: Path = ROOT) -> Selection:
@@ -846,7 +886,20 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--base", default="origin/main", help="the commit the pull request is compared with")
     ap.add_argument("--github", action="store_true", help="write the job's outputs and summary")
     ap.add_argument("--json", action="store_true", help="print the selection as JSON")
+    ap.add_argument(
+        "--nightly-base",
+        metavar="CRON",
+        help="print a nightly run's base commit and stop: CRON is the cron line that fired the run, empty "
+        "for a run by hand (window_start)",
+    )
     args = ap.parse_args(argv)
+    if args.nightly_base is not None:
+        try:
+            print(nightly_base(args.nightly_base, datetime.now(timezone.utc)))
+        except SelectError as e:
+            print(f"stress_select: {e}", file=sys.stderr)
+            return 2
+        return 0
     try:
         sel = selection_from_git(args.base)
     except SelectError as e:

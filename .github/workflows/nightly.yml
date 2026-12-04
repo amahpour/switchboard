@@ -66,11 +66,14 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0   # the history: the base is this branch as it was a day ago
-      # each merge is in one night's selection: the window is the day since the run before (the cron's period)
+      # every merge is in at least one night's selection: the window starts at the slot before this run's by the
+      # cron, not a day before the step's own clock, since a run starts late by a delay that varies
+      # (window_start in scripts/stress_select.py); a run by hand takes the day before it
       - id: base
+        env:
+          SCHEDULE: ${{ github.event.schedule }}   # the cron line that fired a scheduled run; empty by hand
         run: |
-          base=$(git rev-list -1 --before="24 hours ago" HEAD)
-          test -n "$base" || { echo "no commit a day old: nothing to compare with"; exit 1; }
+          base=$(python3 scripts/stress_select.py --nightly-base "$SCHEDULE")
           echo "base=$base" >> "$GITHUB_OUTPUT"
       # a selection that can't be made fails the job: an empty one would pass it
       - id: pick
