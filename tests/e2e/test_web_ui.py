@@ -133,9 +133,13 @@ class UI:
         self.contexts.append(ctx)
         return ctx
 
-    def open(self, room: str | None = "build", **args: Any) -> Page:
-        """A signed-in page (a fresh one-time login link), connected, with ``room`` open."""
-        page = self.context(**args).new_page()
+    def open(self, room: str | None = "build", init_script: str = "", **args: Any) -> Page:
+        """A signed-in page (a fresh one-time login link), connected, with ``room`` open; ``init_script`` runs
+        in the page before its own scripts."""
+        ctx = self.context(**args)
+        if init_script:
+            ctx.add_init_script(init_script)
+        page = ctx.new_page()
         page.goto(self.world.broker.login_url())  # 303 to "/", which sets the session cookie
         expect(page.locator("#st-conn")).to_have_text("Connected")
         if room:

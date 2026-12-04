@@ -19,7 +19,7 @@ from fakes.tls_hook import HOST, TlsHook
 from pg_suite import raw
 from playwright.sync_api import Browser, Page, expect
 from test_web_ui import PHONE, UI
-from ui_world import UIWorld
+from ui_world import UIWorld, wait_js
 
 from switchboard import notify
 from switchboard.broker import web, webhook
@@ -83,8 +83,15 @@ def ui(browser: Browser, world: UIWorld, request: pytest.FixtureRequest) -> Iter
         pytest.fail("the browser reported problems:\n  " + "\n  ".join(u.problems), pytrace=False)
 
 
-def open_settings(ui: UI, **args: Any) -> Page:
+def open_settings(ui: UI, setup: str = "", **args: Any) -> Page:
+    """A signed-in page with Settings open at the webhook; the script ``setup`` runs on the page first."""
     page = ui.open(room=None, **args)
+    if setup:
+        page.evaluate(setup)
+    return show_settings(page)
+
+
+def show_settings(page: Page) -> Page:
     if not page.locator("#me-settings").is_visible():
         page.click("#rooms-toggle")
     page.click("#me-settings")
@@ -263,6 +270,87 @@ def test_an_unknown_zone_and_an_internal_second_address_are_refused_in_settings(
     refused = [p for p in ui.problems if "400 (Bad Request)" in p and "/api/me/webhook" in p]
     assert len(refused) == 2, ui.problems
     ui.problems[:] = [p for p in ui.problems if p not in refused]
+
+
+# Settings' own GET /api/me, asked as the sheet opens, held back: the broker answers it at once, and the page
+# gets the answer only once it is released, by the webhook's PUT as that goes out (`__releaseOnPut`; the PUT's
+# own answer then waits until the page has handled the GET's) or by the test (`__releaseMe()`). The hold
+# starts when the test sets `__holdMe`, after the page's own GET /api/me at load. `__meApplied` turns true
+# once the page has handled the held answer: a timeout set when its body is read runs after the handler.
+HOLD_SETTINGS_ME = """
+(() => {
+  const real = window.fetch;
+  let release;
+  const gate = new Promise(function (r) { release = r; });
+  let applied;
+  const handled = new Promise(function (r) { applied = r; });
+  window.__holdMe = false;
+  window.__releaseOnPut = false;
+  window.__meHeld = false;
+  window.__meApplied = false;
+  window.__releaseMe = function () { release(); };
+  window.fetch = function (input, init) {
+    const url = typeof input === 'string' ? input : input.url;
+    const method = (init && init.method) || 'GET';
+    if (window.__holdMe && !window.__meHeld && method === 'GET' && url === '/api/me') {
+      window.__meHeld = true;
+      return real.call(window, input, init).then(function (res) {
+        const json = res.json.bind(res);
+        res.json = function () {
+          return json().then(function (data) {
+            setTimeout(function () { window.__meApplied = true; applied(); }, 0);
+            return data;
+          });
+        };
+        return gate.then(function () { return res; });
+      });
+    }
+    if (window.__releaseOnPut && window.__meHeld && method === 'PUT' && url === '/api/me/webhook') {
+      return real.call(window, input, init).then(function (res) {
+        release();
+        return handled.then(function () { return res; });
+      });
+    }
+    return real.call(window, input, init);
+  };
+})();
+"""
+
+
+def test_a_save_keeps_its_answer_when_the_sheets_own_check_lands_while_it_is_out(
+    ui: UI, hook: TlsHook
+) -> None:
+    """Settings asks for /api/me as it opens. That answer landed while the webhook's save was out (#1136's CI,
+    on Postgres): it replaced state.me, the save's answer went into the old object (`state.me.webhook = await`
+    reads state.me first), and the sheet drew the older webhook, "Saved." beside every part turned off. Fails
+    if the save's answer is lost."""
+    hold = "() => { window.__holdMe = true; window.__releaseOnPut = true; }"
+    page = open_settings(ui, init_script=HOLD_SETTINGS_ME, setup=hold)
+    wait_js(page, "() => window.__meHeld")
+    page.fill("#settings-webhook-url", hook.url)
+    page.click("#settings-webhook-save")
+    expect(page.locator("#settings-webhook-status")).to_have_text("Saved.")
+    assert page.evaluate("() => window.__meApplied")  # the sheet's check landed while the save was out
+    expect(page.locator("#settings-webhook-quiet-tz")).to_be_enabled()
+    expect(page.locator("#settings-webhook-quiet-note")).to_have_text("No quiet hours.")
+
+
+def test_the_sheets_own_check_landing_after_a_save_does_not_undo_it(ui: UI, hook: TlsHook) -> None:
+    """The same answer landing after the save: applied whole, it put the older webhook back on the page, and
+    Settings opened again showed none saved, every part off, until a reload. Fails if a field the page changed
+    while that answer was out is overwritten by it."""
+    page = open_settings(ui, init_script=HOLD_SETTINGS_ME, setup="() => { window.__holdMe = true; }")
+    wait_js(page, "() => window.__meHeld")
+    page.fill("#settings-webhook-url", hook.url)
+    page.click("#settings-webhook-save")
+    expect(page.locator("#settings-webhook-status")).to_have_text("Saved.")
+    page.evaluate("() => window.__releaseMe()")
+    wait_js(page, "() => window.__meApplied")
+    page.keyboard.press("Escape")
+    expect(page.locator("#app-dialog")).to_be_hidden()
+    show_settings(page)
+    expect(page.locator("#settings-webhook-quiet-tz")).to_be_enabled()
+    expect(page.locator("#settings-webhook-quiet-note")).to_have_text("No quiet hours.")
 
 
 def save_both(page: Page, hook: TlsHook) -> None:
