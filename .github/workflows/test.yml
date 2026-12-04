@@ -1,7 +1,7 @@
 # Pull requests only (issue #46; CONTRIBUTING.md, "CI"): main takes only PRs whose `CI` check
 # passed, so nothing re-runs the tests after a merge. Lint and static analysis, the default
 # test suite (no live agent
-# CLIs, no perf timings) on Linux and macOS, split into three shards per OS, with line coverage
+# CLIs, no perf timings) on Linux and macOS, split into three shards on Linux and four on macOS, with line coverage
 # combined across all of them (the README badge, which release.yml publishes after the merge),
 # the web UI in a real browser (Playwright, the `frontend` job, its layout sweep, the `layout` job, and
 # the screenshots, the `screenshots` job),
@@ -117,17 +117,25 @@ jobs:
   test:
     needs: changes
     if: needs.changes.outputs.tests == 'true'
-    name: pytest (${{ matrix.os }}, ${{ matrix.shard }}/3)
+    name: pytest (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.shards }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
-        # Three runners per OS, each running a third of the suite with xdist on its cores. A
-        # hosted runner has only 3-4 cores, and more xdist workers than cores doesn't pay (each
-        # worker imports and collects the whole suite), so more runners is what shortens the run.
-        # pytest-split balances the thirds by the durations in tests/.test_durations (CONTRIBUTING.md);
-        # `--splits` below must match this list's length. Locally, run the suite whole (-n auto).
-        shard: [1, 2, 3]
+        # Three runners on Linux and four on macOS, each running its part of the suite with xdist on its
+        # cores. A hosted runner has only 3-4 cores, and more xdist workers than cores doesn't pay (each
+        # worker imports and collects the whole suite), so more runners is what shortens the run. macOS has
+        # the fourth (#1118): its runners have 3 cores to Linux's 4, and the same tests took it 1.4 times as
+        # long, so a third of the suite there took 6 to 8 minutes. pytest-split balances the parts by the
+        # durations in tests/.test_durations (CONTRIBUTING.md); `shards` is its `--splits`, so an OS's
+        # entries are shards 1 to `shards`. Locally, run the suite whole (-n auto).
+        include:
+          - {os: ubuntu-latest, shards: 3, shard: 1}
+          - {os: ubuntu-latest, shards: 3, shard: 2}
+          - {os: ubuntu-latest, shards: 3, shard: 3}
+          - {os: macos-latest, shards: 4, shard: 1}
+          - {os: macos-latest, shards: 4, shard: 2}
+          - {os: macos-latest, shards: 4, shard: 3}
+          - {os: macos-latest, shards: 4, shard: 4}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
@@ -170,11 +178,11 @@ jobs:
       # pyproject's addopts deselect `live` (real agent CLIs) and `perf` (timing targets).
       # --cov measures this process and ([tool.coverage.run] patch) its Python children.
       # -n auto: pytest-xdist runs this shard on every core; pytest-cov merges the workers.
-      # --splits/--group: this runner's third of the suite (pytest-split, least_duration balances
+      # --splits/--group: this runner's part of the suite (pytest-split, least_duration balances
       # the recorded durations; a test not in tests/.test_durations counts as the average one).
       - run: >-
           uv run --frozen pytest -q -p no:cacheprovider -n auto
-          --splits 3 --group ${{ matrix.shard }} --splitting-algorithm least_duration
+          --splits ${{ matrix.shards }} --group ${{ matrix.shard }} --splitting-algorithm least_duration
           --cov --cov-report=term
       - name: Keep this shard's coverage data for the combine job
         run: |
@@ -229,15 +237,16 @@ jobs:
   # starts on a Postgres store (SWITCHBOARD_TEST_STORE=postgres, tests/pg_suite.py: each test home's default
   # store is a schema of its own in the service container). A test about SQLite's own file is marked
   # `sqlite_only` and skips here only; the `test` job still runs it. Linux only, no coverage (the `test`
-  # job's figure is the one the ratchet reads), in three shards as `test` has.
+  # job's figure is the one the ratchet reads), in four shards: in three, each took 5.5 to 6 minutes (#1118).
   postgres-suite:
-    name: pytest (whole suite on Postgres, ${{ matrix.shard }}/3)
+    name: pytest (whole suite on Postgres, ${{ matrix.shard }}/4)
     needs: changes
     if: needs.changes.outputs.tests == 'true'
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        # `--splits` below must match this list's length
+        shard: [1, 2, 3, 4]
     runs-on: ubuntu-latest
     timeout-minutes: 40
     services:
@@ -281,7 +290,7 @@ jobs:
       - run: uv sync --frozen --extra postgres
       - run: >-
           uv run --frozen --extra postgres pytest -q -p no:cacheprovider -n auto -rs
-          --splits 3 --group ${{ matrix.shard }} --splitting-algorithm least_duration
+          --splits 4 --group ${{ matrix.shard }} --splitting-algorithm least_duration
 
   # The web UI in headless Chromium (Playwright): tests/e2e against a seeded test-mode broker
   # (marker `e2e`, deselected from the default run above), split across two runners. Any failed test's
