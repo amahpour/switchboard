@@ -290,4 +290,4 @@ docker compose -f sandbox/compose.yaml run --rm test -m perf          # timing c
 docker compose -f sandbox/compose.yaml run --rm -v "$PWD:/src/switchboard:ro" test
 ```
 The read-only mount copies the same allowlisted paths. Runs have no network, so if `uv.lock` changed since the image was built, `run-tests.sh` stops and asks for `docker compose -f sandbox/compose.yaml build test`.
-The Linux fixes it led to are in [DESIGN.md §25](DESIGN.md#25-linux-support-2026-09-25). CI (`.github/workflows/test.yml`) runs the same default suite on `ubuntu-latest` and `macos-latest`.
+The Linux fixes it led to are in [DESIGN.md §25](DESIGN.md#25-linux-support-2026-09-25). CI runs the same default suite on `ubuntu-latest` in every pull request (`.github/workflows/test.yml`) and on `macos-latest` after each merge to `main` (`.github/workflows/macos.yml`).

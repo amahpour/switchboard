@@ -1,0 +1,57 @@
+# The default test suite on macOS, after each merge to main (#1118; CONTRIBUTING.md, "CI"). A pull request
+# runs it on Linux only (test.yml): macOS runners are few, and a pull request waited up to 11 minutes for one
+# while none of its jobs took more than 5. What only a Mac runs (the socket's peer and process lookups in
+# broker/peer.py and broker/proc.py, the plugins' sh scripts under its BSD tools) is checked here instead,
+# once for every merged commit. No run cancels another, so a failure names the merge that caused it, and
+# GitHub sends a failed run to whoever merged. `gh workflow run macos.yml --ref <branch>` runs it on a branch.
+name: macos
+
+on:
+  push:
+    branches: [main]
+  # a pull request that changes this file runs it, so a change here is seen working before its merge
+  pull_request:
+    paths: [.github/workflows/macos.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: pytest (macos-latest, ${{ matrix.shard }}/4)
+    strategy:
+      fail-fast: false
+      matrix:
+        # four runners, each running its part of the suite with xdist on its 3 cores: the same tests take
+        # macOS about 1.4 times as long as Linux, which has three (CONTRIBUTING.md, "Shards in CI")
+        shard: [1, 2, 3, 4]
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      # uv's standalone CPython, not the runner's python.org framework build (which
+      # re-execs itself as Python.app, so a symlinked `claude` stand-in loses its name)
+      UV_PYTHON_PREFERENCE: only-managed
+      # the web UI's node tests skip where node is missing; here a missing node fails the run instead
+      SWITCHBOARD_REQUIRE_NODE: "1"
+      # the Windows scripts' tests run under pwsh on Linux, in every pull request (#1118)
+      SWITCHBOARD_SKIP_PWSH: "1"
+      # the compatibility check (tests/integration/test_plugin_server_compat.py) compares its fixtures with
+      # the oldest release of this major, fetched below; a missing tag fails the run instead of skipping
+      SWITCHBOARD_REQUIRE_COMPAT_TAG: "1"
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
+        with:
+          persist-credentials: false
+      - name: Fetch the oldest release of this major (the plugin compatibility check, #850)
+        run: git fetch --no-tags --depth=1 origin +refs/tags/v1.0.0:refs/tags/v1.0.0
+      - uses: ./.github/actions/setup-uv-python
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020  # v7.0.0
+        with:
+          node-version: "22"
+      - run: uv sync --frozen
+      # pyproject's addopts deselect `live` (real agent CLIs) and `perf` (timing targets).
+      # --splits/--group: this runner's part of the suite, balanced by tests/.test_durations (pytest-split).
+      - run: >-
+          uv run --frozen pytest -q -p no:cacheprovider -n auto
+          --splits 4 --group ${{ matrix.shard }} --splitting-algorithm least_duration

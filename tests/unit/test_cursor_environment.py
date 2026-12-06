@@ -50,8 +50,12 @@ def test_uv_and_python_are_ci_s() -> None:
 
 
 def test_node_is_ci_s_major() -> None:
-    workflow = (ROOT / ".github" / "workflows" / "test.yml").read_text(encoding="utf-8")
-    assert set(re.findall(r'node-version: "(\d+)"', workflow)) == {pin("NODE_VERSION").split(".")[0]}
+    """Both workflows that run the suite install the Node major the script pins: test.yml in a pull request,
+    macos.yml after a merge (#1118). Fails when one moves and the other, or the script, doesn't."""
+    for name in ("test.yml", "macos.yml"):
+        workflow = (ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
+        majors = set(re.findall(r'node-version: "(\d+)"', workflow))
+        assert majors == {pin("NODE_VERSION").split(".")[0]}, name
 
 
 def test_every_download_is_a_pinned_checksummed_archive() -> None:
