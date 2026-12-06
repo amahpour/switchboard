@@ -1,4 +1,5 @@
-"""macOS runs the suite after each merge to main, never in a pull request (#1118; CONTRIBUTING.md, "CI")."""
+"""macOS runs the suite after each merge to main, and in no pull request but one that changes macos.yml
+(#1118; CONTRIBUTING.md, "CI")."""
 
 from __future__ import annotations
 

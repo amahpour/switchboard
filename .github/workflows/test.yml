@@ -520,8 +520,9 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  # Combines every shard's data (both OSes), prints the report, enforces the ratchet and writes the
-  # shields.io endpoint JSON. Read-only: after the merge, release.yml's `badge` job publishes it.
+  # Combines the Linux shards' data (macos.yml measures none), prints the report, enforces the ratchet
+  # and writes the shields.io endpoint JSON. Read-only: after the merge, release.yml's `badge` job
+  # publishes it.
   coverage:
     name: coverage (combined)
     needs: test
