@@ -1,15 +1,15 @@
 # Pull requests only (issue #46; CONTRIBUTING.md, "CI"): main takes only PRs whose `CI` check
-# passed, so nothing re-runs the tests after a merge. Lint and static analysis, the default
+# passed, so nothing here re-runs after a merge. Lint and static analysis, the default
 # test suite (no live agent
-# CLIs, no perf timings) on Linux and macOS, split into three shards on Linux and four on macOS, with line coverage
-# combined across all of them (the README badge, which release.yml publishes after the merge),
+# CLIs, no perf timings) on Linux, split into three shards, with line coverage
+# combined across them (the README badge, which release.yml publishes after the merge),
 # the web UI in a real browser (Playwright, the `frontend` job, its layout sweep, the `layout` job, and
 # the screenshots, the `screenshots` job),
 # and the container image behind
 # a TLS proxy (the `image` job, which runs the Litestream recovery drill once; nightly.yml repeats it on main
 # every night, #1118). A docs-only PR skips all that and runs the tree
 # scan alone. A release PR runs it all, on its merge commit: main as the release will ship it (#970). Every PR builds the documentation site (`docs site`). `CI`, the last job, sums it up for the ruleset. `gh workflow run test.yml` runs
-# everything on a branch.
+# everything on a branch. The suite on macOS runs after each merge to main instead (macos.yml, #1118).
 name: test
 
 on:
@@ -121,26 +121,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Three runners on Linux and four on macOS, each running its part of the suite with xdist on its
-        # cores. A hosted runner has only 3-4 cores, and more xdist workers than cores doesn't pay (each
-        # worker imports and collects the whole suite), so more runners is what shortens the run. macOS has
-        # the fourth (#1118): its runners have 3 cores to Linux's 4, and the same tests took it 1.4 times as
-        # long, so a third of the suite there took 6 to 8 minutes. pytest-split balances the parts by the
-        # durations in tests/.test_durations (CONTRIBUTING.md); `shards` is its `--splits`, so an OS's
-        # entries are shards 1 to `shards`. Locally, run the suite whole (-n auto).
+        # Three runners, each running its part of the suite with xdist on its cores. A hosted runner has
+        # only 3-4 cores, and more xdist workers than cores doesn't pay (each worker imports and collects the
+        # whole suite), so more runners is what shortens the run. pytest-split balances the parts by the
+        # durations in tests/.test_durations (CONTRIBUTING.md); `shards` is its `--splits`, so the entries are
+        # shards 1 to `shards`. macOS runs its four after each merge to main instead (macos.yml, #1118): its
+        # runners are few, and a PR waited up to 11 minutes for one. Locally, run the suite whole (-n auto).
         include:
           - {os: ubuntu-latest, shards: 3, shard: 1}
           - {os: ubuntu-latest, shards: 3, shard: 2}
           - {os: ubuntu-latest, shards: 3, shard: 3}
-          - {os: macos-latest, shards: 4, shard: 1}
-          - {os: macos-latest, shards: 4, shard: 2}
-          - {os: macos-latest, shards: 4, shard: 3}
-          - {os: macos-latest, shards: 4, shard: 4}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
-      # uv's standalone CPython, not the runner's python.org framework build (which
-      # re-execs itself as Python.app, so a symlinked `claude` stand-in loses its name)
       UV_PYTHON_PREFERENCE: only-managed
       # the web UI's node tests (tests/unit/test_web_app_behavior.py, test_web_markdown.py)
       # skip where node is missing; here a missing node fails the run instead
@@ -150,11 +143,9 @@ jobs:
       # A missing base fails the check instead of skipping.
       SWITCHBOARD_REQUIRE_GIT_BASE: "1"
       # the Windows scripts' tests (tests/integration/test_agent_plugins.py) run under pwsh, which
-      # GitHub's runners have; where it is missing they skip, and on Linux that fails the run instead.
-      # macOS skips them (#1118): they were a quarter of each macOS shard's time, and Linux runs the same
-      # tests under the same PowerShell 7 (the scripts are Windows's; Linux and macOS run the sh ones)
-      SWITCHBOARD_REQUIRE_PWSH: ${{ matrix.os == 'ubuntu-latest' && '1' || '' }}
-      SWITCHBOARD_SKIP_PWSH: ${{ matrix.os == 'macos-latest' && '1' || '' }}
+      # GitHub's runners have; where it is missing they skip, and here that fails the run instead.
+      # They run here only: macos.yml skips them (#1118)
+      SWITCHBOARD_REQUIRE_PWSH: "1"
       # the compatibility check (tests/integration/test_plugin_server_compat.py) compares its fixtures with
       # the oldest release of this major, fetched below; a missing tag fails the run instead of skipping
       SWITCHBOARD_REQUIRE_COMPAT_TAG: "1"
@@ -175,7 +166,6 @@ jobs:
         with:
           node-version: "22"
       - name: lsof (the bind test uses it)
-        if: runner.os == 'Linux'
         run: command -v lsof || (sudo apt-get update && sudo apt-get install -y --no-install-recommends lsof)
       - run: uv sync --frozen
       # pyproject's addopts deselect `live` (real agent CLIs) and `perf` (timing targets).

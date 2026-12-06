@@ -1937,7 +1937,7 @@ The real demo, with a human interjecting live and with Cursor, is repeated later
 
 ## 25. Linux support (2026-09-25)
 
-The whole suite runs in a Debian 12 container (`sandbox/Dockerfile.test`, SANDBOX.md §10) and on CI (`ubuntu-latest`, `macos-latest`).
+The whole suite runs in a Debian 12 container (`sandbox/Dockerfile.test`, SANDBOX.md §10) and on CI (`ubuntu-latest` in every pull request, `macos-latest` after each merge to `main`, #1118).
 
 - **Zombies are not alive** (`proc.info`). `/proc/<pid>/stat` keeps an exited, unreaped child's pid and start time, so on Linux `alive()` said a stopped foreground broker was still running (`switchboard stop` waited 15 s, then failed). A `Z`/`X` state now reads as gone, and on Linux `/proc` is authoritative (no `ps` fallback). On macOS `proc_pidinfo` already fails for a zombie; unchanged.
 - **Linux `lsof` for the Codex TUI check** (`codex.parse_lsof`, `_run_lsof`). macOS names a Unix socket's client end `->0x<server end address>`; Linux names every end `[<path> ]type=STREAM` and pairs ends only by inode. On Linux the adapter runs `lsof -n -P -U +E -F pfdin` and rewrites each record to the macOS shape: device `ino:<inode>`, name the bound path or `->ino:<peer inode>` (from `+E`'s `->INO=`). `socket_peers` is unchanged. Linux `lsof` cuts a path at its first space, so a control socket path with whitespace never matches (no TUI attached: fail closed). macOS arguments and parsing are unchanged (records without an inode field are never rewritten).
