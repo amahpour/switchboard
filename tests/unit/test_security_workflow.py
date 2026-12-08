@@ -38,12 +38,13 @@ def test_local_fast_scan_is_named_in_the_workflow_docs() -> None:
 def test_security_reports_run_after_each_merge_to_main_and_in_no_pull_request() -> None:
     """Nine jobs asked for a runner at the start of every pull request, on an account that runs 20 at once,
     and a long test job waiting behind them stretched the run (#1118); nothing in review reads the reports.
-    They run for each push to main and by hand, and no run cancels another, so a finding names its merge.
-    Fails if a pull_request trigger comes back, or a run that cancels."""
+    They run for each push to main and by hand, with no concurrency group: a group keeps one run waiting and
+    cancels the one before it, so a merge could go unscanned. Fails if a pull_request trigger or a group
+    comes back."""
     workflow = (ROOT / ".github/workflows/security.yml").read_text()
     assert "\non:\n  push:\n    branches: [main]\n  workflow_dispatch:\n" in workflow
     assert "pull_request" not in workflow.split("\njobs:\n", 1)[0].split("\nname:", 1)[1]
-    assert "cancel-in-progress: false" in workflow
+    assert "\nconcurrency:" not in workflow
 
 
 def test_the_ported_areas_run_only_inside_the_whole_suite_on_postgres() -> None:

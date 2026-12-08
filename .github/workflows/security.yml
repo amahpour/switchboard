@@ -10,9 +10,8 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: security-${{ github.ref }}
-  cancel-in-progress: false
+# No concurrency group: a group keeps one run waiting and cancels the one before it, so a merge could go
+# unscanned. Every push to main gets a run of its own.
 
 jobs:
   scope:
