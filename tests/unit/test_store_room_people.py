@@ -1,6 +1,6 @@
 """The store's rooms and messages on each engine (DESIGN.md §4.1, #1026): a room's people (§44, §63),
 its settings and budget, its former names, and the reads of its history around a message. On SQLite
-always; on Postgres too when ``SWITCHBOARD_TEST_POSTGRES_URL`` is set (CI's postgres job).
+always; on Postgres too when ``SWITCHBOARD_TEST_POSTGRES_URL`` is set (CI's postgres-suite job).
 
 What these catch: a statement that only one engine runs (``instr``, ``json_extract``, ``MAX(a, b)``, an
 ``INSERT OR IGNORE``, a subquery without a name), a rowcount that differs by engine, and a method whose

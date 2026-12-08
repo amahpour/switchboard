@@ -192,40 +192,6 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # The store's areas ported to Postgres (#1018, #1024): the tests marked `postgres`, which every run above
-  # takes on SQLite, here on a Postgres service container too (the `store_on` fixture, each test in a
-  # schema of its own). The whole suite on Postgres is `postgres-suite`, below (#1030).
-  postgres:
-    name: pytest (Postgres, ported areas)
-    needs: changes
-    if: needs.changes.outputs.tests == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    services:
-      postgres:
-        image: postgres:16.11@sha256:468e1f126ca5af849799cda06ac9b03d8090aae9fa5163408b3e8da44fad0702
-        env:
-          POSTGRES_USER: switchboard
-          POSTGRES_PASSWORD: switchboard  # a throwaway database in this job's own container
-          POSTGRES_DB: switchboard_test
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U switchboard -d switchboard_test"
-          --health-interval 2s --health-timeout 5s --health-retries 30
-    env:
-      UV_PYTHON_PREFERENCE: only-managed
-      SWITCHBOARD_TEST_POSTGRES_URL: postgresql+psycopg://switchboard:switchboard@127.0.0.1:5432/switchboard_test
-      # here a Postgres case that skips (no URL) fails the run instead
-      SWITCHBOARD_REQUIRE_POSTGRES: "1"
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup-uv-python
-      - run: uv sync --frozen --extra postgres
-      - run: uv run --frozen --extra postgres pytest -q -p no:cacheprovider -m postgres -rs tests/unit tests/integration
-
   # The whole suite on Postgres (#1030, DESIGN.md §4.4): the default run of the `test` job, every broker it
   # starts on a Postgres store (SWITCHBOARD_TEST_STORE=postgres, tests/pg_suite.py: each test home's default
   # store is a schema of its own in the service container). A test about SQLite's own file is marked
