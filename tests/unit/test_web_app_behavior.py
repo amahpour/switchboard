@@ -292,13 +292,24 @@ def test_the_needs_view_shows_what_each_agent_needs_and_sends_answers_to_the_ask
     assert out["before"] == {"opts": ["Yes, run it", "Not yet"], "disabled": True}
     assert out["picked"] == {"pressed": ["true", "false"], "disabled": False}
     assert out["answers"] == [{"message": 20, "option": 1}, {"message": 21, "text": "the spare checkout"}]
-    assert out["note"].startswith("Wakes codex-1; the others see it at their next turn.")
+    assert out["note"].startswith("Wakes codex-1 now; the others get it as they get each other’s messages.")
     assert "show=from" in out["drawn"]["filter"] and "name=devin-1" in out["drawn"]["filter"]
     assert out["drawn"]["lines"] == ["22"]
     assert out["after"] == {"pressed": "false", "mainOpen": False}
     # a Claude Code agent's tile takes its name's color (claude-1's is tint 1); a vendor's logo takes none
     assert "h-claude" in out["tiles"]["claude"].split() and "tint-1" in out["tiles"]["claude"].split()
     assert not any(c.startswith("tint-") for c in out["tiles"]["codex"].split())
+
+
+def test_the_needs_view_takes_questions_from_the_stored_history_and_drops_them_once_answered() -> None:
+    """devin-1's question to alice is older than anything the page was replayed: the hello's asks frame
+    carries it in ``questions``, so the header counts it and devin-1 has a card. A later asks frame without
+    ``questions`` (an ask changed) keeps it; alice's reply to it takes the card away. Fails if a question the
+    page never held lands under Nothing needed now, or an answered one stays."""
+    out = run("needs_history")
+    assert out["first"] == "1"
+    assert out["shown"] == ["devin-1"] and out["kept"] == ["devin-1"]
+    assert out["answered"] == [] and out["after"] == ""
 
 
 def test_a_warn_notice_is_a_red_alert_row() -> None:

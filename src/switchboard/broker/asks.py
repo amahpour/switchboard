@@ -17,23 +17,51 @@ reach every agent as the person's (#177). Typed text is the person's own and is 
 
 from __future__ import annotations
 
+import json
 import logging
-import re
+from collections.abc import Sequence
 from typing import Any
 
-from switchboard.broker.service import ServiceError
+from switchboard.broker import home
+from switchboard.broker.service import MAX_MESSAGE_ID, ServiceError
+from switchboard.delivery.rules import parse_mentions
 from switchboard.models import Message, Room
 from switchboard.reviews import ReviewError, pick
+from switchboard.schema import ASK_OPTIONS_MAX
 
 log = logging.getLogger(__name__)
 
 # How long an answered ask stays on the page while its agent hasn't spoken since: the card's "You answered".
 ANSWERED_SHOWN_S = 24 * 3600
+# a person's own messages read to see which of the questions to them they have answered
+QUESTION_ANSWERS = 1000
+
+
+def encode_options(options: Sequence[str]) -> str:
+    """An ask's options as the ``asks.options`` column stores them: JSON with each character as itself, so
+    an option's length there is its own length plus its quotes and any escapes."""
+    return json.dumps(list(options), ensure_ascii=False, separators=(",", ":"))
+
+
+def options_fit(options: Sequence[str]) -> str:
+    """``encode_options``, refused with what to change when it is over the column's bound
+    (``schema.ASK_OPTIONS_MAX``): checked before the ask's message is posted, never after."""
+    stored = encode_options(options)
+    if len(stored) > ASK_OPTIONS_MAX:
+        raise ServiceError(
+            "bad_request",
+            f"the options are too long together once stored ({len(stored)} > {ASK_OPTIONS_MAX} characters):"
+            " give fewer or shorter answers",
+        )
+    return stored
 
 
 class Asks:
     def __init__(self, state: Any) -> None:
         self.state = state
+        # memberships with an answered ask on the page: their next message in the room takes it off, so the
+        # room is told then. Filled from what the page was last sent (``shown``), so a restart refills it.
+        self._answered: set[int] = set()
 
     @property
     def store(self) -> Any:
@@ -48,10 +76,37 @@ class Asks:
         """A room's open asks, and those answered whose agent hasn't spoken since, oldest first: what the
         page draws. A membership's id stays on the server."""
         since = self.state.clock.now() - ANSWERED_SHOWN_S
-        return [
-            {k: v for k, v in a.items() if k != "membership_id"}
-            for a in self.store.asks_shown(room.id, since)
-        ]
+        rows = self.store.asks_shown(room.id, since)
+        self._answered.update(a["membership_id"] for a in rows if a["state"] == "answered")
+        return [{k: v for k, v in a.items() if k != "membership_id"} for a in rows]
+
+    def questions(self, room: Room, person_key: int) -> list[dict[str, Any]]:
+        """Each agent's newest message to this person in ``room`` that they haven't answered (with a reply to
+        it, or a later message of theirs that names the agent), from the stored history of the last
+        ``home.WAIT_DAYS`` days: the Needs view's open questions, as message frames. The page holds only the
+        room's newest messages, and a question older than those is still one. The same test as the page's
+        (``needsOf``), which goes on from here with the messages that arrive."""
+        me = self.svc.person_name(person_key)
+        if me is None:
+            return []
+        now = self.state.clock.now()
+        found, mine = self.store.needs_lines(
+            room.id, me, now - home.WAIT_DAYS * home.DAY_S, home.CANDIDATES, QUESTION_ANSWERS
+        )
+        replied = {reply_to for _, reply_to, _ in mine if reply_to is not None}
+        named: dict[str, int] = {}
+        for mid, _, mentions in mine:
+            for n in mentions:
+                if isinstance(n, str):
+                    named[n.lower()] = max(named.get(n.lower(), 0), mid)
+        newest: dict[tuple[str, str], Message] = {}
+        for m, to_me in found:
+            if not home.addressed_to(m, me, to_me):
+                continue
+            if m.id in replied or named.get(m.sender_name.lower(), 0) > m.id:
+                continue
+            newest[(m.sender_name, m.sender_host or "")] = m  # oldest first, so the newest one stays
+        return self.svc.message_frames(sorted(newest.values(), key=lambda m: m.id))
 
     def owner_key(self, msg: Message) -> int:
         """Whose agent posted ``msg``, as ``room_people`` keys a person (0: the owner)."""
@@ -70,10 +125,17 @@ class Asks:
     def publish(self, room: Room) -> None:
         self.state.hub.asks(room.name, self.shown(room))
 
-    def opened(self, room: Room, msg: Message, membership_id: int, options: tuple[str, ...]) -> None:
-        """An agent's say ``msg`` asks its person to pick one of ``options``."""
-        self.store.add_ask(msg.id, room.id, membership_id, options)
+    def opened(self, room: Room) -> None:
+        """An agent's say in ``room`` was an ask: its row was stored with its message
+        (``store.insert_message``'s ``ask_options``), and the room is told."""
         self.publish(room)
+
+    def spoke(self, room: Room, membership_id: int) -> None:
+        """An agent said something in ``room``: an answered ask of its leaves the page now. A say from an
+        agent with none on the page runs nothing here."""
+        if membership_id in self._answered:
+            self._answered.discard(membership_id)
+            self.publish(room)
 
     def left(self, membership_id: int) -> None:
         """The agent left (or its session ended): its open asks close, and their rooms are told."""
@@ -101,7 +163,8 @@ class Asks:
     ) -> Message:
         """Answer an agent's message from the Needs view: pick one of its ask's options (by number, 1 to n),
         type an answer, or both. Only the person who owns the agent may. Returns the posted message."""
-        if type(message_id) is not int:
+        # a number out of a message id's range never reaches SQL, which would raise on it
+        if type(message_id) is not int or not 0 < message_id <= MAX_MESSAGE_ID:
             raise ServiceError("bad_request", "message must be a message id")
         target = self.store.get_message(message_id)
         if (
@@ -112,6 +175,15 @@ class Asks:
             or target.sender_membership_id is None
         ):
             raise ServiceError("not_found", f"no message {message_id} from an agent in {room.name}")
+        member = self.store.get_membership(target.sender_membership_id)
+        if member is None or member.left_at is not None or member.room_id != room.id:
+            # the answer @mentions the agent by name: once it has left, the name reaches nobody, or another
+            # agent that joined under it since
+            raise ServiceError(
+                "conflict",
+                f"{target.sender_name} has left {room.name} since it sent message {target.id}:"
+                " nothing would get the answer",
+            )
         name, person_id = person
         if self.owner_key(target) != self.svc.person_key(person_id):
             raise ServiceError(
@@ -132,7 +204,9 @@ class Asks:
                 raise ServiceError("bad_request", str(e)) from None
             lines.append(f"@{target.sender_name}: option {n + 1} of your ask.")
         if typed:
-            mentioned = re.search(rf"(?<![\w@])@{re.escape(target.sender_name)}\b", typed, re.IGNORECASE)
+            # the parser delivery reads the answer's mentions with, so a longer name that starts with the
+            # agent's (@claude-1-helper) is not taken for it
+            mentioned = parse_mentions(typed, [target.sender_name])
             lines.append(typed if mentioned or lines else f"@{target.sender_name} {typed}")
         if not lines:
             raise ServiceError("bad_request", "pick an option or write an answer")

@@ -37,6 +37,7 @@ from typing import TYPE_CHECKING, Any
 from switchboard import claims, envelope, search
 from switchboard.broker import cloud_agents
 from switchboard.broker import commands as cmds
+from switchboard.broker.asks import options_fit
 from switchboard.broker.restarts import RESTART_MESSAGE
 from switchboard.broker.service import MAX_MESSAGE_ID, ServiceError, when_text
 from switchboard.delivery import rules
@@ -1009,6 +1010,7 @@ class AgentService:
                 options = ask_options(params.get("options"))
             except ReviewError as e:
                 raise ServiceError("bad_request", str(e)) from None
+            options_fit(options)  # what the asks row stores must fit before the message is posted
         if "since" in params:
             try:
                 since = rules.since_id(params["since"], self.store.last_message_id(room.id))
@@ -1238,7 +1240,8 @@ class AgentService:
             # say() the same way it does from a person's message (service.human_say): see
             # rules.mentions_humans for why adding the literal word here is always safe.
             mentions = sorted(set(mentions) | {rules.HUMANS_MENTION})
-        if options and self.state.asks is not None:
+        is_ask = bool(options) and self.state.asks is not None
+        if is_ask:
             owner = self.state.asks.owner_name(room, p.host or "")
             if owner is not None:
                 mentions = sorted(set(mentions) | {owner.lower()})
@@ -1255,6 +1258,7 @@ class AgentService:
             sender_host=p.host or None,
             file_ids=file_ids or (),
             say_key_hash=key_hash,
+            ask_options=options_fit(options) if is_ask else None,
         )
         if room.review_on_link:
             # a new pull or merge request link here may ask for a review, when a person turned that on
@@ -1270,8 +1274,11 @@ class AgentService:
         if self.state.hosted_calls is not None:
             # the same for a call hosted on a person's machine (§54): the line waits for its relay's poll
             self.state.hosted_calls.speak(room.id, msg.text, membership_id=m.id, answering=answering)
-        if options and self.state.asks is not None:
-            self.state.asks.opened(room, msg, m.id, options)
+        if self.state.asks is not None:
+            if is_ask:
+                self.state.asks.opened(room)
+            else:
+                self.state.asks.spoke(room, m.id)  # an answered ask of its leaves the page (§65)
         return msg
 
     def read(self, conn: "HttpConn", params: dict[str, Any]) -> dict[str, Any]:

@@ -3133,10 +3133,14 @@ def _ws_hello(state: "BrokerState", sub: WsSubscriber, frame: dict[str, Any]) ->
         boards = state.boards.boards(room)  # the room it holds: no second read
         if boards:
             sub.offer({"t": "review", "room": name, "boards": boards})
-        # the room's agents' asks (§65), sent the same way, so a page that says hello later has them
-        asks = state.asks.shown(room)
-        if asks:
-            sub.offer({"t": "asks", "room": name, "asks": asks})
+        # the room's agents' asks (§65), sent the same way, and sent when there are none too: a page that says
+        # hello again (a reconnect) drops the cards it drew before, which may have been answered meanwhile
+        asks: dict[str, Any] = {"t": "asks", "room": name, "asks": state.asks.shown(room)}
+        if sub.person is not None:
+            # and, for this page's person alone, the questions to them that they haven't answered, from the
+            # room's stored history: the backlog above may start after one
+            asks["questions"] = state.asks.questions(room, sub.person)
+        sub.offer(asks)
     return True
 
 

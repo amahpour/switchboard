@@ -747,6 +747,30 @@ const SCENARIOS = {
              drawn: drawn, after: after, tiles: tiles };
   },
 
+  // the Needs view's questions from the stored history (§65): one the replay never held, sent at hello
+  async needs_history() {
+    const { w, ws } = await buildRoom(MEMBERS);
+    ws.deliver({ t: 'msg', room: '#build', msg: chat(30, 'claude-1', 'the sweep is done', {}) });
+    const old = chat(5, 'devin-1', '@alice is the old build still needed?', { harness: 'devin', mentions: ['alice'] });
+    ws.deliver({ t: 'asks', room: '#build', asks: [], questions: [old] });
+    await settle();
+    const box = w.$('needs');
+    const cards = function () {
+      return findAll(box, function (n) { return n.classList.contains('needs-card'); }).map(function (c) { return c.dataset.agent; });
+    };
+    const first = w.$('needs-count').textContent;
+    click(w.$('needs-toggle'));
+    await settle();
+    const shown = cards();
+    ws.deliver({ t: 'asks', room: '#build', asks: [] });  // an ask's change: no questions, and they are kept
+    await settle();
+    const kept = cards();
+    ws.deliver({ t: 'msg', room: '#build', msg: { id: 31, ts: TS + 31, kind: 'chat', from: 'alice', sender_kind: 'human',
+                                                    via: 'web', text: 'no, drop it', reply_to: 5, mentions: [], host: null } });
+    await settle();
+    return { first: first, shown: shown, kept: kept, answered: cards(), after: w.$('needs-count').textContent };
+  },
+
   async focus_mode_collapsing() {
     const { w, ws } = await buildRoom(MEMBERS);
     ws.deliver({ t: 'msg', room: '#build', msg: { id: 9, ts: TS + 9, kind: 'chat', from: 'alice', sender_kind: 'human',

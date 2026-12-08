@@ -1024,6 +1024,29 @@ ASKS_SHOWN = text(
     " AND later.id>a.answer_message_id)))"
     " ORDER BY a.message_id"
 )
+# a Needs view's questions from the room's stored history (§65): agents' messages that may be addressed to a
+# person (an @mention of them or of @humans, or a reply to something they said), newest first, never an ask;
+# the name test is only a prefilter, as Home's is, and ``asks.Asks.questions`` makes the exact one
+_NEEDS_QUESTIONS = (
+    "SELECT m.*, CASE WHEN EXISTS (SELECT 1 FROM messages p WHERE p.id=m.reply_to AND p.room_id=:room"
+    " AND p.sender_kind='human' AND lower(p.sender_name)=:me) THEN 1 ELSE 0 END AS to_me FROM messages m"
+    " WHERE m.room_id=:room AND m.kind='chat' AND m.sender_kind='agent' AND m.ts>=:since"
+    " AND (m.mentions!='[]' OR m.reply_to IS NOT NULL)"
+    " AND ({find}(lower(m.mentions), :mention)>0 OR {find}(lower(m.mentions), '\"humans\"')>0"
+    "  OR EXISTS (SELECT 1 FROM messages p WHERE p.id=m.reply_to AND p.room_id=:room"
+    "  AND p.sender_kind='human' AND lower(p.sender_name)=:me))"
+    " AND NOT EXISTS (SELECT 1 FROM asks a WHERE a.message_id=m.id)"
+    " ORDER BY m.id DESC LIMIT :n"
+)
+NEEDS_QUESTIONS = PerEngine(
+    sqlite=text(_NEEDS_QUESTIONS.format(find="instr")),
+    postgresql=text(_NEEDS_QUESTIONS.format(find="strpos")),
+)
+# that person's own chat messages after the oldest of those: what answered one (a reply, or naming its agent)
+NEEDS_ANSWERS = text(
+    "SELECT id, reply_to, mentions FROM messages WHERE room_id=:room AND kind='chat' AND sender_kind='human'"
+    " AND lower(sender_name)=:me AND id>:after ORDER BY id DESC LIMIT :n"
+)
 ASK_ANSWER = text(
     "UPDATE asks SET state='answered', answer_message_id=:answer, answered_by=:by, closed_at=:now"
     " WHERE message_id=:message AND state='open'"
@@ -2380,6 +2403,7 @@ class Store:
         say_key_hash: str | None = None,
         addressed_only: bool = False,
         unaddressed_chatter: bool = False,
+        ask_options: str | None = None,
     ) -> Message:
         """Persist a message and its per-recipient delivery rows in one transaction.
 
@@ -2400,8 +2424,11 @@ class Store:
         ``addressed_only``: a member the message does not address (no @mention, no live claim it names)
         gets no delivery row: a review board's line for whoever acts next (§37.4, #884) reaches nobody else.
         ``unaddressed_chatter``: a person's message is priority 0 (chatter) for a member it does not address,
-        instead of 2: an answer from the Needs view wakes the agent it answers and reaches the rest at their
-        next turn (§65).
+        instead of 2: an answer from the Needs view wakes the agent it answers and reaches the rest as
+        chatter (§65).
+        ``ask_options``: the message is an agent's ask (§65), and this is its options as stored
+        (``asks.encode_options``): the ``asks`` row is written in the same transaction, so a refused row
+        leaves no message posted without it.
         """
         if sender_host is not None and not valid_host(sender_host):
             raise ValueError(f"not a host name: {sender_host!r}")
@@ -2411,6 +2438,10 @@ class Store:
             sender_membership_id is None or sender_kind != "agent" or kind != "chat"
         ):
             raise ValueError("only an agent's chat message can have a say key")
+        if ask_options is not None and (
+            sender_membership_id is None or sender_kind != "agent" or kind != "chat"
+        ):
+            raise ValueError("only an agent's chat message can be an ask")
         skip = {int(x) for x in skip_memberships}
         now = self.clock.now()
         mentions_l = sorted({m.lower() for m in mentions})
@@ -2456,6 +2487,17 @@ class Store:
                 )
                 if receipt != 1:
                     raise Conflict("this say key already has a post")
+            if ask_options is not None:
+                self.sql.run(
+                    ASK_INSERT,
+                    {
+                        "message": mid,
+                        "room": room_id,
+                        "membership": sender_membership_id,
+                        "options": ask_options,
+                        "now": now,
+                    },
+                )
             if meeting_id is not None:
                 self.sql.run(MEETING_LINE_PUSHED, {"id": meeting_id})
             if kind == "chat":
@@ -3936,19 +3978,6 @@ class Store:
     # One row a cloud token's named agent: the wake belongs to the agent, not its token.
     # ---------------------------------------------------------------- an agent's asks (§65)
 
-    def add_ask(self, message_id: int, room_id: int, membership_id: int, options: Sequence[str]) -> None:
-        """Record that ``message_id``, an agent's say, asks its person to pick one of ``options``."""
-        self.sql.run(
-            ASK_INSERT,
-            {
-                "message": message_id,
-                "room": room_id,
-                "membership": membership_id,
-                "options": json.dumps(list(options)),
-                "now": self.clock.now(),
-            },
-        )
-
     def ask_open(self, message_id: int) -> dict[str, Any] | None:
         """The open ask of ``message_id`` (its room, membership and options), or None."""
         row = self.sql.one(ASK_OPEN, {"message": message_id})
@@ -3981,6 +4010,34 @@ class Store:
             }
             for r in self.sql.all(ASKS_SHOWN, {"room": room_id, "since": since})
         ]
+
+    def needs_lines(
+        self, room_id: int, me: str, since: float, window: int, answers: int
+    ) -> tuple[list[tuple[Message, bool]], list[tuple[int, int | None, list[str]]]]:
+        """What a room's stored history holds for ``me``'s Needs view (§65): its newest ``window`` agent
+        messages since ``since`` that may be addressed to them, oldest first, as ``(message, replies_to_me)``,
+        and their own newest ``answers`` chat messages after the oldest of those, as ``(id, reply_to,
+        mentions)``. Two reads; the caller decides which are still open."""
+        me = me.lower()
+        rows = self.sql.all(
+            NEEDS_QUESTIONS,
+            {"room": room_id, "me": me, "mention": f'"{me}"', "since": since, "n": max(1, int(window))},
+        )
+        found = [(Message.from_row(r), bool(r["to_me"])) for r in reversed(rows)]
+        if not found:
+            return [], []
+        mine = self.sql.all(
+            NEEDS_ANSWERS, {"room": room_id, "me": me, "after": found[0][0].id, "n": max(1, int(answers))}
+        )
+        replies = [
+            (
+                int(r["id"]),
+                None if r["reply_to"] is None else int(r["reply_to"]),
+                json.loads(r["mentions"] or "[]"),
+            )
+            for r in mine
+        ]
+        return found, replies
 
     def answer_ask(self, message_id: int, answer_id: int, by: str) -> bool:
         """Mark an open ask answered by the message ``answer_id`` that ``by`` posted. False when it was not

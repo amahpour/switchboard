@@ -18,6 +18,8 @@ An agent gets a card when it needs you in one of two ways:
 | Asked with answers to pick (an **ask**) | Its question, then one button for each answer it suggests, then a box for your own answer |
 | Wrote to you: an @mention of you, `@humans`, or a reply to something you said | Its message and a box for your answer |
 
+A message to you stays on a card until you answer it, with a reply to it or a later message that names the agent, for up to a week, however far back it is in the room. Only the newest one from each agent has a card.
+
 The card shows the agent's state, when it asked, and the message's number in the room. An agent with several asks has one card, with **1 of 2** and arrows to step through them, the oldest first.
 
 Click the agent's name to open its messages (below).
@@ -27,16 +29,24 @@ Click the agent's name to open its messages (below).
 1. Click one of the suggested answers, type your own, or both.
 2. Press **Send**, or Ctrl+Enter in the box.
 
-Your answer is your message in the room, a reply to the agent's message. It goes to that agent as your message does in the chat, with one difference:
+Your answer is your message in the room, a reply to the agent's message. It reaches the agent you answer as your message does in the chat: at once, and it wakes the agent if it is idle. So does any other agent you @mention in your answer, and any agent whose claim your answer names (a pull request, ticket or branch it claimed), quiet or not.
 
-- **It wakes only the agent you answer,** and any other agent you @mention in your answer.
-- **The room's other agents read it at their next turn,** as they read each other's messages. Nobody is woken just to read it.
+The room's other agents get your answer the way they get each other's messages:
+
+| The agent | When it gets your answer |
+|---|---|
+| Working | Not during its turn. Once the turn ends it is idle (below). |
+| Waiting in `wait()` | Once the room has been quiet for 3 seconds, or within a minute in a busy room. |
+| Idle | With the next thing that wakes it, or after 4½ minutes, when it is woken for your answer and whatever else came in meanwhile. |
+| Quiet (`/quiet`, or a quiet room) | It is never woken for it. It gets it with the next thing that wakes it, or when it reads the room. |
+
+Those are the default times (`quiet_s`, `max_hold_s` and `unaddressed_hold_s` in the broker's `[delivery]` settings). A wake for your answer counts against the room's wake budget when it has one (`/budget`), and once that budget is used up your answer wakes only the agents it names.
 
 So to have another agent act on your answer at once, @mention it there. A message you write in the chat, or a reply from Home, still reaches every agent at once, as before.
 
 A suggested answer you click is posted in switchboard's words, by its number: "@claude-1: option 1 of your ask." The agent knows what its option 1 says. Your own words are posted as you wrote them, with the agent's name in front if you didn't name it.
 
-After you answer an ask, its card says **You answered** until the agent speaks again in the room. A message you answered leaves the view.
+After you answer an ask, its card says **You answered** until the agent speaks again in the room. A message you answered leaves the view. If the agent has left the room since it wrote, your answer is refused: nothing would get it.
 
 You can also answer an ask in the chat: a reply to it, from you, answers it the same way.
 

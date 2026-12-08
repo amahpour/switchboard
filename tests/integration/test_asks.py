@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from conftest import InProcBroker
@@ -26,6 +27,8 @@ from test_passkeys import hosted_broker, stop
 from test_people import Browser, join_as_bob, set_up
 
 from switchboard import db
+from switchboard.broker.hub import WsSubscriber
+from switchboard.broker.web import _ws_hello
 from switchboard.config import Config
 from switchboard.models import session_key
 
@@ -200,17 +203,22 @@ async def test_an_open_question_without_options_takes_a_typed_answer(broker: InP
         assert classified(broker, "codex-1", body["id"]) == (0, 0)
 
 
-async def test_an_ordinary_reply_still_reaches_every_agent_at_once(broker: InProcBroker) -> None:
-    """Outside the Needs view nothing changes: alice's chat reply to claude-1's message is priority 2 for
-    every agent, as before. Fails if the Needs view's wake rule leaked into the room's own say."""
+async def test_a_chat_reply_to_an_ask_still_reaches_every_agent_at_once(broker: InProcBroker) -> None:
+    """Outside the Needs view nothing changes: alice's chat reply to claude-1's ask answers it, and it is
+    priority 2 for every agent, as any message of hers is. Fails if the Needs view's wake rule leaked into the
+    room's own say, or a reply from the chat leaves the ask open."""
     async with (
         FakeAgent(broker.home, "plain-claude") as claude,
         FakeAgent(broker.home, "plain-codex") as codex,
     ):
         await claude.join("#build", "claude-1")
         await codex.join("#build", "codex-1")
-        said = int((await claude.say("#build", "Done in .worktrees/claude-1."))["posted_id"])
-        reply = person_says(broker, "Thanks", reply_to=said)
+        ask_id = int((await claude.call("say", room="#build", text=QUESTION, options=OPTIONS))["posted_id"])
+        reply = person_says(broker, "Not yet, wait for main to settle.", reply_to=ask_id)
+        assert row(broker, "SELECT state, answer_message_id FROM asks WHERE message_id=?", ask_id) == (
+            "answered",
+            reply,
+        )
         assert classified(broker, "claude-1", reply) == (2, 0)
         assert classified(broker, "codex-1", reply) == (2, 0)
 
@@ -259,6 +267,175 @@ async def test_answers_are_checked(broker: InProcBroker) -> None:
         assert row(broker, "SELECT state FROM asks WHERE message_id=?", ask_id) == ("open",)
 
 
+async def test_a_longer_name_that_starts_with_the_agents_is_not_a_mention_of_it(broker: InProcBroker) -> None:
+    """alice's typed answer to claude-1 names @claude-1-helper, another agent whose name starts with
+    claude-1's. That is not an @mention of claude-1, as delivery reads names, so claude-1's name goes in
+    front and claude-1 gets the answer at priority 2. Fails if a prefix match posts it as written, leaving
+    claude-1 a priority 0 answer to an ask that is closed."""
+    async with (
+        FakeAgent(broker.home, "prefix-claude") as claude,
+        FakeAgent(broker.home, "prefix-helper") as helper,
+    ):
+        await claude.join("#build", "claude-1")
+        await helper.join("#build", "claude-1-helper")
+        ask_id = int((await claude.call("say", room="#build", text=QUESTION, options=OPTIONS))["posted_id"])
+        status, body = answer(broker, {"message": ask_id, "text": "Ask @claude-1-helper for a checkout."})
+        assert status == 200, body
+        assert row(broker, "SELECT text FROM messages WHERE id=?", body["id"]) == (
+            "@claude-1 Ask @claude-1-helper for a checkout.",
+        )
+        assert classified(broker, "claude-1", body["id"]) == (2, 1)
+        assert classified(broker, "claude-1-helper", body["id"]) == (2, 1)
+
+
+async def test_options_in_any_script_are_stored_and_an_ask_too_long_to_store_is_not_posted(
+    broker: InProcBroker,
+) -> None:
+    """Four options of 200 Chinese characters are an ask, stored as written: escaped as \\uXXXX they were
+    4,800 characters, over the column's 2,000, and the row was refused after the message was posted. Four of
+    200 control characters, which JSON escapes in any encoding, are refused whole, and no message is posted.
+    Fails if valid options are lost, or an ask's message is posted without its row."""
+    async with FakeAgent(broker.home, "wide-claude") as claude:
+        await claude.join("#build", "claude-1")
+        wide = [chr(0x4E00 + i) * 200 for i in range(4)]
+        res = await claude.call("say", room="#build", text=QUESTION, options=wide)
+        assert res.get("posted_id"), res
+        stored = row(broker, "SELECT options, state FROM asks WHERE message_id=?", int(res["posted_id"]))
+        assert stored is not None and json.loads(stored[0]) == wide and stored[1] == "open"
+        before = row(broker, "SELECT count(*) FROM messages")
+        controls = [chr(1 + i) * 200 for i in range(4)]
+        res = await claude.call("say", room="#build", text="Which one?", options=controls)
+        assert res.get("ok") is False and "too long" in res["error"], res
+        assert row(broker, "SELECT count(*) FROM messages") == before
+
+
+async def test_a_message_id_out_of_range_is_refused_before_it_reaches_sql(broker: InProcBroker) -> None:
+    """A message id past a signed 64-bit integer, zero or negative is a 400, with nothing posted. Fails if
+    the number reaches the store, where SQLite raises OverflowError (a 500)."""
+    before = row(broker, "SELECT count(*) FROM messages")
+    for message in (2**63, 2**70, 0, -1):
+        status, body = answer(broker, {"message": message, "text": "hi"})
+        assert status == 400, (message, status, body)
+    assert row(broker, "SELECT count(*) FROM messages") == before
+
+
+async def test_an_answer_to_an_agent_that_has_left_is_refused(broker: InProcBroker) -> None:
+    """claude-1 asked alice something in words and left the room. Her typed answer to it is refused (409)
+    and nothing is posted: its @claude-1 would reach nobody, or another agent that joined as claude-1 since.
+    Fails if a membership that has left is accepted."""
+    async with FakeAgent(broker.home, "gone-claude") as claude:
+        await claude.join("#build", "claude-1")
+        q = int((await claude.say("#build", "@alice which checkout should I use?"))["posted_id"])
+        assert (await claude.call("leave", room="#build"))["ok"]
+        before = row(broker, "SELECT count(*) FROM messages")
+        status, body = answer(broker, {"message": q, "text": "the spare checkout"})
+        assert status == 409, body
+        assert "has left" in body["message"], body
+        assert row(broker, "SELECT count(*) FROM messages") == before
+
+
+async def test_a_quiet_agent_whose_claim_the_answer_names_is_woken_by_it(broker: InProcBroker) -> None:
+    """codex-1 holds a claim on owner/repo#12 and is quiet (§50). alice's answer to claude-1's ask names that
+    claim: codex-1 gets it as an @mention of it, priority 2, as a named claim makes any message (§8.1, #541),
+    and its waiting wait() returns it. bravo-1, which holds nothing, gets it as chatter. Fails if a claim's
+    holder is left to the chatter rules, or the answer wakes everyone."""
+    key = "owner/repo#12"
+    async with (
+        FakeAgent(broker.home, "watch-claude") as claude,
+        FakeAgent(broker.home, "watch-codex") as codex,
+        FakeAgent(broker.home, "watch-bravo") as bravo,
+    ):
+        await claude.join("#build", "claude-1")
+        await codex.join("#build", "codex-1")
+        await bravo.join("#build", "bravo-1")
+        assert (await codex.call("claim", room="#build", key=key, ttl=600))["ok"]
+        membership = row(broker, "SELECT id FROM memberships WHERE screen_name='codex-1' AND left_at IS NULL")
+        assert membership is not None
+        broker.on_loop(broker.state.store.set_quiet, int(membership[0]), True)
+        ask_id = int((await claude.call("say", room="#build", text=QUESTION, options=OPTIONS))["posted_id"])
+        waiting = codex.wait_task("#build", timeout_s=30)
+        status, body = answer(broker, {"message": ask_id, "option": 2, "text": f"Wait for {key} to merge."})
+        assert status == 200, body
+        got = await waiting
+        assert f"id={body['id']} " in got["text"], got
+        assert classified(broker, "claude-1", body["id"]) == (2, 1)
+        assert classified(broker, "codex-1", body["id"]) == (2, 1)
+        assert classified(broker, "bravo-1", body["id"]) == (0, 0)
+
+
+def frames(sub: WsSubscriber, kind: str) -> list[dict[str, Any]]:
+    """The frames of ``kind`` a page's subscriber has been sent so far, oldest first (it keeps none)."""
+    out = []
+    while not sub.q.empty():
+        f = sub.q.get_nowait()
+        if isinstance(f, dict) and f.get("t") == kind:
+            out.append(f)
+    return out
+
+
+def page_hello(b: InProcBroker, after: int | None = None) -> WsSubscriber:
+    """A page of alice's (the owner, 0) that says hello for #build, from ``after`` when given, and follows
+    it."""
+    sub = WsSubscriber()
+    sub.person = 0
+    hello = {"t": "hello", "rooms": ["#build"], "after": {} if after is None else {"#build": after}}
+    assert b.on_loop(_ws_hello, b.state, sub, hello)
+    b.on_loop(lambda: b.state.hub.add(sub))
+    return sub
+
+
+async def test_an_answered_card_goes_when_its_agent_speaks_and_a_hello_with_no_asks_says_so(
+    broker: InProcBroker,
+) -> None:
+    """A page following #build has claude-1's answered ask, and gets an asks frame without it as soon as
+    claude-1 says anything. A page that says hello then gets an asks frame with none, so one that reconnects
+    drops the cards it drew before. Fails if an answered card stays until some other ask changes, or an
+    empty room's hello leaves the old cards."""
+    async with FakeAgent(broker.home, "spoke-claude") as claude:
+        await claude.join("#build", "claude-1")
+        ask_id = int((await claude.call("say", room="#build", text=QUESTION, options=OPTIONS))["posted_id"])
+        assert answer(broker, {"message": ask_id, "option": 1})[0] == 200
+        page = page_hello(broker)
+        assert [(a["id"], a["state"]) for a in frames(page, "asks")[-1]["asks"]] == [(ask_id, "answered")]
+        await claude.say("#build", "Running it now.")
+        told = frames(page, "asks")
+        assert told and told[-1]["asks"] == [], told
+        again = frames(page_hello(broker), "asks")
+        assert again and again[-1]["asks"] == [], again
+
+
+async def test_a_hello_carries_the_persons_open_questions_from_the_stored_history(
+    broker: InProcBroker,
+) -> None:
+    """claude-1 asked alice twice in words; codex-1 asked and she replied; bravo-1 asked and she later named
+    it; delta-1 asked with options (an ask, not a question). A page's hello from after the last message
+    replays nothing, and still carries claude-1's newest question, and only that. Fails if the Needs view's
+    questions depend on the messages the page was replayed."""
+    async with (
+        FakeAgent(broker.home, "hist-claude") as claude,
+        FakeAgent(broker.home, "hist-codex") as codex,
+        FakeAgent(broker.home, "hist-bravo") as bravo,
+        FakeAgent(broker.home, "hist-delta") as delta,
+    ):
+        for agent, name in ((claude, "claude-1"), (codex, "codex-1"), (bravo, "bravo-1"), (delta, "delta-1")):
+            await agent.join("#build", name)
+        await claude.say("#build", "@alice which checkout should I use?")
+        newest = int((await claude.say("#build", "@alice and which branch?"))["posted_id"])
+        asked = int((await codex.say("#build", "@alice may I rebase?"))["posted_id"])
+        person_says(broker, "Yes, rebase.", reply_to=asked)
+        await bravo.say("#build", "@alice is the build green?")
+        person_says(broker, "@bravo-1 it is.")
+        await delta.call("say", room="#build", text=QUESTION, options=OPTIONS)
+        last = row(broker, "SELECT max(id) FROM messages")
+        assert last is not None
+        page = page_hello(broker, after=int(last[0]))
+        sent = [page.q.get_nowait() for _ in range(page.q.qsize())]
+        assert not [f for f in sent if f.get("t") == "msg"], sent  # nothing replayed
+        asks = [f for f in sent if f.get("t") == "asks"][-1]
+        assert [(q["id"], q["from"]) for q in asks["questions"]] == [(newest, "claude-1")], asks
+
+
+@pytest.mark.sqlite_only("deleting a room takes a verified backup of SQLite's file first (§28.6)")
 async def test_deleting_the_room_deletes_its_asks(broker: InProcBroker) -> None:
     """A room with an ask can still be deleted, and its asks go with it. Fails if the new table's rows are
     left behind or block the delete's foreign-key check."""
@@ -308,8 +485,8 @@ def test_only_the_agents_owner_answers_its_ask() -> None:
                 text=QUESTION,
                 sender_membership_id=m.id,
                 sender_harness="claude",
+                ask_options=json.dumps(OPTIONS),
             )
-            store.add_ask(msg.id, room.id, m.id, OPTIONS)
             return int(msg.id)
 
         ask_id = b.on_loop(seed)

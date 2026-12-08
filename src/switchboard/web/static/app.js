@@ -148,6 +148,8 @@
     needsDrafts: new Map(), // '<room>|<message id>' -> { text, pick, error, busy }: an answer being written
     needsPage: new Map(),   // an agent's label -> which of its asks its card shows
     needsNodes: null,       // the last rebuild's focusable nodes by key, to put focus back
+    needsFocus: null,       // where the keyboard last was in the Needs view, for a rebuild that finds it dropped
+    needsRebuilding: false, // a rebuild is replacing the view's nodes (a focusout then is not the person's)
     everyone: [],        // every person on a hosted broker, from the `people` frame (#354); empty on a desktop
     online: new Set(),   // those of them with a page open now
     peopleAll: false,    // a long People list is shown whole
@@ -4312,6 +4314,9 @@
       // the room's agents' asks (§65), every open one and those answered whose agent hasn't spoken since
       if (!r) return;
       r.asks = Array.isArray(f.asks) ? f.asks : [];
+      // at hello, also the questions to this person they haven't answered, from the room's stored history:
+      // the replay may start after one (a later frame without them keeps these)
+      if (Array.isArray(f.questions)) r.needsQuestions = f.questions;
       if (f.room === state.active) scheduleNeeds();
     } else if (f.t === 'icons') {
       // an agent's avatar was set or reset (§29.11): the stylesheet, and the list if Settings shows it
@@ -8101,7 +8106,7 @@
   // shows them. An answer goes to /answer, which only the agent's person may use: it wakes that agent and any it
   // @mentions, and the room's other agents read it at their next turn. What is typed survives a rebuild.
   function needsNote(name) {
-    return 'Wakes ' + name + '; the others see it at their next turn. @mention an agent to wake it too.';
+    return 'Wakes ' + name + ' now; the others get it as they get each other’s messages. @mention an agent to wake it too.';
   }
 
   function agentKey(name, host) { return label(name, host || ''); }
@@ -8137,9 +8142,19 @@
       if (m.reply_to) replied.add(m.reply_to);
       for (const n of (m.mentions || [])) named.set(n, m.id);
     }
-    for (const m of r.msgs) {
+    // the server's questions from before the replay (already addressed to this person), then the page's own
+    // messages, oldest first; what this person said since either answers it the same way
+    const seen = new Set();
+    const told = new Set();
+    const candidates = [];
+    for (const m of (r.needsQuestions || [])) {
+      if (m && typeof m.id === 'number' && !seen.has(m.id)) { seen.add(m.id); told.add(m.id); candidates.push(m); }
+    }
+    for (const m of r.msgs) if (!seen.has(m.id)) { seen.add(m.id); candidates.push(m); }
+    candidates.sort(function (a, b) { return a.id - b.id; });
+    for (const m of candidates) {
       if (m.kind !== 'chat' || m.sender_kind !== 'agent' || askIds.has(m.id)) continue;
-      if (!addressedToMe(r, m)) continue;
+      if (!told.has(m.id) && !addressedToMe(r, m)) continue;
       if (replied.has(m.id) || (named.get(String(m.from).toLowerCase()) || 0) > m.id) continue;
       slot(m.from, m.host).question = m;  // the newest one is kept
     }
@@ -8203,10 +8218,13 @@
     const box = $('needs');
     const r = activeRoom();
     if (!r) { box.replaceChildren(); return; }
-    // keyboard focus, and where the caret was, survive the rebuild
+    // keyboard focus, and where the caret was, survive the rebuild: on the same control, else (a Send that
+    // answered, a pager arrow at its end) on what stands nearest, so it is never dropped to the page
+    trackNeedsFocus(box);
     const f = document.activeElement;
-    const fkey = f && f.dataset ? f.dataset.nkey : null;
-    const caret = fkey && typeof f.selectionStart === 'number' ? [f.selectionStart, f.selectionEnd] : null;
+    const inBox = !!(f && f !== document.body && box.contains(f));
+    const was = inBox ? needsFocusOf(box, f) : (!f || f === document.body ? state.needsFocus : null);
+    const caret = inBox && typeof f.selectionStart === 'number' ? [f.selectionStart, f.selectionEnd] : null;
     const nodes = new Map();
     state.needsNodes = nodes;
     const needs = needsOf(r);
@@ -8218,8 +8236,10 @@
     const ordered = Array.from(needs.values()).sort(function (a, b) { return first(a) - first(b); });
     const main = el('div', 'needs-main');
     const head = el('div', 'needs-head');
-    head.append(el('span', 'needs-pill' + (open.length ? '' : ' none'),
-      open.length ? open.length + (open.length === 1 ? ' agent needs you' : ' agents need you') : 'Nothing needs you now'));
+    const pill = el('span', 'needs-pill' + (open.length ? '' : ' none'),
+      open.length ? open.length + (open.length === 1 ? ' agent needs you' : ' agents need you') : 'Nothing needs you now');
+    pill.tabIndex = -1;  // where the keyboard goes when the card it was on has gone and no other is left
+    head.append(pill);
     head.append(el('span', 'needs-sub', 'Agents’ chat with each other is hidden here and stays in the room.'));
     main.append(head);
     const cards = ordered.map(function (s) { return needsCard(r, s, nodes); }).filter(Boolean);
@@ -8238,13 +8258,49 @@
     if (working.length) main.append(needsList(r, 'Nothing needed now', working, nodes));
     if (gone.length) main.append(needsList(r, 'Not connected', gone, nodes));
     if (!r.members.length) main.append(el('p', 'needs-none', 'No agents in this room yet.'));
+    state.needsRebuilding = true;
     box.replaceChildren(main);
     if (state.needsDrawer && state.needsDrawer.room === r.name) box.append(needsDrawer(r, nodes));
-    const back = fkey ? nodes.get(fkey) : null;
-    if (back) {
-      back.focus();
-      if (caret && typeof back.setSelectionRange === 'function') back.setSelectionRange(caret[0], caret[1]);
+    state.needsRebuilding = false;
+    if (!was) return;
+    let back = was.nkey ? nodes.get(was.nkey) || null : null;
+    const same = !!back && !back.disabled;
+    if (back && back.disabled && was.alt) back = nodes.get(was.alt) || null;  // the pager's other arrow
+    if (back && back.disabled) back = null;
+    if (!back && was.agent) back = nodes.get('nick|' + was.agent) || null;  // its card's name
+    if (!back) {
+      // its card has gone (answered): the card now in its place, else the count above the cards
+      const cards = main.querySelectorAll('.needs-card');
+      const c = cards.length ? cards[Math.min(was.index, cards.length - 1)] : null;
+      back = (c && c.querySelector('.nick')) || pill;
     }
+    back.focus();
+    if (same && caret && typeof back.setSelectionRange === 'function') back.setSelectionRange(caret[0], caret[1]);
+  }
+
+  // where the keyboard is in the Needs view: the control's key, the other pager arrow, and its card
+  function needsFocusOf(box, f) {
+    const card = f.closest ? f.closest('.needs-card') : null;
+    const cards = Array.from(box.querySelectorAll('.needs-card'));
+    return {
+      nkey: (f.dataset && f.dataset.nkey) || null,
+      alt: (f.dataset && f.dataset.nalt) || null,
+      agent: card ? card.dataset.agent : null,
+      index: card ? Math.max(0, cards.indexOf(card)) : 0,
+    };
+  }
+
+  // remembered between rebuilds, for a rebuild that finds the keyboard dropped to the page (a focused control
+  // that was disabled or removed meanwhile); forgotten once the person takes the keyboard somewhere else
+  function trackNeedsFocus(box) {
+    if (box.dataset.focusTracked) return;
+    box.dataset.focusTracked = '1';
+    box.addEventListener('focusin', function (ev) { state.needsFocus = needsFocusOf(box, ev.target); });
+    box.addEventListener('focusout', function (ev) {
+      if (state.needsRebuilding) return;
+      const to = ev.relatedTarget;
+      if (to ? !box.contains(to) : ev.target.isConnected) state.needsFocus = null;
+    });
   }
 
   function needsAvatar(r, name, host) {
@@ -8290,6 +8346,10 @@
       next.setAttribute('aria-label', 'Next ask from ' + s.name);
       next.title = 'Next';
       next.disabled = at >= items.length - 1;
+      prev.dataset.nkey = next.dataset.nalt = 'prev|' + key;
+      next.dataset.nkey = prev.dataset.nalt = 'next|' + key;
+      nodes.set(prev.dataset.nkey, prev);
+      nodes.set(next.dataset.nkey, next);
       prev.addEventListener('click', function () { state.needsPage.set(key, at - 1); renderNeeds(); });
       next.addEventListener('click', function () { state.needsPage.set(key, at + 1); renderNeeds(); });
       pager.append(prev, el('span', null, (at + 1) + ' of ' + items.length), next);

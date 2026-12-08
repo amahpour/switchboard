@@ -880,6 +880,8 @@ ROOM_COORDINATORS = sa.Table(
 # owner answers it (``answer_message_id``, ``answered_by``) or the agent leaves the room (closed). The
 # options are the agent's words, a JSON list of 2 to 4 strings, each checked and redacted by
 # ``reviews.options``.
+# the stored JSON's bound: ``asks.encode_options`` is checked against it before the ask's message is posted
+ASK_OPTIONS_MAX = 2000
 ASKS = sa.Table(
     "asks",
     METADATA,
@@ -899,7 +901,7 @@ ASKS = sa.Table(
     sa.Column("answered_by", TEXT),
     sa.Column("closed_at", REAL),
     check("state IN ('open','answered','closed')"),
-    check("length(options) BETWEEN 2 AND 2000"),
+    check(f"length(options) BETWEEN 2 AND {ASK_OPTIONS_MAX}"),
     check("answered_by IS NULL OR length(answered_by) BETWEEN 1 AND 100"),
 )
 sa.Index("asks_room_open", ASKS.c.room_id, ASKS.c.message_id, **where("state='open'"))

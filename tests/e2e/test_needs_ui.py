@@ -97,7 +97,9 @@ def test_a_clicked_answer_and_a_typed_one_are_sent_and_the_cards_follow(ui: UI) 
     expect(asker.locator(".nc-send")).to_be_disabled()
     asker.locator(".nc-opt", has_text="Yes, run it").click()
     expect(asker.locator(".nc-opt", has_text="Yes, run it")).to_have_attribute("aria-pressed", "true")
-    expect(asker.locator(".nc-note")).to_contain_text("Wakes asker; the others see it at their next turn.")
+    expect(asker.locator(".nc-note")).to_contain_text(
+        "Wakes asker now; the others get it as they get each other’s messages."
+    )
     asker.locator(".nc-send").click()
     expect(asker.locator(".nc-answered")).to_contain_text("You answered")
     mentioner = card(page, "mentioner")
@@ -114,6 +116,43 @@ def test_a_clicked_answer_and_a_typed_one_are_sent_and_the_cards_follow(ui: UI) 
     got = ui.world.broker.on_loop(answers)
     assert ("@asker: option 1 of your ask.", ids["asker"]) in got, got
     assert ("@mentioner the spare checkout, after asker is done", ids["mentioner"]) in got, got
+
+
+def test_the_keyboard_stays_in_the_view_on_the_pager_and_after_send(ui: UI) -> None:
+    """With the keyboard: asker asked twice, so its card has a pager. Enter on Next shows the second ask and
+    the keyboard moves to Previous, Next being at its end; Enter on Previous goes back and it moves to Next.
+    Send on asker's first ask answers it, and the keyboard goes to asker's name on the card that is left; Send
+    on mentioner's card, which then leaves the view, puts it on the card in its place. Fails if focus is
+    dropped to the page after a rebuild."""
+    world = ui.world
+    room = "#needs-keys"
+    world.create_room(room)
+    world.add_agents(room, ("asker", "mentioner"))
+    world.agent_ask(room, "asker", QUESTION, OPTIONS)
+    world.agent_ask(room, "asker", "And the docs build too?", OPTIONS)
+    world.agent_say(room, "mentioner", "@alice which checkout should I use?")
+    page = ui.open("needs-keys", viewport={"width": 1440, "height": 900})
+    page.click("#needs-toggle")
+    asker = card(page, "asker")
+    expect(asker.locator(".nc-pager")).to_contain_text("1 of 2")
+    asker.locator(".nc-step:not(.back)").focus()
+    page.keyboard.press("Enter")
+    expect(asker.locator(".nc-pager")).to_contain_text("2 of 2")
+    expect(asker.locator(".nc-step.back")).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(asker.locator(".nc-pager")).to_contain_text("1 of 2")
+    expect(asker.locator(".nc-step:not(.back)")).to_be_focused()
+    asker.locator(".nc-opt", has_text="Not yet").click()
+    asker.locator(".nc-send").focus()
+    page.keyboard.press("Enter")
+    expect(asker.locator(".nc-pager")).to_have_count(0)  # one open ask left
+    expect(asker.locator(".nick")).to_be_focused()
+    mentioner = card(page, "mentioner")
+    mentioner.locator("textarea").fill("the spare checkout")
+    mentioner.locator(".nc-send").focus()
+    page.keyboard.press("Enter")
+    expect(card(page, "mentioner")).to_have_count(0)
+    expect(page.locator("#needs .needs-card .nick").first).to_be_focused()
 
 
 def test_an_agents_drawer_lists_its_own_messages_and_escape_closes_it(ui: UI) -> None:
