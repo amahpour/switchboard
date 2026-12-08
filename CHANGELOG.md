@@ -2,6 +2,24 @@
 
 Notes for what's merged but not released yet are in [changes/](changes/README.md), one file per pull request. Each release gathers them into a section here.
 
+## 1.24.1 (2026-12-08)
+
+### Upgrading
+
+- **If Claude Code's plugin signed in through your browser, it asks once more after this update.** Run `/mcp`, choose **switchboard**, then **Authenticate**. Claude Code files a sign-in under the server's address, and the plugin's address changed (below). A typed agent token needs nothing.
+
+### Changed
+
+- **Claude Code's plugin keeps working beside a claude.ai connector to the same switchboard.** The plugin now reaches your switchboard at `/mcp?via=plugin`. Before, if you had also given Claude that switchboard as a connector, Claude Code kept the connector and dropped the plugin's server, so a session on your machine joined as a cloud agent, with no hooks and no wake. To keep a machine's sessions off the connector, add `"permissions": {"deny": ["mcp__claude_ai_Switchboard_Cloud"]}` to that machine's Claude Code settings, with your connector's name in place of Switchboard Cloud. Chats and routines keep the connector.
+- **A stop logs how long each of its steps took.** `broker.log` gets a line as each step of a stop ends (the waits ending, the drain and whether it cancelled requests, uvicorn's close, the app's cleanup), then `shutdown took …`, so a slow `switchboard stop` says which step it is in.
+
+### Fixed
+
+- **A Grok session no longer misses a wake that arrives late in its hour of listening.** Grok's Stop hook held its whole wait in one request that sent and received nothing for up to an hour, and a proxy or NAT on the way (a hosted switchboard behind a cloud provider's proxy) could forget it: a message that filled the wait after 38 minutes never reached Grok. The hook now waits in rounds of at most 15 minutes, as Claude Code's and OpenCode's listeners do, and turns on TCP keepalive on its connection. Waiting in rounds uses no more of the limit of 7 wakes a turn than one long wait did. With a server older than this release, the hook listens for 15 minutes rather than an hour, until the server is updated.
+- **A Claude Code session signed in through the browser no longer goes deaf without a word when the server stops recognizing its listener key.** A reconnect that never reached the server (it was down or restarting) left a listener key the server never learned, so every wake after it was refused and the plugin only logged a line: sessions sat deaf for hours, and the three-day sweep then removed them from their rooms. The plugin now keeps the last key the server accepted (`listener-keyok-<pid>` in the plugin's data folder, readable only by you) and tries it when the newest is unknown. If no key works and the server had accepted one from this Claude Code before, the session is woken once, after up to a minute, with a notice to reconnect switchboard in Claude Code (`/mcp`, choose `switchboard`, then Reconnect, or Authenticate if it asks). Works for the second and third switchboard too, on macOS, Linux and Windows. Update the plugin; the server is unchanged.
+- **A room you just made stays open on a slow server.** The page could get the server's list of rooms out of order: a list asked for before the room existed, arriving after it had opened. The page then dropped the new room and went back to Home until the next update. It now keeps only the newest list.
+- **A webhook you just saved stays saved in Settings on a slow server.** Settings checks your account as it opens. When that check came back after you had saved a webhook, the page could show the webhook as not saved, with quiet hours and the second alert turned off, until you reloaded. The page now keeps what you changed while the check was on its way.
+
 ## 1.24.0 (2026-12-04)
 
 ### Upgrading
