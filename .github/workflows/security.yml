@@ -1,9 +1,8 @@
-# Issue #101: reports on PRs and main. These jobs are not in test.yml's required CI aggregate.
+# Issue #101: reports after each merge to main (and on demand), not in pull requests (#1118). These jobs are not in test.yml's required CI aggregate.
 # Findings are artifacts and job logs; nothing uploads to GitHub code scanning.
 name: security reports
 
 on:
-  pull_request:
   push:
     branches: [main]
   workflow_dispatch:
@@ -11,9 +10,8 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: security-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+# No concurrency group: a group keeps one run waiting and cancels the one before it, so a merge could go
+# unscanned. Every push to main gets a run of its own.
 
 jobs:
   scope:

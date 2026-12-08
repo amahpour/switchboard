@@ -65,10 +65,10 @@ _STRIP_PREFIXES = ("CLAUDE", "CODEX_", "CURSOR_", "DEVIN_", "CHISEL_", "AI_AGENT
 _REAL_PATH = os.environ.get("PATH", "/usr/bin:/bin")
 _REAL_LANG = os.environ.get("LANG", "en_US.UTF-8")
 # A Postgres database for the store's ported areas (#1018, #1024): ``postgresql+psycopg://...``, set by
-# CI's postgres job. Unset, the ``store_on`` fixture's Postgres case skips. Read here once, at import.
+# CI's postgres-suite job. Unset, the ``store_on`` fixture's Postgres case skips. Read here once, at import.
 POSTGRES_URL_ENV = "SWITCHBOARD_TEST_POSTGRES_URL"
 POSTGRES_URL = os.environ.get(POSTGRES_URL_ENV, "").strip()
-# CI's postgres job sets this, so a missing URL fails the run there instead of skipping every case
+# CI's postgres-suite job sets this, so a missing URL fails the run there instead of skipping every case
 POSTGRES_REQUIRED = os.environ.get("SWITCHBOARD_REQUIRE_POSTGRES") == "1"
 # The whole suite on Postgres (#1030, tests/pg_suite.py): SWITCHBOARD_TEST_STORE=postgres puts every test
 # home's default store in a Postgres schema of its own. Read here once, at import, like the URL.
