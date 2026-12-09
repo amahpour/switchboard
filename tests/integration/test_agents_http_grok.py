@@ -21,6 +21,7 @@ from typing import Any
 import httpx
 import pytest
 from conftest import InProcBroker, child_env
+from fakes.serving import STOP_POLL_S
 from fakes.waiting import wait_for
 from test_agents_http import make_token, sse_result
 
@@ -85,7 +86,14 @@ class Grok:
         return json.loads(sse_result(r)["result"]["content"][0]["text"])
 
 
-def hook(b: InProcBroker, token: str, data: Path, p: dict[str, Any], timeout: float = 30) -> str:
+def hook(
+    b: InProcBroker,
+    token: str,
+    data: Path,
+    p: dict[str, Any],
+    timeout: float = 30,
+    round_s: int | None = None,
+) -> str:
     """The plugin's hook as Grok runs it: the payload on stdin, the token in the environment, its data
     directory Grok's; what it prints."""
     r = subprocess.run(
@@ -99,6 +107,7 @@ def hook(b: InProcBroker, token: str, data: Path, p: dict[str, Any], timeout: fl
             SWITCHBOARD_AGENT_TOKEN=token,
             GROK_PLUGIN_DATA=str(data),
             NO_PROXY="switchboard.localhost,127.0.0.1",
+            **({} if round_s is None else {"SWITCHBOARD_GROK_ROUND_S": str(round_s)}),
         ),
     )
     assert r.returncode == 0, r.stderr
@@ -108,13 +117,15 @@ def hook(b: InProcBroker, token: str, data: Path, p: dict[str, Any], timeout: fl
 class Held:
     """A Stop hook running in the background, as Grok holds it while the session is idle."""
 
-    def __init__(self, b: InProcBroker, token: str, data: Path, p: dict[str, Any]) -> None:
+    def __init__(
+        self, b: InProcBroker, token: str, data: Path, p: dict[str, Any], round_s: int | None = None
+    ) -> None:
         self.out: str | None = None
-        self.thread = threading.Thread(target=self._run, args=(b, token, data, p), daemon=True)
+        self.thread = threading.Thread(target=self._run, args=(b, token, data, p, round_s), daemon=True)
         self.thread.start()
 
-    def _run(self, b: InProcBroker, token: str, data: Path, p: dict[str, Any]) -> None:
-        self.out = hook(b, token, data, p, timeout=60)
+    def _run(self, b: InProcBroker, token: str, data: Path, p: dict[str, Any], round_s: int | None) -> None:
+        self.out = hook(b, token, data, p, timeout=60, round_s=round_s)
 
     def result(self) -> str:
         self.thread.join(30)
@@ -328,7 +339,7 @@ def test_the_script_prints_only_the_shapes_grok_may_read_whatever_the_server_say
             self.wfile.write(data)
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), H)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": STOP_POLL_S}, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_address[1]}"
     try:
         for p in sorted(FIX.glob("*.json")):
@@ -399,7 +410,9 @@ class StandIn:
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), H)
         self.port = self.server.server_address[1]
         self.url = f"http://127.0.0.1:{self.port}"
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(
+            target=self.server.serve_forever, kwargs={"poll_interval": STOP_POLL_S}, daemon=True
+        ).start()
 
     def close(self) -> None:
         self.server.shutdown()
@@ -550,6 +563,128 @@ def test_a_held_stop_whose_hook_dies_is_closed_and_the_next_stop_gets_the_messag
     hook(b, token, data, payload("UserPromptSubmit.json", promptId="next-turn"))
     stop = Held(b, token, data, payload("Stop.json", promptId="next-turn"))
     assert "look at the build" in json.loads(stop.result())["reason"]
+
+
+def open_sink_ids(b: InProcBroker) -> set[int]:
+    return b.on_loop(lambda: {s.id for s in b.state.engine.sinks.open_sinks()})
+
+
+def post_stop(b: InProcBroker, token: str, wait_s: int, active: bool) -> tuple[threading.Thread, list[Any]]:
+    """One Stop report as the hook posts it, in a thread: its answer lands in the list."""
+    body = {
+        "harness": "grok",
+        "event": "Stop",
+        "session_id": SID,
+        "prompt_id": payload("Stop.json")["promptId"],
+        "reason": "end_turn",
+        "wait_s": wait_s,
+        "stop_hook_active": active,
+    }
+    out: list[Any] = []
+    h = {"Authorization": f"Bearer {token}"}
+    t = threading.Thread(
+        target=lambda: out.append(httpx.post(b.base + "/mcp/event", json=body, headers=h, timeout=60)),
+        daemon=True,
+    )
+    t.start()
+    return t, out
+
+
+def test_a_stop_that_runs_out_parks_again_in_the_next_round_and_a_message_wakes_it_there(
+    joined: Any,
+) -> None:
+    """The hook waits in rounds, not in one silent request that a proxy on the way can forget (a wake that
+    filled a park after 2287 s never arrived). With rounds of 10 s (the broker holds 5), the first round ends
+    with no message and the hook parks again at once; a message in the second round wakes it, Members shows
+    the session idle the whole time, and the wake counts once, not once a round. Fails if the hook ends its
+    wait with the first round, or the round's end shows as a break."""
+    b, token, _g, data = joined
+    hook(b, token, data, payload("UserPromptSubmit.json"))
+    hook(b, token, data, payload("SessionStart.json"))
+    seen: set[str] = set()
+    stop_sampling = threading.Event()
+
+    def sample() -> None:
+        while not stop_sampling.is_set():
+            seen.add(row(b, "grok-1")["status"])
+            stop_sampling.wait(0.05)
+
+    sampler = threading.Thread(target=sample, daemon=True)
+    try:
+        stop = Held(b, token, data, payload("Stop.json"), round_s=10)
+        wait_for(lambda: parked(b), 10, what="the first round to be held")
+        first = open_sink_ids(b)
+        sampler.start()
+        wait_for(
+            lambda: bool(open_sink_ids(b)) and open_sink_ids(b) != first,
+            20,
+            what="the second round to park after the first ran out",
+        )
+        assert stop.thread.is_alive(), "the hook ended with its first round"
+        b.call("human.say", {"room": "#build", "text": "@grok-1 look at the build"})
+        printed = json.loads(stop.result())
+    finally:
+        stop_sampling.set()
+        if sampler.is_alive():
+            sampler.join(5)
+    assert printed["decision"] == "block" and "look at the build" in printed["reason"], printed
+    assert "idle" in seen and not seen - {"idle", "busy"}, seen
+    (wakes_file,) = (data / "wakes").iterdir()
+    assert json.loads(wakes_file.read_text())["wakes"] == 1
+
+
+def test_a_message_between_two_rounds_waits_for_the_next_park_and_is_delivered_once(joined: Any) -> None:
+    """A round ends by its timeout and nothing is parked until the hook's next request. A message posted in
+    that gap is not lost and not handed out then: the next Stop's park takes it at once, once, and the park
+    after finds nothing of it. Members stays idle between. Fails if the timeout leaves the session offline or
+    not listening, or the message is lost or delivered twice."""
+    b, token, g, _data = joined
+    t, out = post_stop(b, token, 600, False)
+    wait_for(lambda: parked(b), 10, what="the round to be held")
+    sink = next(iter(open_sink_ids(b)))
+    b.on_loop(lambda: b.state.runner.execute(b.state.engine.sink_timeout(sink)))  # the round runs out
+    t.join(10)
+    assert out and out[0].status_code == 200 and out[0].json() == {}, out
+    assert not parked(b)
+    assert row(b, "grok-1")["status"] == "idle", row(b, "grok-1")
+    b.call("human.say", {"room": "#build", "text": "@grok-1 between rounds"})
+    t, out = post_stop(b, token, 600, False)
+    t.join(10)
+    assert out and out[0].json()["decision"] == "block" and "between rounds" in out[0].json()["reason"], out
+    assert g.call("say", room="#build", text="on it")["ok"]  # the continued turn confirms the delivery
+    t, out = post_stop(b, token, 600, True)
+    wait_for(lambda: parked(b), 10, what="the park after the delivery")
+    sink = next(iter(open_sink_ids(b)))
+    b.on_loop(lambda: b.state.runner.execute(b.state.engine.sink_timeout(sink)))
+    t.join(10)
+    assert out and out[0].json() == {}, "the message came a second time"
+
+
+def test_a_held_stop_says_whether_its_round_ran_out_or_was_ended_early(joined: Any) -> None:
+    """The hook parks again only after a round that ran out, and the broker says which, by the listener's own
+    rule (``LISTEN_AGAIN``): a round that times out answers ``X-Switchboard-Park: again``, and one a newer
+    Stop of the session ended answers ``ended``, so the older hook stops instead of parking over the newer
+    one (#1125's review). Both bodies are the same empty answer. Fails if the broker doesn't say, or says the
+    same for both."""
+    b, token, _g, _data = joined
+    t, out = post_stop(b, token, 600, False)
+    wait_for(lambda: parked(b), 10, what="the round to be held")
+    sink = next(iter(open_sink_ids(b)))
+    b.on_loop(lambda: b.state.runner.execute(b.state.engine.sink_timeout(sink)))  # the round runs out
+    t.join(10)
+    assert out and out[0].json() == {} and out[0].headers.get("x-switchboard-park") == "again", out
+    older, older_out = post_stop(b, token, 600, False)
+    wait_for(lambda: parked(b), 10, what="the older Stop to be held")
+    first = open_sink_ids(b)
+    newer, newer_out = post_stop(b, token, 600, False)  # a newer Stop of the session takes the park
+    older.join(10)
+    assert older_out and older_out[0].json() == {}, older_out
+    assert older_out[0].headers.get("x-switchboard-park") == "ended", dict(older_out[0].headers)
+    wait_for(lambda: bool(open_sink_ids(b)) and open_sink_ids(b) != first, 10, what="the newer Stop's park")
+    sink = next(iter(open_sink_ids(b)))
+    b.on_loop(lambda: b.state.runner.execute(b.state.engine.sink_timeout(sink)))
+    newer.join(10)
+    assert newer_out and newer_out[0].headers.get("x-switchboard-park") == "again", newer_out
 
 
 @pytest.mark.parametrize("code", [301, 302, 303, 307, 308])

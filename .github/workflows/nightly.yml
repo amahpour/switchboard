@@ -1,0 +1,143 @@
+# What is too slow for every pull request, run on main every night (#1118). A failed night fails this run, and
+# the failed job's artifacts are uploaded. It also runs by hand: `gh workflow run nightly.yml`.
+#
+# - The Litestream recovery drill (tests/image/test_litestream.py), repeated: 20 runs in fresh processes, then
+#   one under xdist, as CLAUDE.md asks of a test with processes and sockets in it. A pull request runs the drill
+#   once, in `test.yml`'s `image` job, and a release PR and a manual run of `test.yml` repeat it there; the
+#   repeats took 10 of that job's 13 minutes on every pull request.
+# - The stress job (#1112, DESIGN.md §4.4): the tests main added or changed in the last day, run hard. A pull
+#   request keeps the 20-run loop its builder runs; on pull requests this job took 27 to 38 minutes a lane.
+name: nightly
+
+on:
+  schedule:
+    - cron: "37 10 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  drill:
+    name: Litestream drill, repeated
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      UV_PYTHON_PREFERENCE: only-managed
+      SWITCHBOARD_IMAGE: switchboard:ci
+      SWITCHBOARD_E2E_ARTIFACTS: ${{ github.workspace }}/image-artifacts
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-image-tests
+      - name: Repeat the Litestream recovery drill
+        run: |
+          for _ in $(seq 1 20); do
+            uv run --frozen pytest -q -p no:cacheprovider -m image tests/image/test_litestream.py || exit 1
+          done
+          uv run --frozen pytest -q -n auto -m image tests/image/test_litestream.py
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        if: always()
+        with:
+          name: drill-artifacts
+          path: image-artifacts/
+          if-no-files-found: warn
+          retention-days: 7
+
+  # `stress selection` finds the tests from the diff since main as it was a day ago (scripts/stress_select.py) and
+  # sizes the matrix; `stress` runs each 30 times alone, then the whole selection 30 times under -n auto in a
+  # shuffled order with every core loaded, every run a fresh process (scripts/stress.py), browser tests on SQLite
+  # and on Postgres. A big selection is sharded, never cut. No test changed that day: `stress` is skipped.
+  stress-select:
+    name: stress selection
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      base: ${{ steps.base.outputs.base }}
+      count: ${{ steps.pick.outputs.count }}
+      matrix: ${{ steps.pick.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0   # the history: the base is this branch as it was a day ago
+      # every merge is in at least one night's selection: the window starts at the slot before this run's by the
+      # cron, not a day before the step's own clock, since a run starts late by a delay that varies
+      # (window_start in scripts/stress_select.py); a run by hand takes the day before it
+      - id: base
+        env:
+          SCHEDULE: ${{ github.event.schedule }}   # the cron line that fired a scheduled run; empty by hand
+        run: |
+          base=$(python3 scripts/stress_select.py --nightly-base "$SCHEDULE")
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+      # a selection that can't be made fails the job: an empty one would pass it
+      - id: pick
+        env:
+          BASE: ${{ steps.base.outputs.base }}
+        run: python3 scripts/stress_select.py --base "$BASE" --github
+
+  stress:
+    name: stress (${{ matrix.kind }} ${{ matrix.shard }}/${{ matrix.of }})
+    needs: stress-select
+    if: needs.stress-select.outputs.count != '0'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.stress-select.outputs.matrix) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60   # the runner's own budget is 20 minutes, which a big selection overruns; this stops a hang
+    services:
+      postgres:
+        image: postgres:16.11@sha256:468e1f126ca5af849799cda06ac9b03d8090aae9fa5163408b3e8da44fad0702
+        env:
+          POSTGRES_USER: switchboard
+          POSTGRES_PASSWORD: switchboard  # a throwaway database in this job's own container
+          POSTGRES_DB: switchboard_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U switchboard -d switchboard_test"
+          --health-interval 2s --health-timeout 5s --health-retries 30
+    env:
+      UV_PYTHON_PREFERENCE: only-managed
+      SWITCHBOARD_TEST_POSTGRES_URL: postgresql+psycopg://switchboard:switchboard@127.0.0.1:5432/switchboard_test
+      SWITCHBOARD_E2E_ARTIFACTS: ${{ github.workspace }}/stress-artifacts/e2e
+      # what the `test` job requires: a test that skips for a missing tool would pass here without running
+      SWITCHBOARD_REQUIRE_NODE: "1"
+      SWITCHBOARD_REQUIRE_GIT_BASE: "1"
+      SWITCHBOARD_REQUIRE_PWSH: "1"
+      SWITCHBOARD_REQUIRE_COMPAT_TAG: "1"
+      BASE: ${{ needs.stress-select.outputs.base }}
+      KIND: ${{ matrix.kind }}
+      SHARD: ${{ matrix.shard }}/${{ matrix.of }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0   # the selection's base, a day back
+      - name: Fetch the oldest release of this major (the plugin compatibility check, #850)
+        run: git fetch --no-tags --depth=1 origin +refs/tags/v1.0.0:refs/tags/v1.0.0
+      - uses: ./.github/actions/setup-uv-python
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020  # v7.0.0
+        with:
+          node-version: "22"
+      - name: lsof (the bind test uses it)
+        run: command -v lsof || (sudo apt-get update && sudo apt-get install -y --no-install-recommends lsof)
+      - run: uv sync --frozen --extra postgres
+      # only a lane of browser tests needs Chromium, with its system libraries cached (setup-playwright)
+      - if: matrix.kind == 'browser'
+        uses: ./.github/actions/setup-playwright
+        with:
+          run: uv run --frozen --extra postgres
+      - run: uv run --frozen --extra postgres python scripts/stress.py --base "$BASE" --kind "$KIND" --shard "$SHARD" --require-postgres
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        if: failure()
+        with:
+          name: stress-artifacts-${{ matrix.kind }}-${{ matrix.shard }}
+          path: stress-artifacts/
+          if-no-files-found: ignore
+          retention-days: 7

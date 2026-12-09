@@ -5,6 +5,7 @@ list of private rooms in People. A public room lists its members, with who is he
 
 from __future__ import annotations
 
+import re
 import shutil
 from collections.abc import Iterator
 from typing import Any
@@ -14,6 +15,7 @@ import pytest
 from conftest import InProcBroker, make_tmp_home, sanitize_env
 from playwright.sync_api import Browser, Page, expect
 from test_web_ui import PHASE_REPORTS, PHONE, UI
+from ui_world import wait_js
 
 from switchboard.broker.auth import WebOrigin
 
@@ -62,12 +64,14 @@ def ui(browser: Browser, request: pytest.FixtureRequest) -> Iterator[UI]:
         pytest.fail("the browser reported problems:\n  " + "\n  ".join(u.problems), pytrace=False)
 
 
-def admin_page(ui: UI, hosted: tuple[InProcBroker, str], **options: Any) -> Page:
+def admin_page(ui: UI, hosted: tuple[InProcBroker, str], init_script: str = "", **options: Any) -> Page:
     b, cookie = hosted
     origin = b.state.web_origin.origin
     ctx = ui.context(**options)
     ctx.add_cookies([{"name": "switchboard_session", "value": cookie, "url": origin}])
     page = ctx.new_page()
+    if init_script:
+        page.add_init_script(init_script)
     page.goto(origin + "/")
     expect(page.locator("#st-conn")).to_have_text("Connected")
     return page
@@ -81,8 +85,9 @@ def test_a_private_room_shows_its_lock_and_its_people(ui: UI, hosted: tuple[InPr
     page.click("#app-dialog-action")
     tab = page.locator('#tabs .room[data-room="#secret"]')
     expect(tab.locator("svg.ic-lock")).to_have_count(1)
-    lock = page.evaluate("() => document.querySelector('.head-hash path').getAttribute('d')")
-    assert lock.startswith("M5"), lock  # the header's glyph is the lock too
+    # the header's glyph is the lock too, once the page has opened the room: a listing the room's frame asked
+    # for can draw its row first
+    expect(page.locator(".head-hash path")).to_have_attribute("d", re.compile(r"^M5"))
     people = page.locator("#room-people")
     expect(people.locator(".group-label")).to_have_text("People (1) · private")
     expect(people.locator('.person-row[data-name="alice"]')).to_contain_text("Leave")
@@ -103,6 +108,57 @@ def test_a_private_room_shows_its_lock_and_its_people(ui: UI, hosted: tuple[InPr
     page.click("#open-people")
     card = page.locator("#private-rooms")
     expect(card.locator('li[data-room="#secret"]')).to_have_text("#secret · alice, bob")
+
+
+# The page's second GET /api/rooms, the one its socket asks for as it opens: answered by the broker at once,
+# but handed to the page only when the test calls __releaseStale(). __staleApplied turns true once the page
+# has handled that listing: a timeout set when its body is read runs after loadRooms has finished with it.
+HOLD_SECOND_LISTING = """
+(() => {
+  const real = window.fetch;
+  let n = 0;
+  let release;
+  const gate = new Promise(function (r) { release = r; });
+  window.__staleHeld = false;
+  window.__staleApplied = false;
+  window.__releaseStale = function () { release(); };
+  window.fetch = function (input, init) {
+    const url = typeof input === 'string' ? input : input.url;
+    const method = (init && init.method) || 'GET';
+    if (method !== 'GET' || url !== '/api/rooms' || ++n !== 2) return real.call(window, input, init);
+    window.__staleHeld = true;
+    return real.call(window, input, init).then(function (res) {
+      const json = res.json.bind(res);
+      res.json = function () {
+        return json().then(function (data) {
+          setTimeout(function () { window.__staleApplied = true; }, 0);
+          return data;
+        });
+      };
+      return gate.then(function () { return res; });
+    });
+  };
+})();
+"""
+
+
+def test_a_listing_asked_for_before_a_room_was_made_never_closes_it(
+    ui: UI, hosted: tuple[InProcBroker, str]
+) -> None:
+    """The rooms listing the socket asks for as it opens lands after a room made since has been listed and
+    opened: the page keeps the room open. Applied, that older listing dropped the room and sent the page Home,
+    which a slow store showed in CI (the private room's header read Home's glyph). Fails if a listing older
+    than one already applied is applied."""
+    page = admin_page(ui, hosted, init_script=HOLD_SECOND_LISTING)
+    wait_js(page, "() => window.__staleHeld")
+    page.click("#new-room")
+    page.fill("#app-dialog-name", "late")
+    page.click("#app-dialog-action")
+    expect(page.locator("#room-title")).to_have_text("late")
+    page.evaluate("() => window.__releaseStale()")
+    wait_js(page, "() => window.__staleApplied")
+    expect(page.locator("#room-title")).to_have_text("late")
+    expect(page.locator('#tabs .room[data-room="#late"]')).to_have_count(1)
 
 
 def person_cookie(hosted: tuple[InProcBroker, str], name: str) -> str:

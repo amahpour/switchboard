@@ -9,9 +9,11 @@ from __future__ import annotations
 import difflib
 import subprocess
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+from conftest import child_env
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -234,6 +236,65 @@ def test_an_unreadable_base_fails_closed_and_the_working_tree_is_read(tmp_path: 
     assert ss.selection_from_git("main", tmp_path).nodes == sel.nodes  # committed or not, the same
 
 
+CRON = "37 10 * * *"
+
+
+def _dec(day: int, hour: int, minute: int) -> datetime:
+    return datetime(2026, 12, day, hour, minute, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize(("yesterday_late", "today_late"), [(0, 0), (2, 15), (15, 2), (1, 90), (2, 14 * 60)])
+def test_no_merge_falls_between_two_nights_whatever_each_run_is_late(
+    yesterday_late: int, today_late: int
+) -> None:
+    """#1136: GitHub makes a scheduled run at its slot or later, the run checks out `main` then, and its steps
+    start later still. A night's window must begin no later than the night before's checkout, or a merge in
+    between is in neither night. A window a day back from the step's own clock began after it whenever today's
+    run was later than yesterday's. Fails if the window isn't the slot before the run's, by the cron."""
+    yesterday_checkout = _dec(3, 10, 37) + timedelta(minutes=yesterday_late)
+    today_step = _dec(4, 10, 37) + timedelta(minutes=today_late)  # 14 hours late: past midnight
+    start = ss.window_start(CRON, today_step)
+    assert start <= yesterday_checkout
+    assert start == _dec(3, 10, 37)  # and no earlier: a day, not two
+
+
+def test_a_run_by_hand_takes_the_day_before_it() -> None:
+    now = _dec(4, 15, 0)
+    assert ss.window_start("", now) == now - timedelta(days=1)
+
+
+@pytest.mark.parametrize("cron", ["0 */6 * * *", "37 10 * * 1", "61 10 * * *", "37 24 * * *", "@daily"])
+def test_a_schedule_whose_period_is_not_a_day_is_refused(cron: str) -> None:
+    """The window is a day because the run is daily; any other cron line fails the job instead of guessing."""
+    with pytest.raises(ss.SelectError):
+        ss.window_start(cron, _dec(4, 11, 0))
+
+
+def test_the_nightly_base_is_main_at_the_window_start_by_commit_time(tmp_path: Path) -> None:
+    """The base is the last commit made before the window starts, so a merge after the night before's slot is
+    in this night's diff; with no commit that old, the job fails instead of selecting nothing."""
+    _git(tmp_path, "init", "-q", "-b", "main")
+    shas = {}
+    for name, when in (("old", "2026-12-03T09:00:00Z"), ("late", "2026-12-03T10:45:00Z")):
+        (tmp_path / name).write_text(name)
+        env = child_env(tmp_path, GIT_AUTHOR_DATE=when, GIT_COMMITTER_DATE=when)
+        for args in (["add", name], ["commit", "-q", "-m", name]):
+            subprocess.run(
+                ["git", "-c", "user.name=a", "-c", "user.email=a@example.com", *args],
+                cwd=tmp_path,
+                env=env,
+                check=True,
+                capture_output=True,
+            )
+        shas[name] = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=tmp_path, check=True, capture_output=True, text=True
+        ).stdout.strip()
+    # today's run starts at 10:52, fifteen minutes late: "late" merged after yesterday's 10:37 slot
+    assert ss.nightly_base(CRON, _dec(4, 10, 52), tmp_path) == shas["old"]
+    with pytest.raises(ss.SelectError, match="no commit before"):
+        ss.nightly_base(CRON, _dec(3, 11, 0), tmp_path)  # its window starts on the 2nd: nothing is that old
+
+
 def test_shards_keep_every_test_and_a_big_selection_needs_more_than_one() -> None:
     """Sharding spreads tests over runners; it never drops one."""
     nodes = tuple(f"tests/unit/test_big.py::test_{i}" for i in range(60))
@@ -249,6 +310,16 @@ def test_shards_keep_every_test_and_a_big_selection_needs_more_than_one() -> Non
     assert sorted(got) == sorted(nodes)
     assert ss.plan_shards(ss.Selection(nodes[:1]), {}) == {"plain": 1}
     assert ss.plan_shards(ss.Selection(), {}) == {}
+
+
+def test_many_quick_tests_need_more_than_one_runner_for_their_process_start_ups() -> None:
+    """Every run alone is a fresh process (#1117): 200 tests of 10 ms cost 200 start-ups a run, not 2 s.
+    Fails if the plan counts only the tests' own time: it gave a day of 211 quick tests one runner (#1118)."""
+    nodes = tuple(f"tests/unit/test_quick.py::test_{i}" for i in range(200))
+    plan = ss.plan_shards(ss.Selection(nodes), {n: 0.01 for n in nodes})
+    assert plan["plain"] > 1
+    alone = ss.RUNS * 200 * ss.START_SECONDS / plan["plain"]  # a runner's start-ups alone
+    assert plan["plain"] == ss.MAX_SHARDS or alone <= ss.BUDGET_SECONDS
 
 
 # ---- a change outside a test's body (#1114 F1, F4, F6) --------------------------------------------

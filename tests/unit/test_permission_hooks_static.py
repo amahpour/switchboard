@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fakes.serving import STOP_POLL_S
 
 ROOT = Path(__file__).resolve().parents[2]
 PLUGINS = ROOT / "plugins"
@@ -294,7 +295,7 @@ REPLIES = {
 def server() -> Any:
     srv = ThreadingHTTPServer(("127.0.0.1", 0), Hostile)
     srv.seen, srv.reply, srv.release = [], (200, b"{}"), threading.Event()  # type: ignore[attr-defined]
-    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": STOP_POLL_S}, daemon=True)
     thread.start()
     yield srv
     srv.release.set()  # type: ignore[attr-defined]

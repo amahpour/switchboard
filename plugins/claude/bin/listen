@@ -15,15 +15,24 @@
 # it presents the listener key that bin/headers made for this Claude Code instead (docs/DESIGN.md §49.11):
 # a bearer for this one route, for one session. A resumed session's listener starts before the connection
 # has told the server about the key, so at SessionStart it waits up to a minute (SWITCHBOARD_LISTEN_GRACE_S) for
-# the key's file and, while the server answers unknown_key, asks again every second; a later Stop's listener
-# doesn't wait.
-# Two switchboards (docs/DESIGN.md §49.18, #1082): "listen 2" is the same listener for the second slot, which is the
-# switchboard-second plugin (its "second switchboard server" and "second agent token" settings, the switchboard-2
-# MCP entry; a plugin of its own since #1100, with a copy of these scripts). Each plugin runs one listener, each its own hook, rather than one that waits on both: each has its own session
-# file, key, markers and log (a "2" in their names), so neither can cancel or confuse the other, and a refused
-# token on one wakes the session once with that, as it does for a single slot. A slot with no address starts
-# nothing. A message wakes the session once, from the one switchboard it came from; a wake from the second plugin
-# names the switchboard (its address) and its tools first, and the room is in the message as always.
+# the key's file and, while the server answers unknown_key, asks again every second. A reconnect that never
+# reached the server (it was down or restarting) leaves a key the server never learned, so after every round the
+# server authenticated (200, 408, 409, 410) the listener keeps the key it presented in listener-keyok<n>-<pid>
+# (0600, written by a rename), and a round refused unknown_key tries that recorded key at once. When no key works
+# and there is a recorded key, a Stop's listener too asks again every second for up to a minute (the connection's
+# own request may claim the new key a moment later), then wakes the session once, saying to reconnect switchboard
+# in Claude Code, and so does SessionStart past its grace: a listener that stops without a word leaves the session
+# deaf (#436). With no recorded key (this Claude Code never had a key the server accepted, as when its person never
+# signed in) nothing wakes the session: a Stop's listener ends at once and SessionStart's after its minute, each with
+# a line in listen.log, since a wake would start a turn in a session nobody asked to be reachable.
+# Up to three switchboards (docs/DESIGN.md §49.18, #1082, #1121): "listen 2" and "listen 3" are the same listener for
+# the plugin's second and third slots (their SWITCHBOARD_URL_2 and _3 addresses, the "second agent token" and "third
+# agent token" settings, the switchboard-2 and switchboard-3 MCP entries). Each slot runs one listener, each its own
+# hook, rather than one that waits on all: each has its own session file, key, markers and log (its number in their
+# names), so none can cancel or confuse another, and a refused token on one wakes the session once with that, as it
+# does for a single slot. A slot with no address starts nothing. A message wakes the session once, from the one
+# switchboard it came from; a wake names the switchboard (its address) and its tools first when more than one has an
+# address, and the room is in the message as always.
 # Git for Windows' sh (Git Bash) is where Claude Code runs this on Windows when Git is installed; there
 # the PowerShell version does the job (windows/listen.ps1, #440). Windows without Git runs listen.cmd instead.
 case $(uname -s) in
@@ -31,7 +40,7 @@ case $(uname -s) in
     [ -f "${0%/*}/windows/listen.ps1" ] &&
       exec powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${0%/*}/windows/listen.ps1" "$@" ;;
 esac
-case ${1:-} in 2) n=2 ;; *) n= ;; esac # the slot: nothing for the first, 2 for the second
+case ${1:-} in 2) n=2 ;; 3) n=3 ;; *) n= ;; esac # the slot: nothing for the first, 2 or 3 for the others
 input=$(cat)
 field() {
   printf '%s' "$input" | grep -o "\"$1\": *\"[^\"]*\"" | head -n 1 | sed 's/.*"\([^"]*\)"$/\1/'
@@ -64,22 +73,21 @@ case $event in
   SessionStart) case $(field source) in startup | resume) ;; *) exit 0 ;; esac ;;
   *) exit 0 ;;
 esac
-if [ -n "$n" ]; then
-  url=${CLAUDE_PLUGIN_OPTION_SECOND_SERVER_URL:-$SWITCHBOARD_URL_2}
-  token=${CLAUDE_PLUGIN_OPTION_SECOND_TOKEN:-$SWITCHBOARD_AGENT_TOKEN_2}
-  other=${CLAUDE_PLUGIN_OPTION_SERVER_URL:-$SWITCHBOARD_URL}
-  keyname=listener-key2-
-else
-  url=${CLAUDE_PLUGIN_OPTION_SERVER_URL:-$SWITCHBOARD_URL}
-  token=${CLAUDE_PLUGIN_OPTION_TOKEN:-$SWITCHBOARD_AGENT_TOKEN}
-  other=${CLAUDE_PLUGIN_OPTION_SECOND_SERVER_URL:-$SWITCHBOARD_URL_2}
-  keyname=listener-key-
-fi
+# a slot's address is only ever its environment variable (a setting would show a failed server while unset, #1121)
+case $n in
+  2) url=${SWITCHBOARD_URL_2:-}; token=${CLAUDE_PLUGIN_OPTION_SECOND_TOKEN:-${SWITCHBOARD_AGENT_TOKEN_2:-}}; word=second ;;
+  3) url=${SWITCHBOARD_URL_3:-}; token=${CLAUDE_PLUGIN_OPTION_THIRD_TOKEN:-${SWITCHBOARD_AGENT_TOKEN_3:-}}; word=third ;;
+  *) url=${CLAUDE_PLUGIN_OPTION_SERVER_URL:-${SWITCHBOARD_URL:-}}
+     token=${CLAUDE_PLUGIN_OPTION_TOKEN:-${SWITCHBOARD_AGENT_TOKEN:-}}; word=first ;;
+esac
+keyname=listener-key$n-
+reconnect="/mcp, choose switchboard, then Reconnect, or Authenticate if it asks"
+[ -z "$n" ] || reconnect="/mcp, choose switchboard-$n, then Reconnect, or Authenticate if it asks"
 url=${url%/}
 [ -n "$url" ] || exit 0 # an unset slot starts nothing
-# with two switchboards, what wakes the session says which one it is: its address, with no scheme and no login
+# with more than one switchboard, what wakes the session says which one it is: its address, with no scheme and no login
 label=
-if [ -n "$other" ] || [ -n "$n" ]; then # the second slot is only in use next to a first switchboard (its own plugin, #1100)
+if [ -n "$n" ] || [ -n "${SWITCHBOARD_URL_2:-}" ] || [ -n "${SWITCHBOARD_URL_3:-}" ]; then # a slot after the first is only in use next to it
   label=${url#*://}
   label=${label%%/*}
   label=${label##*@}
@@ -106,12 +114,22 @@ if [ -z "$token" ]; then
   [ -n "$dir" ] || exit 0
   keyfile="$dir/$keyname$owner"
 fi
-read_key() { # the key in the key file, if it holds one (sbl_ and 64 hex)
-  k=$(cat "$keyfile" 2>/dev/null)
+okfile=
+[ -z "$keyfile" ] || okfile="$dir/listener-keyok$n-$owner" # the last key the server accepted for this session
+read_key() { # the key in a key file ($1, else the newest key's), if it holds one (sbl_ and 64 hex)
+  k=$(cat "${1:-$keyfile}" 2>/dev/null)
   case $k in sbl_*) ;; *) return 1 ;; esac
   case ${k#sbl_} in '' | *[!0-9a-f]*) return 1 ;; esac
   [ "${#k}" -eq 68 ] || return 1
   printf '%s' "$k"
+}
+record_key() { # $1 is a key the server just accepted: keep it apart from the newest, by a rename (a planted link
+  # at the name is replaced, never followed), readable by the user only
+  [ "$(cat "$okfile" 2>/dev/null)" = "$1" ] && return 0
+  t=$(umask 077; mktemp "$dir/.listener-keyok.XXXXXX" 2>/dev/null) || return 0
+  chmod 600 "$t" 2>/dev/null
+  { printf '%s\n' "$1" >"$t" 2>/dev/null && mv -f "$t" "$okfile" 2>/dev/null; } || rm -f "$t"
+  return 0
 }
 flat() { # what the server said, on one line and cut short: $1 is the body's file
   tr '\r\n' '  ' <"$1" | cut -c1-300
@@ -143,22 +161,22 @@ if [ -n "$keyfile" ]; then
 fi
 if [ -n "$keyfile" ]; then
   fix='Sign in to switchboard again from Claude Code (/mcp, then Authenticate).'
-  [ -z "$n" ] || fix='Sign in to the second switchboard again from Claude Code (/mcp, then switchboard-2, then Authenticate).'
+  [ -z "$n" ] || fix="Sign in to the $word switchboard again from Claude Code (/mcp, then switchboard-$n, then Authenticate)."
 else
   fix='Check the plugin settings, the server address and the agent token.'
-  [ -z "$n" ] || fix='Check the plugin settings, the second server address and the second agent token.'
+  [ -z "$n" ] || fix="Check SWITCHBOARD_URL_$n and the $word agent token in the plugin settings."
 fi
-# with two, the tag also names that slot's tools: the agent knows its switchboards as two sets of tools, not as
+# with several, the tag also names that slot's tools: the agent knows its switchboards as sets of tools, not as
 # addresses, so it answers (and says "reply_to") on the one the message came from (#1082)
 tag="[switchboard]"
 if [ -n "$label" ]; then
   if [ -n "$n" ]; then
-    tag="[second switchboard $label: answer with the switchboard-2 tools (mcp__plugin_switchboard-second_switchboard-2__say and the rest)]"
+    tag="[$word switchboard $label: answer with the switchboard-$n tools (mcp__plugin_switchboard_switchboard-${n}__say and the rest)]"
   else
     tag="[first switchboard $label: answer with the switchboard tools (mcp__plugin_switchboard_switchboard__say and the rest)]"
   fi
 fi
-named() { # a wake from the server's body, naming the switchboard when there are two
+named() { # a wake from the server's body, naming the switchboard when there are several
   [ -z "$label" ] || printf '%s\n' "$tag" >&2
   cat "$1" >&2
 }
@@ -179,13 +197,26 @@ notice_once() {
   printf '%s\n' "$2" >&2
   exit 2
 }
-unreachable_since=
-outage_limit=120
-while active; do
-  rounds=$((rounds + 1))
-  began=$(date +%s)
-  if [ -n "$keyfile" ]; then k=$(read_key) && token=$k; fi # a reconnect makes a new key: the newest one
-  printf 'header = "Authorization: Bearer %s"\n' "$token" |
+unknown_key() { # whether the server's last answer (in $body) says it doesn't know the key
+  case $(cat "$body") in *'"unknown_key"'*) return 0 ;; *) return 1 ;; esac
+}
+checked() { # whether the last answer is switchboard's own, given after the key check: a wake (200), the
+  # session's end (410), or a 408 or 409 with the server's own error word. A proxy's 408 or 409 page never
+  # is, so it records no key and clears no notice.
+  case $status in
+    200 | 410) return 0 ;;
+    408) case $(cat "$body") in *'"error": "timeout"'* | *'"error":"timeout"'*) return 0 ;; esac ;;
+    409)
+      case $(cat "$body") in
+        *'"error": "nothing"'* | *'"error":"nothing"'* | *'"error": "not_idle"'* | *'"error":"not_idle"'*) return 0 ;;
+      esac
+      ;;
+  esac
+  return 1
+}
+post_round() { # one request with the bearer $1: the status in $status ('' when nothing answered), the body in $body
+  : >"$body"
+  printf 'header = "Authorization: Bearer %s"\n' "$1" |
     curl -s --connect-timeout 10 --max-time $((round + 30)) -K - -o "$body" -w '%{http_code}' -X POST \
       -H "X-Switchboard-Session: $sid" -H "X-Switchboard-Wait: $round" -H "X-Switchboard-Again: $again" \
       -H "X-Switchboard-Resume-Idle: ${park_file:+1}" \
@@ -209,10 +240,35 @@ while active; do
     status= # an interrupted transfer can report HTTP 200 with an incomplete body
   fi
   kill "$watch" 2>/dev/null
+}
+unreachable_since=
+refused_since=
+outage_limit=120
+while active; do
+  rounds=$((rounds + 1))
+  began=$(date +%s)
+  if [ -n "$keyfile" ]; then k=$(read_key) && token=$k; fi # a reconnect makes a new key: the newest one
+  recorded= # the last key the server accepted from this Claude Code, if it ever accepted one
+  [ -z "$keyfile" ] || recorded=$(read_key "$okfile") || recorded=
+  sent_again=$again
+  post_round "$token"
+  if [ -n "$recorded" ] && [ "$status" = 401 ] && unknown_key && [ "$recorded" != "$token" ]; then
+    # the newest key never reached the server: the last one it accepted may still be good
+    keep=$(cat "$body")
+    post_round "$recorded"
+    case $status in
+      401 | 403) status=401; printf '%s' "$keep" >"$body" ;; # no key works: the newest's refusal is the answer
+      *) token=$recorded ;;
+    esac
+  fi
+  [ "$status" = 401 ] || refused_since=
+  if checked; then # the server knew the key (or the token): keep the key, and a later refusal is told again
+    [ -z "$keyfile" ] || record_key "$token"
+    [ -n "$dir" ] && rm -f "$dir/stopped$n-$sid" 2>/dev/null
+  fi
   # The broker has already acknowledged a wake by the time its text arrives.
   # A local hook may cancel the next park, but the completed wake still belongs to this session.
   if [ "$status" = 200 ]; then
-    [ -n "$dir" ] && rm -f "$dir/stopped$n-$sid" 2>/dev/null
     named "$body"
     exit 2
   fi
@@ -231,9 +287,6 @@ while active; do
       ;;
     408)
       unreachable_since=
-      if [ -n "$dir" ] && [ "$(cat "$dir/stopped$n-$sid" 2>/dev/null)" = unreachable ]; then
-        rm -f "$dir/stopped$n-$sid" 2>/dev/null
-      fi
       backoff=1; sleep 1
       ;;
     '' | 000 | 429 | 500 | 502 | 503 | 504)
@@ -264,17 +317,27 @@ while active; do
       case $said in *'"not_idle"'*) logline 409 "$said" ;; esac
       exit 0
       ;;
-    401) # with a key: not known yet is asked again, for a minute at SessionStart; any other refusal is told
+    401) # with a key: not known yet is asked again, for a minute; then, and for any other refusal, it is told
       if [ -n "$keyfile" ]; then
         case $said in
           *'"unknown_key"'*)
-            if [ "$event" = SessionStart ] && [ $(($(date +%s) - first)) -lt "$grace" ]; then
-              again=0 # not parked yet: this is still the first round
-              sleep 1
-              continue
+            # With no recorded key this Claude Code never had a key the server accepted (its person may never
+            # have signed in), so it stays as it was: SessionStart asks for its minute, a Stop ends at once, and
+            # neither wakes the session, since that would start a turn in a session nobody asked to be reachable.
+            if [ -n "$recorded" ] || [ "$event" = SessionStart ]; then
+              now=$(date +%s)
+              refused_since=${refused_since:-$now}
+              if [ $((now - refused_since)) -lt "$grace" ]; then
+                again=$sent_again # a first round stays one: not parked yet
+                sleep 1
+                continue
+              fi
             fi
-            logline "$status" "$said" # a Stop's listener, or a key that is not coming: nothing to wake for
-            exit 0
+            logline "$status" "$said"
+            [ -n "$recorded" ] || exit 0
+            notice_once unknown_key "$tag The listener for this session stopped, so room messages can no longer wake \
+it while it is idle: switchboard didn't recognize its listener key. Reconnect switchboard in Claude Code \
+($reconnect). The listener starts again at the end of this session's next turn. Details: $dir/listen$n.log"
             ;;
         esac
       fi

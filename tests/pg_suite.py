@@ -2,7 +2,7 @@
 of its own.
 
 ``SWITCHBOARD_TEST_STORE=postgres`` (with ``SWITCHBOARD_TEST_POSTGRES_URL``) turns it on, and CI's
-``postgres`` job sets both. Then the store URL a home resolves to when its setting is empty (``""``, the
+``postgres-suite`` job sets both. Then the store URL a home resolves to when its setting is empty (``""``, the
 default every test has) is not ``sqlite:///<home>/switchboard.db`` but the test database with a schema of
 that home's own: ``...?options=-csearch_path%3Dsbh_<hash>&application_name=sbh_<hash>``. It is the same URL
 a self-hoster could set, and it reaches the broker by the product's own path: ``store_engine.resolve`` in

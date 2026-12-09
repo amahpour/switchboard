@@ -9,11 +9,13 @@
 # With no typed token (the agent signed in through the browser) it presents the listener key that bin/headers
 # made for this Claude Code (docs/DESIGN.md §49.11), once and with no waiting: a SessionStart can come before
 # the connection has told the server about the key, and the listener (bin/listen), which does wait for it,
-# reports the session then; the server takes a key for one session only.
+# reports the session then; the server takes a key for one session only. When the server doesn't know the newest key
+# (a reconnect that never reached it), it presents the last key the server accepted, which the listener keeps in
+# listener-keyok<n>-<pid> (docs/DESIGN.md §49.11), once, at once.
 # Git for Windows' sh (Git Bash) is where Claude Code runs this on Windows when Git is installed; there
 # the PowerShell version does the job (windows/session.ps1, #440). Windows without Git runs session.cmd instead.
-# "session 2" reports to the plugin's second switchboard (docs/DESIGN.md §49.18, #1082), with that slot's own address,
-# token and listener key; with no second address it does nothing.
+# "session 2" and "session 3" report to the plugin's second and third switchboards (docs/DESIGN.md §49.18, #1082,
+# #1121), with that slot's own address (SWITCHBOARD_URL_2 or _3), token and listener key; with no address they do nothing.
 case $(uname -s) in
   MINGW* | MSYS* | CYGWIN*)
     [ -f "${0%/*}/windows/session.ps1" ] &&
@@ -30,24 +32,29 @@ event=$(plain "$(field hook_event_name)")
 sid=$(plain "$(field session_id)")
 case $event in SessionStart | SessionEnd) ;; *) exit 0 ;; esac
 [ -n "$sid" ] || exit 0
-keyname=listener-key-
-if [ "${1:-}" = 2 ]; then
-  url=${CLAUDE_PLUGIN_OPTION_SECOND_SERVER_URL:-$SWITCHBOARD_URL_2}
-  token=${CLAUDE_PLUGIN_OPTION_SECOND_TOKEN:-$SWITCHBOARD_AGENT_TOKEN_2}
-  keyname=listener-key2-
-else
-  url=${CLAUDE_PLUGIN_OPTION_SERVER_URL:-$SWITCHBOARD_URL}
-  token=${CLAUDE_PLUGIN_OPTION_TOKEN:-$SWITCHBOARD_AGENT_TOKEN}
-fi
+case ${1:-} in
+  2) n=2; url=${SWITCHBOARD_URL_2:-}; token=${CLAUDE_PLUGIN_OPTION_SECOND_TOKEN:-${SWITCHBOARD_AGENT_TOKEN_2:-}} ;;
+  3) n=3; url=${SWITCHBOARD_URL_3:-}; token=${CLAUDE_PLUGIN_OPTION_THIRD_TOKEN:-${SWITCHBOARD_AGENT_TOKEN_3:-}} ;;
+  *) n=; url=${CLAUDE_PLUGIN_OPTION_SERVER_URL:-${SWITCHBOARD_URL:-}}
+     token=${CLAUDE_PLUGIN_OPTION_TOKEN:-${SWITCHBOARD_AGENT_TOKEN:-}} ;;
+esac
+keyname=listener-key$n-
 url=${url%/}
 [ -n "$url" ] || exit 0
+read_key() { # the key in the file $1, if it holds one (sbl_ and 64 hex)
+  k=$(cat "$1" 2>/dev/null)
+  case $k in sbl_*) ;; *) return 1 ;; esac
+  case ${k#sbl_} in '' | *[!0-9a-f]*) return 1 ;; esac
+  [ "${#k}" -eq 68 ] || return 1
+  printf '%s' "$k"
+}
+ok= # the last key the server accepted, tried when it doesn't know the newest
 if [ -z "$token" ]; then # no typed token: the key bin/headers made for this Claude Code, in the plugin's data folder
   dir=${CLAUDE_PLUGIN_DATA:-${HOME:+$HOME/.cache/switchboard}}
   [ -n "$dir" ] || exit 0
-  token=$(cat "$dir/$keyname${CLAUDE_PID:-$PPID}" 2>/dev/null)
-  case $token in sbl_*) ;; *) exit 0 ;; esac
-  case ${token#sbl_} in '' | *[!0-9a-f]*) exit 0 ;; esac
-  [ "${#token}" -eq 68 ] || exit 0
+  token=$(read_key "$dir/$keyname${CLAUDE_PID:-$PPID}") || exit 0
+  ok=$(read_key "$dir/listener-keyok$n-${CLAUDE_PID:-$PPID}") || ok=
+  [ "$ok" != "$token" ] || ok=
 fi
 body=$(printf '{"event": "%s", "session_id": "%s", "source": "%s", "reason": "%s", "permission_mode": "%s"}' \
   "$event" "$sid" "$(plain "$(field source)")" "$(plain "$(field reason)")" "$(plain "$(field permission_mode)")")
@@ -55,8 +62,19 @@ body=$(printf '{"event": "%s", "session_id": "%s", "source": "%s", "reason": "%s
 # the same network takes tens of milliseconds
 limit=5
 [ "$event" = SessionEnd ] && limit=1
-out=$(printf 'header = "Authorization: Bearer %s"\n' "$token" |
-  curl -sf --connect-timeout "$limit" --max-time "$limit" -K - -X POST -H 'Content-Type: application/json' \
-    --data-binary "$body" "$url/mcp/session")
+reply=$(mktemp) || exit 0
+trap 'rm -f "$reply"' EXIT
+post() { # the bearer $1: the status, and the answer in $reply
+  : >"$reply"
+  printf 'header = "Authorization: Bearer %s"\n' "$1" |
+    curl -s --connect-timeout "$limit" --max-time "$limit" -K - -o "$reply" -w '%{http_code}' -X POST \
+      -H 'Content-Type: application/json' --data-binary "$body" "$url/mcp/session"
+}
+status=$(post "$token")
+if [ "$status" = 401 ] && [ -n "$ok" ] && grep -q '"unknown_key"' "$reply" 2>/dev/null; then
+  status=$(post "$ok")
+fi
+out=
+case $status in 2??) out=$(cat "$reply") ;; esac
 [ "$event" = SessionStart ] && [ -n "$out" ] && [ "$out" != "{}" ] && printf '%s\n' "$out"
 exit 0
