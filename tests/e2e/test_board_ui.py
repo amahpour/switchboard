@@ -1314,13 +1314,17 @@ def test_the_whiteboard_button_is_disabled_until_the_page_has_its_room(
             route.continue_()
 
     page.route("**/api/rooms", hold_listing)
-    with page.expect_request(lambda r: r.method == "GET" and r.url.endswith("/api/rooms")):
-        page.reload()
     toggle = page.locator("#whiteboard-toggle")
-    expect(toggle).to_be_disabled()
-    holding = False
-    for route in held:
-        route.continue_()
+    try:
+        with page.expect_request(lambda r: r.method == "GET" and r.url.endswith("/api/rooms")):
+            page.reload()
+        expect(toggle).to_be_disabled()
+    finally:
+        # released on every path, so a failed check never leaves a request held or a handler on the page
+        holding = False
+        for route in held:
+            route.continue_()
+        page.unroute("**/api/rooms", hold_listing)
     expect(page.locator("#room-title")).to_contain_text(room)
     expect(toggle).to_be_enabled()
     toggle.click()
