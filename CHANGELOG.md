@@ -2,6 +2,14 @@
 
 Notes for what's merged but not released yet are in [changes/](changes/README.md), one file per pull request. Each release gathers them into a section here.
 
+## 1.24.2 (2026-12-09)
+
+### Fixed
+
+- **An edit or a reason you were typing on a review card is no longer lost when the board updates.** An agent coming online, going offline or moving the card used to build the open card again, closing the edit form and emptying what you had typed (the title, the follow-up ticket, the reason to drop, the owner you picked). Now the form stays open, your text and the cursor stay where they were, and a field you hadn't touched shows the new value.
+- **The Whiteboard button waits for the page to choose its room.** It is greyed out while the page is still choosing its room after it loads, and works once the room is open; before, a click in that moment did nothing.
+- **Cancel on a closed search result's Reopen dialog puts the focus back on the result.** When the results updated while the dialog was open (a filter's search landing just after the click), the focus fell to the page instead, and a keyboard user had to find their place again.
+
 ## 1.24.1 (2026-12-08)
 
 ### Upgrading
