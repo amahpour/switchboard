@@ -1,6 +1,6 @@
 """The store's people and sign-in on each engine (DESIGN.md §4.1, §31, §32, #1026): people, their names,
 emails and passwords, passkeys, web sessions, the owner's claim and reset, and preferences. On SQLite
-always; on Postgres too when ``SWITCHBOARD_TEST_POSTGRES_URL`` is set (CI's postgres job).
+always; on Postgres too when ``SWITCHBOARD_TEST_POSTGRES_URL`` is set (CI's postgres-suite job).
 
 What these catch: a statement ported to one engine's SQL only (a ``?``, ``IS ?``, ``lastrowid``, an
 ``INSERT OR``), a name that compares with case on Postgres where SQLite's NOCASE ignores it, and a write

@@ -40,8 +40,9 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import types
-import zlib
+from collections import Counter
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
@@ -57,16 +58,17 @@ from switchboard.paths import TEST_MARKER, Paths
 # tests/ itself, for a conftest loaded from outside it (test_leaked_homes.py's inner runs).
 if str(Path(__file__).parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).parent))
+import e2e_groups  # noqa: E402
 import tmp_homes  # noqa: E402
 
 _STRIP_PREFIXES = ("CLAUDE", "CODEX_", "CURSOR_", "DEVIN_", "CHISEL_", "AI_AGENT")
 _REAL_PATH = os.environ.get("PATH", "/usr/bin:/bin")
 _REAL_LANG = os.environ.get("LANG", "en_US.UTF-8")
 # A Postgres database for the store's ported areas (#1018, #1024): ``postgresql+psycopg://...``, set by
-# CI's postgres job. Unset, the ``store_on`` fixture's Postgres case skips. Read here once, at import.
+# CI's postgres-suite job. Unset, the ``store_on`` fixture's Postgres case skips. Read here once, at import.
 POSTGRES_URL_ENV = "SWITCHBOARD_TEST_POSTGRES_URL"
 POSTGRES_URL = os.environ.get(POSTGRES_URL_ENV, "").strip()
-# CI's postgres job sets this, so a missing URL fails the run there instead of skipping every case
+# CI's postgres-suite job sets this, so a missing URL fails the run there instead of skipping every case
 POSTGRES_REQUIRED = os.environ.get("SWITCHBOARD_REQUIRE_POSTGRES") == "1"
 # The whole suite on Postgres (#1030, tests/pg_suite.py): SWITCHBOARD_TEST_STORE=postgres puts every test
 # home's default store in a Postgres schema of its own. Read here once, at import, like the URL.
@@ -152,6 +154,33 @@ def sanitize_env(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempP
 # Each test phase's report ("setup", "call", "teardown"), kept on the item, so a fixture's
 # teardown can tell whether its test failed (tests/e2e saves a trace and a screenshot then).
 PHASE_REPORTS = pytest.StashKey[dict[str, pytest.TestReport]]()
+# ``--e2e-shard K/N``, read once when pytest starts: this runner's part of the browser tests, or None.
+E2E_SHARD = pytest.StashKey["tuple[int, int] | None"]()
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption(
+        "--e2e-shard",
+        metavar="K/N",
+        default=None,
+        help="with -m e2e, run the K-th of N parts of the browser tests, whole groups each "
+        "(CI's browser jobs; tests/e2e_groups.py)",
+    )
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    """A wrong ``--e2e-shard`` stops the run before anything is collected, rather than running some
+    other part of the tests or all of them."""
+    text = config.getoption("e2e_shard")
+    shard = None
+    if text is not None:
+        if config.getoption("markexpr") != "e2e":
+            raise pytest.UsageError("--e2e-shard splits the browser tests: run it with -m e2e")
+        try:
+            shard = e2e_groups.parse_shard(text)
+        except ValueError as e:
+            raise pytest.UsageError(str(e)) from None
+    config.stash[E2E_SHARD] = shard
 
 
 def _e2e_parallel(config: pytest.Config) -> bool:
@@ -162,6 +191,9 @@ def _e2e_parallel(config: pytest.Config) -> bool:
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    shard = config.stash.get(E2E_SHARD, None)
+    if shard is not None:
+        keep_e2e_shard(config, items, *shard)
     if config.getoption("markexpr") != "e2e" or not hasattr(config, "workerinput"):
         return
     # The controller supplies LoadGroupScheduling. A worker parses its own -n auto command
@@ -171,9 +203,19 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     for item in items:
         if item.get_closest_marker("e2e") is None:
             continue
-        name = item.path.name
-        group = f"{name}-{zlib.crc32(item.name.encode('utf-8')) % 3}" if name == "test_web_ui.py" else name
-        item.add_marker(pytest.mark.xdist_group(group))
+        item.add_marker(pytest.mark.xdist_group(e2e_groups.group(item.path.name, item.name)))
+
+
+def keep_e2e_shard(config: pytest.Config, items: list[pytest.Item], k: int, n: int) -> None:
+    """``--e2e-shard K/N``: deselect every browser test outside the groups dealt to runner K. Each worker
+    collects the same tests and so deals the same groups; a group is never split (tests/e2e_groups.py)."""
+    e2e = [item for item in items if item.get_closest_marker("e2e") is not None]
+    mine = e2e_groups.deal(Counter(e2e_groups.group(i.path.name, i.name) for i in e2e), n)[k - 1]
+    drop = [item for item in e2e if e2e_groups.group(item.path.name, item.name) not in mine]
+    if drop:
+        config.hook.pytest_deselected(items=drop)
+        gone = {id(item) for item in drop}
+        items[:] = [item for item in items if id(item) not in gone]
 
 
 @pytest.hookimpl(tryfirst=True, optionalhook=True)
@@ -189,9 +231,29 @@ def pytest_xdist_make_scheduler(config: pytest.Config, log: Any) -> Any:
     return None
 
 
+def broker_thread_stacks() -> str:
+    """The stack of every live in-process broker thread (``yk-broker``), or "" when there is none."""
+    frames = sys._current_frames()
+    out = []
+    for t in threading.enumerate():
+        frame = frames.get(t.ident) if t.ident is not None else None
+        if t.name == "yk-broker" and frame is not None:
+            out.append(f"thread {t.name} ({t.ident}):\n" + "".join(traceback.format_stack(frame)))
+    return "\n".join(out)
+
+
 @pytest.hookimpl(wrapper=True, tryfirst=True)
 def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[None]) -> Iterator[pytest.TestReport]:
     rep = yield
+    # A test that timed out against an in-process broker: what its thread was doing, taken now, before the
+    # fixtures' teardown stops it (a stuck broker is otherwise gone from the report).
+    if (
+        call.when == "call"
+        and call.excinfo is not None
+        and isinstance(call.excinfo.value, (httpx.TimeoutException, TimeoutError))
+        and (stacks := broker_thread_stacks())
+    ):
+        rep.sections.append(("in-process broker threads at the timeout", stacks))
     item.stash.setdefault(PHASE_REPORTS, {})[rep.when] = rep
     return rep
 
@@ -627,18 +689,28 @@ class InProcBroker:
             time.sleep(0.01)
         return self
 
+    # How long stop() waits for the broker thread: like START_TIMEOUT_S, a ceiling for a loaded runner, not a
+    # wait, since the join returns the moment the thread ends. The server's own stop may take DRAIN_S, GRACE_S
+    # and a cancelled request's cleanup (broker/restarts.py, lifecycle.py). This was 10 s, and a stop that ran
+    # past it went on as if the broker had gone, so restart() could start a second broker on the same home and
+    # port while the first was still closing.
+    STOP_TIMEOUT_S = 60.0
+
     def stop(self) -> None:
         if self.server is not None:
             self.server.should_exit = True
         if self.thread is not None:
-            self.thread.join(10)
+            self.thread.join(self.STOP_TIMEOUT_S)
+            if self.thread.is_alive():
+                # its socket is still its own: closing it under a running loop breaks that loop's shutdown
+                raise RuntimeError(f"in-process broker did not stop within {self.STOP_TIMEOUT_S:g} s")
         try:
             self.tcp.close()
         except Exception:
             pass
 
     def restart(self) -> "InProcBroker":
-        self.stop()
+        self.stop()  # raises, rather than start a second broker beside one that is still closing
         return self.start()
 
     @property
@@ -814,6 +886,14 @@ class SubprocBroker:
         if code is not None:
             raise RuntimeError(f"subprocess broker exited {code} before the socket answered: {output}")
         raise RuntimeError(f"subprocess broker did not start within {self.START_TIMEOUT_S:g} s: {output}")
+
+    def log_tail(self, lines: int = 40) -> str:
+        """The last lines of the broker's own log, for a failure message (what a stop that gave up did)."""
+        try:
+            text = self.paths.log.read_text(errors="replace")
+        except OSError as e:
+            return f"(no broker log: {e.__class__.__name__})"
+        return "broker.log, last lines:\n" + "\n".join(text.splitlines()[-lines:])
 
     def cli(
         self, *args: str, input: str | None = None, timeout: float = 20.0, under: Sequence[str] = ()

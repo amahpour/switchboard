@@ -1,5 +1,5 @@
 """A room's files and their grants in the store (§53), on each engine (DESIGN.md §4.1, #1027): SQLite
-always, Postgres when ``SWITCHBOARD_TEST_POSTGRES_URL`` is set (CI's postgres job).
+always, Postgres when ``SWITCHBOARD_TEST_POSTGRES_URL`` is set (CI's postgres-suite job).
 
 What these catch: a statement ported to one engine's SQL only, a sum that comes back as Postgres's
 NUMERIC, an ``IN`` list longer than one statement's binds, and a stored file's order that differs by

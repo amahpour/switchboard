@@ -1,0 +1,66 @@
+# The locked playwright's Chromium and its system libraries (`playwright install --with-deps chromium`),
+# with the system packages' .deb files kept in the Actions cache.
+#
+# Without the cache every Playwright job downloaded about 35 MB of .deb files from the runner's apt
+# mirror. On 2026-12-04 the mirror sent them at about 42 KB/s: one install took 13 min 48 s, and the
+# screenshots, layout sweep and frontend jobs ran into their timeouts with no test failed (#1124's and
+# #1126's runs). The mirror's index was quick (5.4 MB in under a second); the packages were not. So apt
+# keeps the .deb files it downloads in a folder of their own (`Dir::Cache::Archives`), the cache holds that
+# folder, and the next run's apt takes each package it installs from there when the file is there, and
+# downloads only what changed. The browser itself still comes from Playwright's own download.
+#
+# The key is the OS image, the CPU, the locked playwright (read from uv.lock) and the ISO week, and an older
+# key of the same image is a starting point, so a week's package updates are downloaded once. As with the
+# Python cache (setup-uv-python), a pull request's run writes only its own ref's cache; the `playwright
+# cache` workflow writes main's, which every pull request reads, so a pull request's first run starts warm
+# too (CONTRIBUTING.md, "CI").
+name: Playwright's Chromium
+description: Install the locked playwright's Chromium and its system libraries, with their .deb files cached
+
+inputs:
+  run:
+    description: How the job runs the locked playwright (its own `uv run`, with its extras)
+    default: uv run --frozen
+
+runs:
+  using: composite
+  steps:
+    - id: key
+      name: Name the cache
+      shell: bash
+      env:
+        OS: ${{ runner.os }}
+        ARCH: ${{ runner.arch }}
+      run: |
+        version=$(awk '$0 == "name = \"playwright\"" {f = 1; next} f && /^version = / {gsub(/"/, "", $3); print $3; exit}' uv.lock)
+        [ -n "$version" ] || { echo "::error::no playwright in uv.lock"; exit 1; }
+        prefix="playwright-apt-$OS-$ARCH-${ImageOS:-unknown}-"
+        echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
+        echo "key=$prefix$version-$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+    - id: cache
+      uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25  # v5.1.0
+      with:
+        path: ${{ runner.temp }}/playwright-apt
+        key: ${{ steps.key.outputs.key }}
+        restore-keys: ${{ steps.key.outputs.prefix }}
+    - name: Install Chromium and its system libraries
+      shell: bash
+      env:
+        RUN: ${{ inputs.run }}
+      run: |
+        dir="$RUNNER_TEMP/playwright-apt"
+        mkdir -p "$dir/partial"
+        printf 'Dir::Cache::Archives "%s/";\nAPT::Keep-Downloaded-Packages "true";\n' "$dir" \
+          | sudo tee /etc/apt/apt.conf.d/99playwright-archives > /dev/null
+        echo "apt archives restored: $(find "$dir" -maxdepth 1 -name '*.deb' | wc -l) .deb files"
+        # $RUN is the job's own command line, split into its words on purpose
+        $RUN playwright install --with-deps chromium
+        # apt's lock and partial downloads are root's, and the cache's tar could not read them
+        sudo rm -rf "$dir/partial" "$dir/lock"
+        sudo chown -R "$(id -u):$(id -g)" "$dir"
+        echo "apt archives now: $(find "$dir" -maxdepth 1 -name '*.deb' | wc -l) .deb files"
+    - if: steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25  # v5.1.0
+      with:
+        path: ${{ runner.temp }}/playwright-apt
+        key: ${{ steps.key.outputs.key }}

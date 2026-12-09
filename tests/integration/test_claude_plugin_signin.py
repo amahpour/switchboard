@@ -32,7 +32,6 @@ from test_agent_plugins import (  # noqa: F401  (impl is a fixture)
     CLAUDE_PLUGIN,
     CURRENT_IMPL,
     HELPER_COMMAND,
-    PWSH,
     SESSION_1,
     TOKEN,
     Gateway,
@@ -42,6 +41,7 @@ from test_agent_plugins import (  # noqa: F401  (impl is a fixture)
     run_listen,
     run_session,
     script_run,
+    skip_unless_pwsh,
 )
 from test_agents_http import make_token
 from test_agents_http_claude import SESSION_2
@@ -58,6 +58,10 @@ VERSION_HEADER = "X-Switchboard-Plugin-Version"  # the plugin's own version, sen
 UNKNOWN = '{"error": "unknown_key", "message": "the listener key was not accepted"}'
 REVOKED = '{"error": "revoked", "message": "the listener key was not accepted"}'
 WRONG = '{"error": "wrong_session", "message": "the listener key is for another session"}'
+TIMEOUT = '{"error": "timeout", "message": "nothing yet: listen again"}'  # the server's own 408
+NOTHING = '{"error": "nothing", "message": "nothing to wake for"}'  # and its 409s
+NOT_IDLE = '{"error": "not_idle", "status": "busy", "message": "busy: its next Stop listens"}'
+PROXY_408 = "<html><body><h1>408 Request Timeout</h1></body></html>"  # a proxy's, before the key check
 NO_TOKEN = ""  # nothing typed in the plugin's settings: the agent signed in through the browser
 ME = os.getpid()  # Claude Code, as the scripts these tests start see it: the process that starts them
 
@@ -122,6 +126,26 @@ def only_the_version() -> str:
 
 def key_file(data: Path, owner: int = ME) -> Path:
     return data / f"listener-key-{owner}"
+
+
+def ok_file(data: Path, owner: int = ME, slot: str = "") -> Path:
+    """Where ``bin/listen`` keeps the last key the server accepted for a Claude Code's session (§49.11)."""
+    return data / f"listener-keyok{slot}-{owner}"
+
+
+def put_ok(data: Path, key: str, owner: int = ME, slot: str = "") -> Path:
+    """What the listener leaves after an authenticated round: the key in a 0600 file of its own."""
+    data.mkdir(parents=True, exist_ok=True)
+    f = ok_file(data, owner, slot)
+    f.write_text(key + "\n")
+    f.chmod(0o600)
+    return f
+
+
+OLD = (
+    "sbl_" + "fedcba9876543210" * 4
+)  # a key the server accepted earlier; KEY is the newest, which it never learned
+REFUSALS = {"unknown_key": (401, UNKNOWN), "revoked": (401, REVOKED), "wrong_session": (403, WRONG)}
 
 
 def put_key(data: Path, key: str = KEY, owner: int = ME) -> Path:
@@ -321,10 +345,8 @@ def test_the_helper_prints_an_empty_object_when_it_cant_make_a_key(tmp_path: Pat
 @pytest.fixture
 def pwsh_only() -> Any:
     """For a test of the PowerShell helper alone: ``run_headers`` runs ``headers.ps1`` under ``pwsh``.
-    Skipped where ``pwsh`` isn't installed (CI sets ``SWITCHBOARD_REQUIRE_PWSH=1``, which makes that a
-    failure)."""
-    if PWSH is None:
-        pytest.skip("pwsh is not installed (SWITCHBOARD_REQUIRE_PWSH=1 makes this an error)")
+    Skipped where this run makes no PowerShell runs (``skip_unless_pwsh``)."""
+    skip_unless_pwsh()
     CURRENT_IMPL[0] = "pwsh"
     yield
     CURRENT_IMPL[0] = "sh"
@@ -562,6 +584,174 @@ def test_a_listener_gives_up_quietly_on_a_key_the_server_never_learns(tmp_path: 
 
 
 @pytest.mark.usefixtures("impl")
+@pytest.mark.parametrize("event,source", [("SessionStart", "startup"), ("Stop", "")])
+def test_a_listener_that_no_key_works_for_asks_for_a_minute_then_wakes_the_session_once(
+    tmp_path: Path, event: str, source: str
+) -> None:
+    """This Claude Code had a key the server accepted (it is recorded), and the server no longer knows it
+    (it aged out, or the server lost it), so no key works. A Stop's listener as much as a SessionStart's asks
+    again every second for the grace it has (here 2 s, a minute in the plugin: the connection's own request
+    may claim a new key a moment later), then wakes the session once, in a notice that says switchboard
+    didn't recognize the key and to reconnect it in Claude Code; the same refusal at the next one is logged
+    and quiet. Fails if the session goes deaf without a word (#436: the 3-day sweep then removed such
+    sessions from their rooms), or is woken at every Stop."""
+    data = tmp_path / "data"
+    put_key(data)
+    put_ok(data, KEY)
+    stub = Stub([(401, UNKNOWN)] * 50)
+    try:
+        r = run_listen(
+            None, NO_TOKEN, SESSION_1, url=stub.url, data=data, event=event, source=source, grace_s=2
+        )
+        assert r.returncode == 2, r
+        assert "didn't recognize its listener key" in r.stderr and "Reconnect" in r.stderr, r.stderr
+        assert "/mcp, choose switchboard, then Reconnect, or Authenticate if it asks" in r.stderr, r.stderr
+        assert KEY not in r.stderr and KEY not in (data / "listen.log").read_text()
+        assert 2 <= len(stub.requests) < 10
+        assert set(stub.again) == {"0"}  # never past its first round
+        [line] = listen_log(data)
+        assert "status=401" in line and "unknown_key" in line, line
+        stub.requests.clear()
+        r = run_listen(None, NO_TOKEN, SESSION_1, url=stub.url, data=data, grace_s=2)  # the next Stop
+        assert (r.returncode, r.stderr) == (0, ""), r
+        assert len(stub.requests) >= 2  # it asked again, and said nothing: the notice is once
+    finally:
+        stub.close()
+
+
+@pytest.mark.usefixtures("impl")
+@pytest.mark.parametrize("why", list(REFUSALS))
+def test_a_recorded_key_the_server_refuses_too_is_no_key_that_works(tmp_path: Path, why: str) -> None:
+    """The newest key is unknown and the recorded one is refused (unknown, revoked, or for another session):
+    no key works, so the listener tells the session once, as it does for no recorded key, and the newest's
+    refusal is what it logs. Fails if a recorded key's refusal is taken for a working key, or hides the
+    notice."""
+    data = tmp_path / "data"
+    put_key(data)
+    put_ok(data, OLD)
+    stub = Stub([(401, UNKNOWN), REFUSALS[why]] * 30)
+    try:
+        r = run_listen(None, NO_TOKEN, SESSION_1, url=stub.url, data=data, grace_s=1)
+    finally:
+        stub.close()
+    assert r.returncode == 2 and "didn't recognize its listener key" in r.stderr, r
+    assert [req[2]["Authorization"] for req in stub.requests[:2]] == [f"Bearer {KEY}", f"Bearer {OLD}"]
+    assert "unknown_key" in listen_log(data)[-1]
+
+
+@pytest.mark.usefixtures("impl")
+def test_the_notice_is_told_again_after_an_authenticated_round(tmp_path: Path) -> None:
+    """The once-only marker is cleared by any round the server authenticated, not only by a wake, so a later
+    outage is told too: refusal (told), the same refusal (quiet), a round the server answered (here 409),
+    the refusal (told again), for a Claude Code that had a working key (it is recorded). Fails if the marker
+    outlives a working listener, which would leave the next outage silent, or isn't there to keep the same
+    refusal from waking the session at every Stop."""
+    data = tmp_path / "data"
+    put_key(data)
+    put_ok(data, KEY)
+    results = []
+    for answer in (UNKNOWN, UNKNOWN, None, UNKNOWN):
+        stub = Stub([(401, UNKNOWN)] * 20 if answer else [(409, NOTHING)])
+        try:
+            r = run_listen(None, NO_TOKEN, SESSION_1, url=stub.url, data=data, grace_s=1)
+        finally:
+            stub.close()
+        results.append(r.returncode)
+    assert results == [2, 0, 0, 2]
+
+
+@pytest.mark.usefixtures("impl")
+def test_a_stop_listener_whose_newest_key_is_unknown_parks_with_the_recorded_key(tmp_path: Path) -> None:
+    """A reconnect that never reached the server left a newest key it never learned, but the last key it
+    accepted is recorded: in the same round the listener tries that one, and (as a Stop's listener, a first
+    round) parks and wakes with it. Fails if the 401 ends or delays the listener, or the recorded key isn't
+    the one that is presented second."""
+    data = tmp_path / "data"
+    put_key(data)
+    put_ok(data, OLD)
+    stub = Stub([(401, UNKNOWN), (200, "woken by the recorded key")])
+    try:
+        r = run_listen(None, NO_TOKEN, SESSION_1, url=stub.url, data=data)
+    finally:
+        stub.close()
+    assert (r.returncode, r.stderr) == (2, "woken by the recorded key"), r
+    assert [req[2]["Authorization"] for req in stub.requests] == [f"Bearer {KEY}", f"Bearer {OLD}"]
+    assert stub.again == ["0", "0"] and listen_log(data) == []
+    assert ok_file(data).read_text().strip() == OLD
+
+
+@pytest.mark.usefixtures("impl")
+def test_a_recorded_key_wakes_an_idle_session_at_a_broker_that_never_learned_the_newest_key(
+    build: InProcBroker, tmp_path: Path
+) -> None:
+    """The whole way: the connection's key is known to the broker and recorded, then a reconnect that never
+    reached the broker leaves a newest key it has never heard of. The listener parks with the recorded key
+    and an @mention wakes the session. Fails if a session with an unknown newest key goes deaf."""
+    data = tmp_path / "plugin-data"
+    claude, _token = signed_in(build, data)
+    assert claude.call("join", room="#build", screen_name="claude-1")["ok"]
+    claude.call("read", room="#build")
+    pid = participant(build, "claude-1").id
+    known = key_file(data).read_text().strip()
+    put_ok(data, known)
+    put_key(data, KEY)  # what a later reconnect that never reached the server leaves
+    with ThreadPoolExecutor(1) as pool:
+        waking = pool.submit(run_listen, build, NO_TOKEN, SESSION_1, data=data)
+        until(lambda: parked(build, pid), timeout=30)
+        build.call("human.say", {"room": "#build", "text": "@claude-1 still reachable"})
+        r = waking.result(60)
+    assert r.returncode == 2 and "still reachable" in r.stderr, r
+    assert listen_log(data) == []
+
+
+@pytest.mark.usefixtures("impl")
+@pytest.mark.parametrize(
+    "replies,kept",
+    [
+        pytest.param([(200, "a message")], True, id="200"),
+        pytest.param([(408, TIMEOUT), (403, WRONG)], True, id="408"),
+        pytest.param([(409, NOTHING)], True, id="409"),
+        pytest.param([(409, NOT_IDLE)], True, id="409-not_idle"),
+        pytest.param([(410, "[switchboard] it ended")], True, id="410"),
+        pytest.param([(408, PROXY_408), (403, WRONG)], False, id="a-proxys-408"),
+        pytest.param([(409, "Conflict")], False, id="a-proxys-409"),
+        pytest.param([(401, UNKNOWN)], False, id="401-unknown_key"),
+        pytest.param([(401, REVOKED)], False, id="401-revoked"),
+        pytest.param([(403, WRONG)], False, id="403-wrong_session"),
+        pytest.param([(502, ""), (403, WRONG)], False, id="a-proxys-5xx"),
+        pytest.param([(0, ""), (403, WRONG)], False, id="a-dropped-connection"),
+    ],
+)
+def test_the_key_is_recorded_only_after_the_server_authenticated_it(
+    tmp_path: Path, replies: list[tuple[int, str]], kept: bool
+) -> None:
+    """The listener records the key it presented only when the answer shows the server checked it: a 200, a
+    410, and a 408 or 409 with the server's own error word come after the key check; a 401, a 403, a proxy's
+    408, 409 or 5xx and a dropped connection don't (#1126's review: a proxy may answer 408 itself). The
+    file is the user's alone (0600), and it is made by a rename, so a link planted at its name is replaced
+    and never followed. Fails if a key the server refused is recorded (a bad key would then stand in for
+    the newest), or the file can be read by others or written through a link."""
+    data = tmp_path / "data"
+    put_key(data)
+    target = tmp_path / "elsewhere"
+    target.write_text("untouched")
+    ok_file(data).symlink_to(target)
+    stub = Stub(list(replies))
+    try:
+        run_listen(None, NO_TOKEN, SESSION_1, url=stub.url, data=data, grace_s=0)
+    finally:
+        stub.close()
+    f = ok_file(data)
+    assert target.read_text() == "untouched"
+    if kept:
+        assert not f.is_symlink() and f.read_text() == KEY + "\n"
+        assert stat.S_IMODE(f.stat().st_mode) == 0o600
+    else:
+        assert f.is_symlink()  # left as it was: nothing recorded
+    assert [p.name for p in data.iterdir() if p.name.startswith(".")] == []  # no temporary file left
+
+
+@pytest.mark.usefixtures("impl")
 def test_a_revoked_sign_in_wakes_the_session_once_and_says_to_sign_in_again(tmp_path: Path) -> None:
     """The server says ``revoked`` when the sign-in the key belongs to was revoked. That is the person's
     doing and the session should hear it, once, as it does for a refused token: the status and the error
@@ -632,7 +822,7 @@ def test_the_listener_takes_the_newest_key_each_round(tmp_path: Path) -> None:
     data = tmp_path / "data"
     put_key(data, KEY)
     newer = "sbl_" + "fedcba9876543210" * 4
-    stub = Stub([(408, ""), (200, "the message")])
+    stub = Stub([(408, TIMEOUT), (200, "the message")])
     try:
         with ThreadPoolExecutor(1) as pool:
             run = pool.submit(run_listen, None, NO_TOKEN, SESSION_1, stub.url, None, 10, data)
@@ -693,6 +883,78 @@ def test_the_session_script_sends_nothing_without_a_key_it_can_use(tmp_path: Pat
     finally:
         stub.close()
     assert (r.returncode, r.stdout, r.stderr, stub.requests) == (0, "", "", []), r
+
+
+@pytest.mark.usefixtures("impl")
+def test_the_session_script_falls_back_to_the_recorded_key_when_the_newest_is_unknown(tmp_path: Path) -> None:
+    """A SessionStart or SessionEnd report whose newest key the server doesn't know (401 ``unknown_key``)
+    presents the recorded key at once, once, and its answer is used. No second try for another refusal
+    (revoked), for a recorded key that is the newest, or for a typed token. Fails if the report is lost
+    to a key the server never learned, or the script asks more than twice."""
+    data = tmp_path / "data"
+    put_key(data)
+    put_ok(data, OLD)
+    stub = Stub([(401, UNKNOWN), (200, "context for the session")])
+    try:
+        r = run_session(None, NO_TOKEN, SESSION_1, "SessionStart", url=stub.url, data=data, owner=ME)
+    finally:
+        stub.close()
+    assert (r.returncode, r.stdout, r.stderr) == (0, "context for the session\n", ""), r
+    assert [req[2]["Authorization"] for req in stub.requests] == [f"Bearer {KEY}", f"Bearer {OLD}"]
+    for held, token, first in (
+        (OLD, NO_TOKEN, REVOKED),
+        (KEY, NO_TOKEN, UNKNOWN),
+        (OLD, TOKEN, UNKNOWN),
+    ):
+        put_ok(data, held)
+        stub = Stub([(401, first), (200, "never read")])
+        try:
+            r = run_session(None, token, SESSION_1, "SessionEnd", url=stub.url, data=data, owner=ME)
+        finally:
+            stub.close()
+        assert (r.returncode, r.stdout, r.stderr, len(stub.requests)) == (0, "", "", 1), (held, token, first)
+    stub = Stub([(401, UNKNOWN), (401, UNKNOWN), (200, "never read")])  # the recorded key refused too
+    put_ok(data, OLD)
+    try:
+        r = run_session(None, NO_TOKEN, SESSION_1, "SessionEnd", url=stub.url, data=data, owner=ME)
+    finally:
+        stub.close()
+    assert (r.returncode, r.stdout, r.stderr, len(stub.requests)) == (0, "", "", 2), r
+
+
+@pytest.mark.usefixtures("impl")
+def test_the_helper_removes_a_gone_claude_codes_recorded_key_and_keeps_a_live_ones(tmp_path: Path) -> None:
+    """The recorded key goes with its Claude Code's key: the helper removes ``listener-keyok-<pid>`` of a
+    process that no longer exists, keeps a live one's, and leaves other slots' recorded keys and anything
+    else alone. Fails if recorded keys pile up in the folder, or a live session's fallback is removed."""
+    data = tmp_path / "data"
+    data.mkdir()
+    gone = subprocess.Popen(["sleep", "0"])
+    gone.wait()
+    alive = subprocess.Popen(["sleep", "60"])
+    try:
+        for pid in (gone.pid, alive.pid):
+            put_key(data, owner=pid)
+            put_ok(data, OLD, owner=pid)
+            put_ok(data, OLD, owner=pid, slot="2")  # another slot's: not this helper's to remove
+        put_ok(data, OLD, owner=ME)
+        (data / "listener-keyok-notapid").write_text("x")
+        printed_hash(run_headers(data))
+        assert sorted(p.name for p in data.iterdir()) == sorted(
+            [
+                f"listener-key-{alive.pid}",
+                f"listener-key-{ME}",
+                f"listener-keyok-{alive.pid}",
+                f"listener-keyok-{ME}",
+                f"listener-keyok2-{alive.pid}",
+                f"listener-keyok2-{gone.pid}",
+                "listener-keyok-notapid",
+            ]
+        )
+        assert KEY_RE.fullmatch(ok_file(data).read_text().strip())  # the helper never rewrites a recorded key
+    finally:
+        alive.kill()
+        alive.wait()
 
 
 # ------------------------------------------------------------------------------- the whole way

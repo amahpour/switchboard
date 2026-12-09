@@ -10,7 +10,8 @@ argument or a variable of any process it starts, and the files they are in are t
 
 The script exists twice, ``sh`` for Linux and macOS and PowerShell for Windows (the same as the listener
 and the session script): the tests marked ``impl`` run both, the PowerShell one wherever ``pwsh`` is
-installed (CI sets ``SWITCHBOARD_REQUIRE_PWSH=1``, which makes a missing one an error). What only a real
+installed (CI's Linux jobs set ``SWITCHBOARD_REQUIRE_PWSH=1``, which makes a missing one an error, and its
+macOS jobs ``SWITCHBOARD_SKIP_PWSH=1``, which leaves them to Linux, #1118). What only a real
 GPU, a real Docker Desktop or a real Windows can show is in the pull request that added them."""
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ from typing import Any
 import pytest
 import yaml
 from conftest import FakeClock, make_tmp_home
+from fakes.serving import STOP_POLL_S
 from test_agent_plugins import CURRENT_IMPL, PWSH, impl  # noqa: F401  (impl is a fixture)
 from test_meeting_hosted import Host, Relay, World
 
@@ -203,7 +205,9 @@ class Stub:
                 pass
 
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread = threading.Thread(
+            target=self.httpd.serve_forever, kwargs={"poll_interval": STOP_POLL_S}, daemon=True
+        )
         self.thread.start()
         self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
 

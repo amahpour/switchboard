@@ -1,14 +1,15 @@
 # Pull requests only (issue #46; CONTRIBUTING.md, "CI"): main takes only PRs whose `CI` check
-# passed, so nothing re-runs the tests after a merge. Lint and static analysis, the default
+# passed, so nothing here re-runs after a merge. Lint and static analysis, the default
 # test suite (no live agent
-# CLIs, no perf timings) on Linux and macOS, split into three shards per OS, with line coverage
-# combined across all of them (the README badge, which release.yml publishes after the merge),
+# CLIs, no perf timings) on Linux, split into three shards, with line coverage
+# combined across them (the README badge, which release.yml publishes after the merge),
 # the web UI in a real browser (Playwright, the `frontend` job, its layout sweep, the `layout` job, and
 # the screenshots, the `screenshots` job),
 # and the container image behind
-# a TLS proxy (the `image` job). A docs-only PR skips all that and runs the tree
+# a TLS proxy (the `image` job, which runs the Litestream recovery drill once; nightly.yml repeats it on main
+# every night, #1118). A docs-only PR skips all that and runs the tree
 # scan alone. A release PR runs it all, on its merge commit: main as the release will ship it (#970). Every PR builds the documentation site (`docs site`). `CI`, the last job, sums it up for the ruleset. `gh workflow run test.yml` runs
-# everything on a branch.
+# everything on a branch. The suite on macOS runs after each merge to main instead (macos.yml, #1118).
 name: test
 
 on:
@@ -116,22 +117,23 @@ jobs:
   test:
     needs: changes
     if: needs.changes.outputs.tests == 'true'
-    name: pytest (${{ matrix.os }}, ${{ matrix.shard }}/3)
+    name: pytest (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.shards }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
-        # Three runners per OS, each running a third of the suite with xdist on its cores. A
-        # hosted runner has only 3-4 cores, and more xdist workers than cores doesn't pay (each
-        # worker imports and collects the whole suite), so more runners is what shortens the run.
-        # pytest-split balances the thirds by the durations in tests/.test_durations (CONTRIBUTING.md);
-        # `--splits` below must match this list's length. Locally, run the suite whole (-n auto).
-        shard: [1, 2, 3]
+        # Three runners, each running its part of the suite with xdist on its cores. A hosted runner has
+        # only 3-4 cores, and more xdist workers than cores doesn't pay (each worker imports and collects the
+        # whole suite), so more runners is what shortens the run. pytest-split balances the parts by the
+        # durations in tests/.test_durations (CONTRIBUTING.md); `shards` is its `--splits`, so the entries are
+        # shards 1 to `shards`. macOS runs its four after each merge to main instead (macos.yml, #1118): its
+        # runners are few, and a PR waited up to 11 minutes for one. Locally, run the suite whole (-n auto).
+        include:
+          - {os: ubuntu-latest, shards: 3, shard: 1}
+          - {os: ubuntu-latest, shards: 3, shard: 2}
+          - {os: ubuntu-latest, shards: 3, shard: 3}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
-      # uv's standalone CPython, not the runner's python.org framework build (which
-      # re-execs itself as Python.app, so a symlinked `claude` stand-in loses its name)
       UV_PYTHON_PREFERENCE: only-managed
       # the web UI's node tests (tests/unit/test_web_app_behavior.py, test_web_markdown.py)
       # skip where node is missing; here a missing node fails the run instead
@@ -141,7 +143,8 @@ jobs:
       # A missing base fails the check instead of skipping.
       SWITCHBOARD_REQUIRE_GIT_BASE: "1"
       # the Windows scripts' tests (tests/integration/test_agent_plugins.py) run under pwsh, which
-      # GitHub's runners have; where it is missing they skip, and here that fails the run instead
+      # GitHub's runners have; where it is missing they skip, and here that fails the run instead.
+      # They run here only: macos.yml skips them (#1118)
       SWITCHBOARD_REQUIRE_PWSH: "1"
       # the compatibility check (tests/integration/test_plugin_server_compat.py) compares its fixtures with
       # the oldest release of this major, fetched below; a missing tag fails the run instead of skipping
@@ -163,17 +166,16 @@ jobs:
         with:
           node-version: "22"
       - name: lsof (the bind test uses it)
-        if: runner.os == 'Linux'
         run: command -v lsof || (sudo apt-get update && sudo apt-get install -y --no-install-recommends lsof)
       - run: uv sync --frozen
       # pyproject's addopts deselect `live` (real agent CLIs) and `perf` (timing targets).
       # --cov measures this process and ([tool.coverage.run] patch) its Python children.
       # -n auto: pytest-xdist runs this shard on every core; pytest-cov merges the workers.
-      # --splits/--group: this runner's third of the suite (pytest-split, least_duration balances
+      # --splits/--group: this runner's part of the suite (pytest-split, least_duration balances
       # the recorded durations; a test not in tests/.test_durations counts as the average one).
       - run: >-
           uv run --frozen pytest -q -p no:cacheprovider -n auto
-          --splits 3 --group ${{ matrix.shard }} --splitting-algorithm least_duration
+          --splits ${{ matrix.shards }} --group ${{ matrix.shard }} --splitting-algorithm least_duration
           --cov --cov-report=term
       - name: Keep this shard's coverage data for the combine job
         run: |
@@ -190,53 +192,20 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # The store's areas ported to Postgres (#1018, #1024): the tests marked `postgres`, which every run above
-  # takes on SQLite, here on a Postgres service container too (the `store_on` fixture, each test in a
-  # schema of its own). The whole suite on Postgres is `postgres-suite`, below (#1030).
-  postgres:
-    name: pytest (Postgres, ported areas)
-    needs: changes
-    if: needs.changes.outputs.tests == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    services:
-      postgres:
-        image: postgres:16.11@sha256:468e1f126ca5af849799cda06ac9b03d8090aae9fa5163408b3e8da44fad0702
-        env:
-          POSTGRES_USER: switchboard
-          POSTGRES_PASSWORD: switchboard  # a throwaway database in this job's own container
-          POSTGRES_DB: switchboard_test
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U switchboard -d switchboard_test"
-          --health-interval 2s --health-timeout 5s --health-retries 30
-    env:
-      UV_PYTHON_PREFERENCE: only-managed
-      SWITCHBOARD_TEST_POSTGRES_URL: postgresql+psycopg://switchboard:switchboard@127.0.0.1:5432/switchboard_test
-      # here a Postgres case that skips (no URL) fails the run instead
-      SWITCHBOARD_REQUIRE_POSTGRES: "1"
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup-uv-python
-      - run: uv sync --frozen --extra postgres
-      - run: uv run --frozen --extra postgres pytest -q -p no:cacheprovider -m postgres -rs tests/unit tests/integration
-
   # The whole suite on Postgres (#1030, DESIGN.md §4.4): the default run of the `test` job, every broker it
   # starts on a Postgres store (SWITCHBOARD_TEST_STORE=postgres, tests/pg_suite.py: each test home's default
   # store is a schema of its own in the service container). A test about SQLite's own file is marked
   # `sqlite_only` and skips here only; the `test` job still runs it. Linux only, no coverage (the `test`
-  # job's figure is the one the ratchet reads), in three shards as `test` has.
+  # job's figure is the one the ratchet reads), in four shards: in three, each took 5.5 to 6 minutes (#1118).
   postgres-suite:
-    name: pytest (whole suite on Postgres, ${{ matrix.shard }}/3)
+    name: pytest (whole suite on Postgres, ${{ matrix.shard }}/4)
     needs: changes
     if: needs.changes.outputs.tests == 'true'
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        # `--splits` below must match this list's length
+        shard: [1, 2, 3, 4]
     runs-on: ubuntu-latest
     timeout-minutes: 40
     services:
@@ -280,15 +249,20 @@ jobs:
       - run: uv sync --frozen --extra postgres
       - run: >-
           uv run --frozen --extra postgres pytest -q -p no:cacheprovider -n auto -rs
-          --splits 3 --group ${{ matrix.shard }} --splitting-algorithm least_duration
+          --splits 4 --group ${{ matrix.shard }} --splitting-algorithm least_duration
 
   # The web UI in headless Chromium (Playwright): tests/e2e against a seeded test-mode broker
-  # (marker `e2e`, deselected from the default run above). Any failed test's trace and screenshots
-  # are uploaded as an artifact, pass or fail. Not part of the coverage figure.
+  # (marker `e2e`, deselected from the default run above), split across two runners. Any failed test's
+  # trace and screenshots are uploaded as an artifact, pass or fail. Not part of the coverage figure.
   frontend:
-    name: frontend (Playwright)
+    name: frontend (Playwright, ${{ matrix.shard }}/2)
     needs: changes
     if: needs.changes.outputs.tests == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        # `--e2e-shard` below must name this list's length
+        shard: [1, 2]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -304,24 +278,33 @@ jobs:
         with:
           node-version: "22"
       - run: uv sync --frozen
-      # the Chromium build that matches the locked playwright, plus its system libraries
-      - run: uv run --frozen playwright install --with-deps chromium
+      # the Chromium build that matches the locked playwright, plus its system libraries, whose .deb files
+      # are cached: a slow apt mirror ran three Playwright jobs into their timeouts (setup-playwright)
+      - uses: ./.github/actions/setup-playwright
       # the layout sweep (tests/e2e/test_layout_sweep.py) runs in its own job, `layout`, beside this one:
       # its 105 cases at about 6 s each would take this job past its timeout
-      # the screenshots run in their own job, `screenshots`, beside this one: the tests take 12 to 15
-      # minutes and the screenshots 4 to 5 more, which took this job past its timeout (#1094's run)
-      - run: uv run --frozen pytest -q -p no:cacheprovider -m e2e tests/e2e --ignore=tests/e2e/test_layout_sweep.py
+      # the screenshots run in their own job, `screenshots`, beside this one: the tests, one at a time, took 12
+      # to 15 minutes and the screenshots 4 to 5 more, which took this job past its timeout (#1094's run)
+      # -n 4: four workers, one per core, each module a group of its own and test_web_ui.py split in three
+      # (tests/conftest.py), as the layout sweep runs; one at a time they took 11 to 15 minutes (#1118).
+      # On one runner the four still took 8 (each test drives a Chromium: the four cores are the limit), so
+      # --e2e-shard gives each runner half the groups, whole (tests/e2e_groups.py): a group's tests share a
+      # world, and some need a room an earlier one made.
+      - run: >-
+          uv run --frozen pytest -q -p no:cacheprovider -m e2e -n 4 tests/e2e --ignore=tests/e2e/test_layout_sweep.py
+          --e2e-shard ${{ matrix.shard }}/2
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         if: always()
         with:
-          name: frontend-artifacts
+          name: frontend-artifacts-${{ matrix.shard }}
           path: frontend-artifacts/
           if-no-files-found: ignore
           retention-days: 7
 
   # docs/media/ui_shots.py into a temp dir, never the tree: the screenshots, and the trace of any shot
   # that fails (`--traces`, #1001), are uploaded as one artifact, pass or fail. Its own job, beside
-  # `frontend`, so neither runs into its timeout.
+  # `frontend`, so neither runs into its timeout. The run's two halves go side by side on the runner's cores
+  # (`--part`, #1118), each in worlds of its own: one at a time they took 4 to 5 minutes.
   screenshots:
     name: screenshots (Playwright)
     needs: changes
@@ -336,11 +319,20 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-uv-python
       - run: uv sync --frozen
-      - run: uv run --frozen playwright install --with-deps chromium
-      # --traces: a shot that hangs keeps the page's trace (console, DOM, screenshots) for the artifact
-      - run: >-
-          uv run --frozen python docs/media/ui_shots.py --out screenshot-artifacts/screenshots
-          --traces screenshot-artifacts/shot-traces
+      - uses: ./.github/actions/setup-playwright
+      # --traces: a shot that hangs keeps the page's trace (console, DOM, screenshots) for the artifact.
+      # Each half's lines start with its name, and the step fails if either half does.
+      - run: |
+          set -o pipefail
+          pids=""
+          for half in 1 2; do
+            uv run --frozen python docs/media/ui_shots.py --part "$half/2" --out screenshot-artifacts/screenshots \
+              --traces "screenshot-artifacts/shot-traces-$half" 2>&1 | sed -u "s|^|[$half/2] |" &
+            pids="$pids $!"
+          done
+          status=0
+          for pid in $pids; do wait "$pid" || status=1; done
+          exit "$status"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         if: always()
         with:
@@ -349,13 +341,19 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  # The same browser tests on Postgres (#1092, DESIGN.md §4.4), serially: the `frontend` job's steps with the
-  # `postgres-suite` job's service and variables, so every broker a test starts runs on a schema of its own in the
-  # service container. No screenshots (the `screenshots` job's); a failed test's trace and screenshots are uploaded.
+  # The same browser tests on Postgres (#1092, DESIGN.md §4.4), on three runners, four workers on each: the `frontend`
+  # job's steps with the `postgres-suite` job's service and variables, so every broker a test starts runs on a schema
+  # of its own in the service container. No screenshots (the `screenshots` job's); a failed test's trace and
+  # screenshots are uploaded.
   frontend-postgres:
-    name: frontend (Playwright, on Postgres)
+    name: frontend (Playwright, on Postgres, ${{ matrix.shard }}/3)
     needs: changes
     if: needs.changes.outputs.tests == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        # `--e2e-shard` below must name this list's length
+        shard: [1, 2, 3]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     services:
@@ -386,14 +384,22 @@ jobs:
         with:
           node-version: "22"
       - run: uv sync --frozen --extra postgres
-      # the Chromium build that matches the locked playwright, plus its system libraries
-      - run: uv run --frozen --extra postgres playwright install --with-deps chromium
+      # the Chromium build that matches the locked playwright, plus its system libraries, whose .deb files
+      # are cached: a slow apt mirror ran three Playwright jobs into their timeouts (setup-playwright)
+      - uses: ./.github/actions/setup-playwright
+        with:
+          run: uv run --frozen --extra postgres
       # the layout sweep runs in its own job, `layout`, on SQLite
-      - run: uv run --frozen --extra postgres pytest -q -p no:cacheprovider -m e2e tests/e2e --ignore=tests/e2e/test_layout_sweep.py
+      # -n 4, grouped as in `frontend`: each world's home is a Postgres schema of its own (tests/pg_suite.py),
+      # as in `postgres-suite`, whose -n auto is four workers here; one at a time this took 18 minutes, and on
+      # one runner 10 (#1118). Shared out as `frontend` is, in three: a third of the groups on each runner.
+      - run: >-
+          uv run --frozen --extra postgres pytest -q -p no:cacheprovider -m e2e -n 4 tests/e2e
+          --ignore=tests/e2e/test_layout_sweep.py --e2e-shard ${{ matrix.shard }}/3
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         if: failure()
         with:
-          name: frontend-postgres-artifacts
+          name: frontend-postgres-artifacts-${{ matrix.shard }}
           path: frontend-artifacts/
           if-no-files-found: warn
           retention-days: 7
@@ -426,7 +432,7 @@ jobs:
         with:
           node-version: "22"
       - run: uv sync --frozen
-      - run: uv run --frozen playwright install --with-deps chromium
+      - uses: ./.github/actions/setup-playwright
       # The step stops before the job does: a job killed at its timeout loses its log (#1094's run hung
       # here for 15 minutes and left none). A test that runs past 5 minutes dumps every thread's stack
       # first, so the log says where it waited. The sweep takes 2 to 3 minutes.
@@ -456,47 +462,17 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-uv-python
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
-      - name: Build the image (linux/amd64, into the runner's Docker)
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
-        with:
-          context: .
-          file: deploy/image/Dockerfile
-          build-args: BUILD_COMMIT=${{ github.sha }}
-          load: true
-          tags: switchboard:ci
-          cache-from: type=gha,scope=image
-          cache-to: type=gha,scope=image,mode=max
-      - run: uv sync --frozen
-      - run: uv run --frozen playwright install --with-deps chromium
-      # #689: MinIO withdrew its public images. Build the test server/client from upstream commits,
-      # with their checked-in go.sum; never rely on an unreviewed third-party mirror.
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
-        with:
-          repository: minio/minio
-          ref: 07c3a429bfed433e49018cb0f78a52145d4bedeb  # RELEASE.2025-09-07T16-13-09Z
-          path: .cache/minio-src
-          persist-credentials: false
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
-        with:
-          repository: minio/mc
-          ref: 7394ce0dd2a80935aded936b09fa12cbb3cb8096  # RELEASE.2025-08-13T08-35-41Z
-          path: .cache/mc-src
-          persist-credentials: false
-      - name: Build test-only MinIO and provision Litestream
-        env:
-          GOTOOLCHAIN: go1.24.2
-          CGO_ENABLED: "0"
-        run: |
-          mkdir -p .cache/minio-bin
-          (cd .cache/minio-src && go build -mod=readonly -p 2 -trimpath -o ../minio-bin/minio .)
-          (cd .cache/mc-src && go build -mod=readonly -p 2 -trimpath -o ../minio-bin/mc .)
-          docker build -f tests/image/Dockerfile.minio -t switchboard:litestream-minio .cache/minio-bin
-          docker pull litestream/litestream:0.5.18@sha256:513bff62a88fc0c86c73d27333c41c54c89fe890a7c32a551600adff9309b11b
+      # the image, the locked dependencies, Chromium, and the drill's MinIO and Litestream: one copy, which
+      # nightly.yml's drill uses too
+      - uses: ./.github/actions/setup-image-tests
+      # the Litestream recovery drill runs once here, with the rest of tests/image
       - run: uv run --frozen pytest -q -p no:cacheprovider -m image tests/image
-      # Process/socket tests must survive 20 isolated runs and xdist (CLAUDE.md, "The tests").
+      # Process/socket tests must survive 20 isolated runs and xdist (CLAUDE.md, "The tests"). The repeats took
+      # 10 of this job's 13 minutes, so a pull request runs the drill once, above, and nightly.yml repeats it on
+      # main every night (#1118). A release PR (its title `release: vX.Y.Z`, as ci_scope.py reads it) and a
+      # manual run still repeat it here, so a release ships only after a repeated drill on its merge commit.
       - name: Repeat the Litestream recovery drill
+        if: "github.event_name != 'pull_request' || startsWith(github.event.pull_request.title, 'release: v')"
         run: |
           for _ in $(seq 1 20); do
             uv run --frozen pytest -q -p no:cacheprovider -m image tests/image/test_litestream.py || exit 1
@@ -510,8 +486,9 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  # Combines every shard's data (both OSes), prints the report, enforces the ratchet and writes the
-  # shields.io endpoint JSON. Read-only: after the merge, release.yml's `badge` job publishes it.
+  # Combines the Linux shards' data (macos.yml measures none), prints the report, enforces the ratchet
+  # and writes the shields.io endpoint JSON. Read-only: after the merge, release.yml's `badge` job
+  # publishes it.
   coverage:
     name: coverage (combined)
     needs: test

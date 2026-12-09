@@ -104,7 +104,8 @@ CURSOR_PARK_LIMIT = (
 )
 
 
-# Grok Build's Stop hook is held about an hour (the plugin's ``wait_s`` 3630 less ``PARK_MARGIN_S``), and its
+# Grok Build's Stop hook waits about an hour (the plugin's 3630 s, in rounds of at most 900 s, each held
+# ``PARK_MARGIN_S`` less than its ``wait_s``), and its
 # plugin stops listening after 7 wakes in one turn (Grok ends a turn after 8 Stop blocks and fires no Stop for
 # the last, measured 1.0.89, #851). Either way nothing listens until the person's next prompt, as with Cursor.
 GROK_NOTE = "over HTTPS: woken at stop, for up to 1 hour and 7 wakes a turn; then type in Grok"
@@ -346,9 +347,10 @@ class HttpsGrokAdapter(Listening):
     """Grok Build over HTTPS (§49.15), keyed by the session id its MCP entry sends on every call
     (``X-Switchboard-Session: {{session_id}}``, Grok's own header template) and its hooks report.
 
-    Its plugin's Stop hook is held about an hour; the answer is ``decision: block`` with the message, which
-    Grok shows the model as Stop hook feedback and continues the turn with. Grok ends a turn after 8 such
-    blocks with no Stop for the last, so the plugin listens for at most 7 and then reports a plain Stop: the
+    Its plugin's Stop hook waits about an hour, in rounds of at most 15 minutes; the answer is
+    ``decision: block`` with the message, which Grok shows the model as Stop hook feedback and continues
+    the turn with. Grok ends a turn after 8 such blocks with no Stop for the last, so the plugin listens
+    for at most 7 and then reports a plain Stop: the
     session is idle and not listening until its person types, which the tier note, the join text and the
     parked reason say. A tool's approval prompt is a ``Notification`` of type ``permission_prompt``; its next
     hook says it was answered (§7.4, §49.9). A subagent runs under its own session id, and the plugin

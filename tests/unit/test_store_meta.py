@@ -1,5 +1,5 @@
 """The store's ``meta`` rows on each engine (DESIGN.md §4.1, #1024): the first area ported to Postgres.
-On SQLite always; on Postgres too when ``SWITCHBOARD_TEST_POSTGRES_URL`` is set (CI's postgres job)."""
+On SQLite always; on Postgres too when ``SWITCHBOARD_TEST_POSTGRES_URL`` is set (CI's postgres-suite job)."""
 
 from __future__ import annotations
 

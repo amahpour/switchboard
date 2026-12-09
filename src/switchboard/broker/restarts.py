@@ -13,6 +13,7 @@ import logging
 import socket
 import sys
 import threading
+import time
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from typing import TYPE_CHECKING
@@ -123,17 +124,37 @@ class HostServer(uvicorn.Server):
         # The waits end first (day-long Stop hooks among them), then the requests in flight drain, then
         # uvicorn closes its connections (waiting at most GRACE_S), and only then does the lifespan's
         # cleanup run. Every app at each step, so one app's drain doesn't wait for another's.
-        for runner in self.runners:
-            runner.begin_shutdown()
+        # Each step logs as it ends, so a stop that is still running says which step it is in: the one after
+        # the last line (#1129). The total is logged whatever happened.
+        began = step = time.monotonic()
+
+        def done(what: str) -> None:
+            nonlocal step
+            now = time.monotonic()
+            log.info("shutdown: %s in %.2fs", what, now - step)
+            step = now
+
         try:
-            drains = (r.drain(DRAIN_S) for r in self.runners)
-            drained = await asyncio.gather(*drains, return_exceptions=True)
-            for runner, result in zip(self.runners, drained, strict=True):
-                if isinstance(result, Exception):
-                    log.error("broker drain failed%s", self._which(runner), exc_info=result)
-            await super().shutdown(sockets)
+            for runner in self.runners:
+                runner.begin_shutdown()
+            done("waits ended")
+            try:
+                drains = (r.drain(DRAIN_S) for r in self.runners)
+                drained = await asyncio.gather(*drains, return_exceptions=True)
+                cancelled = False
+                for runner, result in zip(self.runners, drained, strict=True):
+                    if isinstance(result, Exception):
+                        log.error("broker drain failed%s", self._which(runner), exc_info=result)
+                    elif result is False:
+                        cancelled = True
+                done("drain (cancelled requests)" if cancelled else "drain (nothing cancelled)")
+                await super().shutdown(sockets)
+                done("uvicorn close")
+            finally:
+                await self._close()
+                done("cleanup")
         finally:
-            await self._close()
+            log.info("shutdown took %.2fs", time.monotonic() - began)
 
     async def _close(self) -> None:
         """Close every app, together; a failed cleanup is logged, as uvicorn's lifespan did."""

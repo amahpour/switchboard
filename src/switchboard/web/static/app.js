@@ -102,6 +102,8 @@
     usageSeq: 0,       // only the newest answer is drawn
     homeData: null,    // the last GET /api/home
     homeSeq: 0,        // only the newest answer is applied
+    roomsAsked: 0,     // GET /api/rooms calls made (loadRooms)
+    roomsApplied: 0,   // the newest of them applied: an older listing landing later is dropped
     homeTimer: null,
     homeTimerMs: 0,    // the delay the pending refresh was set with
     homeSkew: 0,       // the broker's clock minus this page's, so "12 min" is the broker's
@@ -4898,6 +4900,14 @@
     buildWebhookSetting(box);
   }
 
+  // A webhook route's answer goes into state.me as it is when the answer lands (§62.2). `state.me.webhook = await`
+  // reads state.me before the await: a GET /api/me that landed meanwhile (Settings asks for one as it opens)
+  // replaced it, the answer went into the old object, and the sheet drew the older one: every part off.
+  function keepWebhook(hook) {
+    state.me.webhook = hook;
+    return hook;
+  }
+
   // Settings → Profile → Webhook (#723, DESIGN.md §62): a URL the broker posts "you're needed" to when something has
   // waited on you and you have not opened it. The address is a secret: the page never gets it back, only its host.
   function buildWebhookSetting(box) {
@@ -5003,7 +5013,7 @@
       if (url.value.trim()) body.url = url.value.trim();
       else if (!w().set) { say('Paste the address to post to.', true); return; }
       try {
-        state.me.webhook = await call('PUT', '/api/me/webhook', body);
+        keepWebhook(await call('PUT', '/api/me/webhook', body));
         refresh('first');
         say('Saved.', false);
       } catch (e) { say(String(e.message || e), true); }
@@ -5031,7 +5041,7 @@
     });
     remove.addEventListener('click', async function () {
       try {
-        state.me.webhook = await call('DELETE', '/api/me/webhook');
+        keepWebhook(await call('DELETE', '/api/me/webhook'));
         refresh('all');
         say('Removed.', false);
       } catch (e) { say(String(e.message || e), true); }
@@ -5111,14 +5121,14 @@
       if (url.value.trim()) body.second_url = url.value.trim();
       else if (!(w().second || {}).set) { say('Paste the second address.', true); return; }
       try {
-        state.me.webhook = await call('PUT', '/api/me/webhook', body);
+        keepWebhook(await call('PUT', '/api/me/webhook', body));
         refresh('second');
         say('Second alert saved.', false);
       } catch (e) { say(String(e.message || e), true); }
     });
     remove.addEventListener('click', async function () {
       try {
-        state.me.webhook = await call('PUT', '/api/me/webhook', { second_url: null });
+        keepWebhook(await call('PUT', '/api/me/webhook', { second_url: null }));
         refresh('second');
         say('Second alert removed.', false);
         save.focus();
@@ -5210,14 +5220,14 @@
       const always = kinds.map(function (k) { return k[0]; }).filter(function (k) { return boxes[k].checked; });
       const body = { quiet: { from: from.value.slice(0, 5), to: to.value.slice(0, 5), tz: tz.value.trim(), always: always } };
       try {
-        state.me.webhook = await call('PUT', '/api/me/webhook', body);
+        keepWebhook(await call('PUT', '/api/me/webhook', body));
         refresh('quiet');
         say('Quiet hours saved.', false);
       } catch (e) { say(String(e.message || e), true); }
     });
     remove.addEventListener('click', async function () {
       try {
-        state.me.webhook = await call('PUT', '/api/me/webhook', { quiet: null });
+        keepWebhook(await call('PUT', '/api/me/webhook', { quiet: null }));
         refresh('quiet');
         say('Quiet hours turned off.', false);
         save.focus();
@@ -6927,7 +6937,13 @@
       state.agentTokens = null;
     });
     // A fresh count and check status may have changed in another tab.
+    const meAtOpen = Object.assign({}, state.me || {});
     api('GET', '/api/me').then(function (me) {
+      // What this page changed while the GET was in flight is newer than its answer (a webhook saved, a toggle
+      // turned, a passkey added): applied, the older answer undid it on the page. preferences go field by field.
+      for (const key of Object.keys(state.me || {})) {
+        if (key !== 'preferences' && state.me[key] !== meAtOpen[key]) me[key] = state.me[key];
+      }
       // A selection made while GET was in flight is newer than its response.
       if ((((state.me || {}).preferences || {}).theme || 'system') !== themeAtOpen) {
         me.preferences = state.me.preferences;
@@ -11109,7 +11125,16 @@
   // every room again from its lastId. The log is redrawn only when the active room changed,
   // so local lines (a command's reply) survive a listing that changed nothing on screen.
   async function loadRooms(helloAll) {
+    // Listings can land out of order. The one the socket asks for as it opens could land after a room made
+    // since had been listed and opened: applied, it dropped that room and sent the page Home. So a listing
+    // older than one already applied is dropped, and its hello still goes to every room the page has.
+    const seq = ++state.roomsAsked;
     const data = await api('GET', '/api/rooms');
+    if (seq < state.roomsApplied) {
+      if (helloAll) hello(Array.from(state.rooms.keys()));
+      return;
+    }
+    state.roomsApplied = seq;
     state.closed = data.closed || 0;
     const listed = new Map();
     for (const r of data.rooms) listed.set(r.name, r);

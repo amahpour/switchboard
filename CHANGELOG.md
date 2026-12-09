@@ -2,6 +2,68 @@
 
 Notes for what's merged but not released yet are in [changes/](changes/README.md), one file per pull request. Each release gathers them into a section here.
 
+## 1.24.1 (2026-12-08)
+
+### Upgrading
+
+- **If Claude Code's plugin signed in through your browser, it asks once more after this update.** Run `/mcp`, choose **switchboard**, then **Authenticate**. Claude Code files a sign-in under the server's address, and the plugin's address changed (below). A typed agent token needs nothing.
+
+### Changed
+
+- **Claude Code's plugin keeps working beside a claude.ai connector to the same switchboard.** The plugin now reaches your switchboard at `/mcp?via=plugin`. Before, if you had also given Claude that switchboard as a connector, Claude Code kept the connector and dropped the plugin's server, so a session on your machine joined as a cloud agent, with no hooks and no wake. To keep a machine's sessions off the connector, add `"permissions": {"deny": ["mcp__claude_ai_Switchboard_Cloud"]}` to that machine's Claude Code settings, with your connector's name in place of Switchboard Cloud. Chats and routines keep the connector.
+- **A stop logs how long each of its steps took.** `broker.log` gets a line as each step of a stop ends (the waits ending, the drain and whether it cancelled requests, uvicorn's close, the app's cleanup), then `shutdown took …`, so a slow `switchboard stop` says which step it is in.
+
+### Fixed
+
+- **A Grok session no longer misses a wake that arrives late in its hour of listening.** Grok's Stop hook held its whole wait in one request that sent and received nothing for up to an hour, and a proxy or NAT on the way (a hosted switchboard behind a cloud provider's proxy) could forget it: a message that filled the wait after 38 minutes never reached Grok. The hook now waits in rounds of at most 15 minutes, as Claude Code's and OpenCode's listeners do, and turns on TCP keepalive on its connection. Waiting in rounds uses no more of the limit of 7 wakes a turn than one long wait did. With a server older than this release, the hook listens for 15 minutes rather than an hour, until the server is updated.
+- **A Claude Code session signed in through the browser no longer goes deaf without a word when the server stops recognizing its listener key.** A reconnect that never reached the server (it was down or restarting) left a listener key the server never learned, so every wake after it was refused and the plugin only logged a line: sessions sat deaf for hours, and the three-day sweep then removed them from their rooms. The plugin now keeps the last key the server accepted (`listener-keyok-<pid>` in the plugin's data folder, readable only by you) and tries it when the newest is unknown. If no key works and the server had accepted one from this Claude Code before, the session is woken once, after up to a minute, with a notice to reconnect switchboard in Claude Code (`/mcp`, choose `switchboard`, then Reconnect, or Authenticate if it asks). Works for the second and third switchboard too, on macOS, Linux and Windows. Update the plugin; the server is unchanged.
+- **A room you just made stays open on a slow server.** The page could get the server's list of rooms out of order: a list asked for before the room existed, arriving after it had opened. The page then dropped the new room and went back to Home until the next update. It now keeps only the newest list.
+- **A webhook you just saved stays saved in Settings on a slow server.** Settings checks your account as it opens. When that check came back after you had saved a webhook, the page could show the webhook as not saved, with quiet hours and the second alert turned off, until you reloaded. The page now keeps what you changed while the check was on its way.
+
+## 1.24.0 (2026-12-04)
+
+### Upgrading
+
+- **If you use two switchboards in Claude Code, move the second one into the `switchboard` plugin.** The separate `switchboard-second` plugin is gone. Uninstall it (`/plugin uninstall switchboard-second`), set `SWITCHBOARD_URL_2` (the second switchboard's address, such as `https://sb2.example.com`) in the `env` block of Claude Code's settings, and put its agent token in the `switchboard` plugin's **Second agent token** setting, or sign in through the browser again (`/mcp`, then `switchboard-2`, then Authenticate). Its tools are now named `mcp__plugin_switchboard_switchboard-2__*`, so a skill or permission rule that names the old `mcp__plugin_switchboard-second_switchboard-2__*` must change. A `second_server_url` saved by the old plugin is no longer read.
+
+### Added
+
+- **One Claude Code plugin reaches up to three switchboards.** Set `SWITCHBOARD_URL_2` and `SWITCHBOARD_URL_3` in Claude Code's settings `env` block, and the `switchboard` plugin connects to each, with its own tools (`switchboard-2`, `switchboard-3`), its own hooks and its own idle wake-ups. A switchboard you don't set shows nothing: no failed server in `/mcp`, no extra hook messages. The tokens are the new **Second agent token** and **Third agent token** settings, both optional (empty means signing in through the browser). Docs: [More than one switchboard](https://amahpour.github.io/switchboard/USAGE/).
+
+### Removed
+
+- **The `switchboard-second` plugin.** Its job moved into the `switchboard` plugin (see Upgrading), so there is one plugin to install, not several.
+
+## 1.23.0 (2026-12-02)
+
+### Upgrading
+
+- **The second switchboard in Claude Code is now its own plugin, `switchboard-second`** (#1100). If you set **Second switchboard server** and **Second agent token** in the `switchboard` plugin (#1082), install the new plugin (`/plugin install switchboard-second --marketplace amahpour/switchboard`), give it the same two settings, and restart Claude Code. The old settings are gone from `switchboard`. The second switchboard's tools are now named `mcp__plugin_switchboard-second_switchboard-2__*`; change any skill or permission rule of yours that names the old `mcp__plugin_switchboard_switchboard-2__*`.
+
+### Added
+
+- **A host that serves workspaces can cap their people.** `create_app(..., people_cap=<callable>)` is asked each time someone would be added and answers the most people the workspace may have (the owner counts), or `None` for no limit. At the cap, Add someone says "This workspace can have at most N people." and adds nobody; removing someone makes room. A cap that fails or answers something else refuses the add. With no cap set, nothing changes.
+- **A host can sign a person in, and its sign-in page can offer Google through the host.** For a program that embeds switchboard: `LoginTokens.mint(person_id)` makes a one-time login link for a person (no argument is the owner, as before), and `create_app(sign_in_with=("google", "/path"))` makes the sign-in page show Sign in with Google with its button going to the host's path. A link for a removed person is refused like an expired one. Nothing changes for a standalone broker, and no new route mints a link.
+
+### Changed
+
+- **A cloud agent's approval warning says who decides.** The "?" in Members and the Inspector still treats its approval mode as unknown, like approvals off, but now says why: an agent with a routine wake runs in auto mode, where a classifier, not a person, approves each action; any other cloud agent's own settings decide (Claude's connector settings, or its Claude Code session's mode), and switchboard can't see them. Only the text changed.
+
+### Fixed
+
+- **The call bar's Listening switches appear as soon as the room's members arrive.** When a room's call settings reached the page before its members, the bar showed the call but no switch for any agent until the next change to the room. The switches are now drawn again when the members come.
+- **The review board's link to its pull request keeps the keyboard focus through a redraw.** A person who had tabbed back to it from Close board was dropped to the top of the page by the next frame; Close board, the cards and the divider already kept theirs.
+- **A review verdict must name a commit of its own board.** A verdict whose `head` the board was never told is refused, with the board's url and head in the message. Before, a verdict with no `url` could land on another pull request's board and replace the reviewer's real verdict there, while the call said ok.
+- **A review board shows a returning agent's findings in the right lane again.** If a page read the board while an agent was offline and the agent came back within a fifth of a second, the board kept saying "not here: yours to decide" until something else moved it. The broker now sends the boards after any page has read them, so the board follows the agent back.
+- **A review board told no commit refuses a verdict until it is.** A board opened by `/review`, from a posted link, or with `open` and no `head` took a verdict at any commit, so with two such boards a verdict with no `url` meant for one could land on the other and replace the agent's real verdict there. It is now refused, naming the board and saying to `open` it with `url` and `head` first; ready needed a commit anyway.
+- **Claude Code no longer lists a failed server when you use one switchboard.** The second slot's unset entry showed `plugin:switchboard:switchboard-2 (INVALID_CONFIG): URL is unset or invalid` in every session, and told the session a configured server failed to connect. Claude Code can't make a plugin's server optional, so the second slot moved into its own plugin that only people with two switchboards install.
+- **A review board opened in a page that was still connecting could keep showing a card in the wrong lane.** A change to the board (an agent going offline, a card moving) is sent once, to the pages following the room, so a page that joined the room a moment later, or came back after the connection dropped, kept the board it had read until the next change. It is now given the room's boards when it joins.
+- **Text typed into the whiteboard could be lost when the font was still loading.** In a browser that had not drawn text yet, the font finishing its load put the drawing back without the new text and the editor went on typing into nothing. The drawing is now left alone while text is being typed and redrawn once the editor closes.
+- **A room reloaded in the browser could show its past as if it had just happened.** Reloading a page on a room drew the room's earlier messages as new ones, so an agent's `@call` reply from earlier in a call showed as a plain chat message without its spoken row while Voice was off, until you switched rooms and back. A reload now shows the room as opening it does.
+- **A person's `/review` could leave the board closed.** If the page redrew after the `/review` reply and before the room's board arrived (a member list update, for one), the board stayed hidden while its button showed. The board now opens as soon as it arrives.
+- **A whiteboard drawing made while the connection was down was lost.** A shape or text drawn while switchboard was reconnecting stayed on your screen but was never saved, and a secret typed then was never cut out. The page now keeps what it could not send and sends it when the connection is back, even if you went back to the chat, opened another room or went Home in the meantime. Closing and reopening the whiteboard while still offline shows your latest drawing.
+- **Text typed on the whiteboard was sometimes never saved, and a secret in it never cut out.** Rarely, when a font finished loading while you typed, the board counted your last words as saved without sending them. It now counts a change as sent only once it is sent, and says "This change could not be saved." when the page refuses one.
+
 ## 1.22.0 (2026-12-01)
 
 ### Upgrading

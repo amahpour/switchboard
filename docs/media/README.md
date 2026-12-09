@@ -2,7 +2,7 @@
 
 ## The UI screenshots (`ui/`)
 
-The screenshots of the web UI in `ui/` (the docs home page shows `ui/desktop-light.png`, with `ui/desktop-dark.png` in dark mode) are made by `ui_shots.py`, which you run by hand (pytest never runs or imports it; CI's `screenshots` job runs it into a temp dir and uploads the pictures as an artifact):
+The screenshots of the web UI in `ui/` (the docs home page shows `ui/desktop-light.png`, with `ui/desktop-dark.png` in dark mode) are made by `ui_shots.py`, which you run by hand (pytest never runs it, and loads it only to check how a full run splits in half; CI's `screenshots` job runs it into a temp dir, as two halves side by side, `--part 1/2` and `--part 2/2`, and uploads the pictures as an artifact). Each half starts worlds of its own, so a shot in the second half shows a sidebar without the rooms the first half made: the pictures in `ui/` come from a full run.
 
 ```bash
 uv run python docs/media/ui_shots.py              # writes docs/media/ui/*.png
