@@ -235,6 +235,10 @@
       return new Promise(function (resolve) {
         const dlg = $('app-dialog');
         const opener = document.activeElement;
+        // A render while the dialog is open can replace its opener (a search result redrawn when a
+        // search lands): the opener's data-focus key finds its replacement in the same container.
+        const openerKey = opener && opener.dataset ? opener.dataset.focus || null : null;
+        const openerBox = openerKey && opener.parentElement ? opener.parentElement.closest('[id]') : null;
         const settings = options.kind === 'settings';
         const form = el(settings ? 'div' : 'form', 'app-dialog-form' + (settings ? ' settings-content' : ''));
         form.noValidate = true;
@@ -462,7 +466,9 @@
           const returnTo = settings && phone() ? $('rooms-toggle')
             : options.kind === 'handoff' ? $('board-handoff')
               : (opener && opener.id === 'insp-kick' ? $('insp-kick') : opener);
-          if (returnTo && typeof returnTo.focus === 'function') returnTo.focus();
+          if (returnTo === opener && opener && !opener.isConnected && openerBox && openerBox.isConnected) {
+            refocus(openerBox, openerKey);
+          } else if (returnTo && typeof returnTo.focus === 'function') returnTo.focus();
           resolve(dlg.returnValue === 'action' ? answer : null);
         };
         if (!settings) {

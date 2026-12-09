@@ -334,3 +334,42 @@ def test_closed_search_requires_reopen_and_then_opens_the_message(ui: UI, scheme
     expect(results(page)).to_have_count(1)
     expect(results(page)).not_to_contain_text("closed")
     no_horizontal_scroll(page)
+
+
+def test_cancel_gives_focus_to_a_result_redrawn_while_the_dialog_was_open(ui: UI) -> None:
+    """A search that lands while the Reopen dialog is open redraws the results, so the result that opened the
+    dialog is replaced by a new one for the same message. Cancel puts the focus on the new one. Before, the
+    dialog focused the old, detached result and the focus fell to the page: a flake of the test above on
+    Postgres, where the room filter's search landed after the click."""
+    name = "search-redrawn"
+    ui.world.create_room("#" + name)
+    mid = ui.world.say(name, "obsidianwren note in a room that closes")
+    ui.world.command(name, "/close")
+    page = ui.open(None)
+    search_for(page, "obsidianwren")
+    hit = page.locator(f'#search-results .search-hit[data-id="{mid}"]')
+    expect(hit).to_be_visible()
+    held: list[Any] = []
+
+    def hold(route: Any) -> None:
+        held.append(route)
+
+    search = re.compile(r"/api/search\?")
+    page.route(search, hold)
+    try:
+        with page.expect_request(lambda r: "/api/search?" in r.url and "room=" in r.url):
+            page.select_option('#search-chips select[data-focus="search-room"]', label=name + " (closed)")
+        hit.click()
+        expect(page.locator("#app-dialog-title")).to_have_text(f"Reopen #{name}?")
+        opener = hit.element_handle()
+        for route in held:
+            route.continue_()  # the filter's search lands now, behind the dialog
+        held.clear()
+        page.wait_for_function("old => !old.isConnected", arg=opener)
+    finally:
+        # released on every path, so a failed check never leaves a request held or a handler on the page
+        for route in held:
+            route.continue_()
+        page.unroute(search, hold)
+    page.click("#app-dialog-cancel")
+    expect(hit).to_be_focused()
