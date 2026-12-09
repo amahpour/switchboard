@@ -1291,3 +1291,55 @@ def test_the_frames_own_error_text_is_what_the_page_shows(
           room: window.__hello.room, text: 'The drawing could not be sent.' }, '*')"""
     )
     expect(page.locator("#whiteboard-status")).to_have_text("The drawing could not be sent.")
+
+
+def test_the_whiteboard_button_is_disabled_until_the_page_has_its_room(
+    ui: UI,  # noqa: F811
+    world: UIWorld,  # noqa: F811
+) -> None:
+    """#1113: the button is in the static HTML, so it was clickable before the page chose its room from the
+    address, and a click then did nothing. Here the request that lists the rooms is held: the button must be
+    disabled, and once the request is released and the room is chosen it is enabled and opens the board. Fails
+    on a page whose button is enabled while it has no room."""
+    room = "board-early-click"
+    world.create_room(room)
+    page = ui.open(room)
+    held: list[Any] = []
+    holding = True
+
+    def hold_listing(route: Any) -> None:
+        if holding and route.request.method == "GET":
+            held.append(route)
+        else:
+            route.continue_()
+
+    page.route("**/api/rooms", hold_listing)
+    with page.expect_request(lambda r: r.method == "GET" and r.url.endswith("/api/rooms")):
+        page.reload()
+    toggle = page.locator("#whiteboard-toggle")
+    expect(toggle).to_be_disabled()
+    holding = False
+    for route in held:
+        route.continue_()
+    expect(page.locator("#room-title")).to_contain_text(room)
+    expect(toggle).to_be_enabled()
+    toggle.click()
+    expect(page.locator("#whiteboard-status")).to_contain_text("Live")
+
+
+def test_the_whiteboard_button_is_disabled_again_when_the_page_has_no_room(
+    ui: UI,  # noqa: F811
+    world: UIWorld,  # noqa: F811
+) -> None:
+    """#1113: going to Home leaves the page without a room, and the button must not look usable there. Fails
+    if the button stays enabled after Home opens, and if it stays disabled when the room is chosen again."""
+    room = "board-no-room"
+    world.create_room(room)
+    page = ui.open(room)
+    toggle = page.locator("#whiteboard-toggle")
+    expect(toggle).to_be_enabled()
+    page.locator("#home-nav").click()
+    expect(page.locator("#home")).to_be_visible()
+    expect(toggle).to_be_disabled()
+    open_room(page, room)
+    expect(toggle).to_be_enabled()
