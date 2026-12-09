@@ -33,6 +33,9 @@
     $('app').classList.remove('whiteboard-open');
     $('whiteboard-toggle').setAttribute('aria-pressed', 'false');
   }
+  // The button works only with a room: disabled until the page has chosen one, and again when it has none, so
+  // a click is never lost and nothing remembers it (#1113). Call it wherever `state.active` is set.
+  function syncWhiteboardButton() { $('whiteboard-toggle').disabled = !state.active; }
   // A held board change is the person's to send from that room. Navigating (another room, Home, Usage) keeps it;
   // only really leaving the room, or the room going away, drops what waits (#1103).
   function forgetBoard(room) { if (whiteboard && room) whiteboard.forget(room); }
@@ -2242,6 +2245,7 @@
         track.setAttribute('aria-hidden', 'true');
         row.append(track);
       }
+      if (source.disabled) row.disabled = true;  // a row is as usable as the button it stands for (#1113)
       row.addEventListener('click', function () {
         setMore(false);
         $('room-more').focus();  // a dialog this opens hands focus back here when it closes
@@ -2689,6 +2693,7 @@
     }
     if (state.active !== name) closeWhiteboard();
     state.active = name;
+    syncWhiteboardButton();
     const activeR = state.rooms.get(name);
     if (!isMember(activeR)) state.otherOpen = true;  // its row stays in view, under Other rooms (§63)
     if (!state.around) {  // a window around a search result has not shown the room's latest
@@ -8993,6 +8998,7 @@
     { const left = activeRoom(); if (left) left.boardWanted = false; }
     closeWhiteboard();
     state.active = null;
+    syncWhiteboardButton();
     state.pastBoards = null;
     state.boardOpen = false;
     state.boardSel = null;
@@ -11192,7 +11198,7 @@
     }
     const was = state.active;
     const pruned = was !== null && gone.has(was);  // a replaced active room counts as pruned
-    if (pruned) { closeWhiteboard(); state.active = null; }
+    if (pruned) { closeWhiteboard(); state.active = null; syncWhiteboardButton(); }
     if (state.inspect && gone.has(state.inspect.room)) closeInspector(false);
     renderTabs();
     renderClosedButton();
@@ -11662,6 +11668,7 @@
     { const left = activeRoom(); if (left) left.boardWanted = false; }
     closeWhiteboard();
     state.active = null;
+    syncWhiteboardButton();
     state.pastBoards = null;
     state.boardOpen = false;
     state.boardSel = null;
