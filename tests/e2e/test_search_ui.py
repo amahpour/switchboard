@@ -16,7 +16,7 @@ from conftest import PHASE_REPORTS, sanitize_env
 from pg_suite import raw
 from playwright.sync_api import Browser, Page, expect
 from test_web_ui import PHONE, UI, no_horizontal_scroll
-from ui_world import UIWorld
+from ui_world import UIWorld, wait_js
 
 pytestmark = pytest.mark.e2e
 
@@ -365,7 +365,7 @@ def test_cancel_gives_focus_to_a_result_redrawn_while_the_dialog_was_open(ui: UI
         for route in held:
             route.continue_()  # the filter's search lands now, behind the dialog
         held.clear()
-        page.wait_for_function("old => !old.isConnected", arg=opener)
+        wait_js(page, "old => !old.isConnected", opener)
     finally:
         # released on every path, so a failed check never leaves a request held or a handler on the page
         for route in held:
