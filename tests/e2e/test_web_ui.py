@@ -30,7 +30,7 @@ import os
 import re
 import shutil
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -4122,6 +4122,271 @@ def test_a_board_read_while_the_raiser_was_offline_follows_them_back(ui: UI) -> 
     expect(page.locator("#board-status")).to_have_text("1 open")
 
 
+def open_contested_card(ui: UI, page: Page, room: str) -> None:
+    """Select F1 of `contest_room`, in Agents working: its raiser codex-1 is here. The shared world's agents
+    keep their status between tests, so codex-1 is set idle first and the board waited on."""
+    set_agent_status(ui, room, "codex-1", "idle")
+    expect(page.locator('#board .lane-working .board-card[data-item="F1"]')).to_be_visible()
+    page.click('#board .board-card[data-item="F1"]')
+    expect(page.locator("#board .board-detail")).to_be_visible()
+
+
+def wait_for_raiser_offline(page: Page) -> None:
+    """The board update has landed once F1 is Needs you, saying its raiser is not here."""
+    expect(page.locator('#board .lane-you .board-card[data-item="F1"]')).to_be_visible()
+    expect(page.locator('#board .board-card[data-item="F1"]')).to_contain_text("codex-1 is not here")
+
+
+@pytest.fixture
+def raiser_back(ui: UI) -> Iterator[Callable[[str], None]]:
+    """The shared world's agents keep their status between tests: put codex-1 back to idle after a test
+    that took it offline, or the next one opens its board with the raiser already gone."""
+    rooms: list[str] = []
+    yield rooms.append
+    for room in rooms:
+        set_agent_status(ui, room, "codex-1", "idle")
+
+
+def test_a_title_being_edited_survives_the_board_updating(ui: UI, raiser_back: Callable[[str], None]) -> None:
+    """board-card-draft: an agent going offline publishes the board again and changes the card's
+    `needs_person`, so the card is built again. The edit form stays open with the typed title, focus and
+    caret stay in it, and Save saves it and the history names the field. Fails while a rebuild starts the
+    form hidden: the field is gone and Save is a detached node (the Postgres CI failure)."""
+    page, room = contest_room(ui, "e2e-board-draft-edit")
+    open_contested_card(ui, page, room)
+    page.click("#board-edit")
+    page.fill("#board-edit-title", "Rounding drops two cents")
+    page.evaluate("document.getElementById('board-edit-title').setSelectionRange(8, 12)")
+    raiser_back(room)
+    set_agent_status(ui, room, "codex-1", "offline")
+    wait_for_raiser_offline(page)
+    title = page.locator("#board-edit-title")
+    expect(title).to_be_visible()
+    expect(title).to_have_value("Rounding drops two cents")
+    expect(title).to_be_focused()
+    caret = page.evaluate("[document.activeElement.selectionStart, document.activeElement.selectionEnd]")
+    assert caret == [8, 12]
+    page.click("#board-edit-save")
+    expect(page.locator("#board .board-detail h3")).to_have_text("F1 · Rounding drops two cents")
+    expect(page.locator("#board .board-detail .board-history")).to_contain_text("edited the title")
+
+
+def test_a_reason_and_a_ticket_being_typed_survive_the_board_updating(
+    ui: UI, raiser_back: Callable[[str], None]
+) -> None:
+    """board-card-draft: a reason to drop and a follow-up ticket typed on an open card are still there
+    after the board is published again, and Drop then uses the reason. Fails while the new card's fields
+    start empty."""
+    page, room = contest_room(ui, "e2e-board-draft-reason")
+    open_contested_card(ui, page, room)
+    page.fill("#board-ticket", "SHOP-123")
+    page.fill("#board-reason", "out of scope here")
+    raiser_back(room)
+    set_agent_status(ui, room, "codex-1", "offline")
+    wait_for_raiser_offline(page)
+    expect(page.locator("#board-ticket")).to_have_value("SHOP-123")
+    expect(page.locator("#board-reason")).to_have_value("out of scope here")
+    page.click("#board-drop")
+    expect(page.locator('#board .lane-settled .board-card[data-item="F1"].dropped')).to_be_visible()
+    expect(page.locator("#board .board-detail .board-reason")).to_have_text("Dropped: out of scope here")
+
+
+def test_an_untouched_field_shows_another_agents_edit_and_a_touched_one_keeps_its_text(ui: UI) -> None:
+    """board-card-draft: while a person types a title, an agent edits the card's detail. The detail field,
+    which the person had not touched, shows the agent's text; the title keeps what they typed. Fails if the
+    rebuild keeps every field (the new detail never shows) or none (the typed title is lost)."""
+    page, room = contest_room(ui, "e2e-board-draft-mixed")
+    open_contested_card(ui, page, room)
+    page.click("#board-edit")
+    page.fill("#board-edit-title", "My own wording")
+    ui.world.agent_call(
+        room, "codex-1", "review", action="edit", item="F1", detail="Rounds half-even in the ledger."
+    )
+    expect(page.locator("#board-edit-detail")).to_have_value("Rounds half-even in the ledger.")
+    expect(page.locator("#board-edit-title")).to_have_value("My own wording")
+    expect(page.locator("#board-edit-title")).to_be_visible()
+
+
+REVIEW_POST = re.compile(r"/api/rooms/[^/]+/review$")
+
+
+def hold_review_posts(page: Page) -> list[Route]:
+    """Hold every review POST the page makes: the routes wait in the list until the test releases them
+    (`route.continue_()`) or answers them. Nothing sleeps: the test waits on the request being sent."""
+    held: list[Route] = []
+
+    def handle(route: Route) -> None:
+        if route.request.method == "POST":
+            held.append(route)
+        else:
+            route.continue_()
+
+    page.route(REVIEW_POST, handle)
+    return held
+
+
+def save_title_held(page: Page, held: list[Route], title: str) -> None:
+    """Edit F1's title and press Save, with the POST held: the request is out and unanswered."""
+    page.click("#board-edit")
+    page.fill("#board-edit-title", title)
+    with page.expect_request(lambda r: REVIEW_POST.search(r.url) is not None and r.method == "POST"):
+        page.click("#board-edit-save")
+    # the route handler runs while the page's events are pumped: wait through the page, not a bare poll
+    wait_for(lambda: page.evaluate("1") == 1 and len(held) == 1)
+
+
+def release_and_wait_handled(page: Page, route: Route) -> None:
+    """Let a held review POST through and wait until the page has handled its response (`boardMove`'s
+    continuation). The answer is the broker's own, except that F2's title carries a marker: only the
+    continuation's `setBoards` and the `renderBoard` after its cache clear can put the marker on the
+    page, since a `review` frame over the WebSocket carries the real title. Seeing it means the
+    handler ran, so what a wrong cache clear would do has been done. Nothing sleeps.
+
+    The two arrivals are ordered, so the save's own `review` frame cannot come after the marker and put
+    the real title back: the held answer is fulfilled only once that frame has shown the saved title on
+    F1's card (`boardMove` updates nothing before its answer, so only the frame can). A later frame (a
+    member joining, leaving or going offline republishes the boards) could still undo the marker before
+    the test looks, so a MutationObserver sets a flag the first time the marker is on the page, and the
+    wait is on that flag, which nothing undoes."""
+    marker = " (from the save's answer)"
+    response = route.fetch()
+    body = response.json()
+    for board in body["boards"]:
+        for item in board["items"]:
+            if item["title"] == "Second finding":
+                item["title"] += marker
+    expect(page.locator('#board .board-card[data-item="F1"]')).to_contain_text("Rounding drops two cents")
+    page.evaluate(
+        """marker => {
+            window.__markerSeen = false;
+            const seen = () => [...document.querySelectorAll(
+                '#board .board-card[data-item="F2"] .board-card-title')]
+                .some(n => n.textContent.includes(marker));
+            new MutationObserver(() => { if (seen()) window.__markerSeen = true; })
+                .observe(document.getElementById('board'),
+                         {subtree: true, childList: true, characterData: true});
+        }""",
+        marker,
+    )
+    route.fulfill(response=response, json=body)
+    wait_js(page, "() => window.__markerSeen === true")
+
+
+def two_card_room(ui: UI, slug: str) -> tuple[Page, str]:
+    """`contest_room`'s F1 and a second finding, F2, with its codex-1 idle and the board shown."""
+    page, room = contest_room(ui, slug)
+    ui.world.agent_call(
+        room, "codex-1", "review", action="raise", title="Second finding", where="shop/tax.py:3"
+    )
+    open_contested_card(ui, page, room)
+    expect(page.locator('#board .board-card[data-item="F2"]')).to_be_visible()
+    return page, room
+
+
+def test_an_earlier_save_does_not_spend_the_draft_of_another_card(ui: UI) -> None:
+    """#1115 F2: the page stays live while a Save's POST is pending. The person saves F1, opens F2 and
+    types a reason to drop. When F1's POST succeeds, F1's title is saved and F2's typing is still
+    there. Fails if a successful move drops the draft of whatever card is open then."""
+    page, _ = two_card_room(ui, "e2e-board-draft-other")
+    held = hold_review_posts(page)
+    save_title_held(page, held, "Rounding drops two cents")
+    page.click('#board .board-card[data-item="F2"]')
+    expect(page.locator("#board .board-detail h3")).to_contain_text("F2")
+    page.fill("#board-reason", "a reason I am still typing")
+    release_and_wait_handled(page, held.pop())
+    expect(page.locator('#board .board-card[data-item="F1"]')).to_contain_text("Rounding drops two cents")
+    expect(page.locator("#board .board-detail h3")).to_contain_text("F2")
+    expect(page.locator("#board-reason")).to_have_value("a reason I am still typing")
+
+
+def test_an_earlier_save_does_not_spend_a_card_closed_and_opened_again(ui: UI) -> None:
+    """#1115 F4: the person saves F1, closes it, opens it again and types in Edit while the POST is
+    pending. That is a new opening of the card, and the old POST must not spend its draft. Fails if the
+    check is only the card's label and board."""
+    page, _ = two_card_room(ui, "e2e-board-draft-reopen")
+    held = hold_review_posts(page)
+    save_title_held(page, held, "Rounding drops two cents")
+    card = page.locator('#board .board-card[data-item="F1"]')
+    card.click()
+    expect(page.locator("#board .board-detail")).to_have_count(0)
+    card.click()
+    expect(page.locator("#board .board-detail")).to_be_visible()
+    page.click("#board-edit")
+    page.fill("#board-edit-title", "typed after reopening")
+    release_and_wait_handled(page, held.pop())
+    expect(card).to_contain_text("Rounding drops two cents")
+    expect(page.locator("#board-edit-title")).to_be_visible()
+    expect(page.locator("#board-edit-title")).to_have_value("typed after reopening")
+
+
+def test_save_closes_its_form_when_the_card_was_rebuilt_while_it_was_pending(
+    ui: UI, raiser_back: Callable[[str], None]
+) -> None:
+    """#1115: Save with the POST held, then an agent goes offline and the card is rebuilt (the same
+    opening, so the same id). When the POST succeeds the form closes and the title is saved. Fails if
+    the draft is only dropped when the card node is the one Save was pressed in."""
+    page, room = contest_room(ui, "e2e-board-draft-rebuilt")
+    open_contested_card(ui, page, room)
+    held = hold_review_posts(page)
+    save_title_held(page, held, "Rounding drops two cents")
+    raiser_back(room)
+    set_agent_status(ui, room, "codex-1", "offline")
+    wait_for_raiser_offline(page)
+    expect(page.locator("#board-edit-title")).to_have_value("Rounding drops two cents")  # carried
+    held.pop().continue_()
+    expect(page.locator("#board .board-detail h3")).to_have_text("F1 · Rounding drops two cents")
+    expect(page.locator("#board-edit-title")).to_be_hidden()
+
+
+def test_an_owner_picked_in_the_picker_survives_the_board_updating(
+    ui: UI, raiser_back: Callable[[str], None]
+) -> None:
+    """board-card-draft: the owner a person picked on a contested card stays picked when an agent going
+    offline rebuilds the card. Fails if the rebuild resets the picker to its first option."""
+    room = "#e2e-board-draft-owner"
+    ui.world.create_room(room)
+    ui.world.add_agents(room, ("claude-1", "codex-1", "devin-1"))
+    call = ui.world.agent_call
+    call(room, "codex-1", "review", action="open", url="https://example.com/shop/pull/7")
+    call(room, "codex-1", "review", action="raise", title="Rounding drops a cent", where="shop/money.py:8")
+    call(room, "claude-1", "review", action="contest", item="F1", reason="half-up is what the receipt shows")
+    page = ui.open(room=None)
+    open_room(page, room.lstrip("#"))
+    show_board(page)
+    open_contested_card(ui, page, room)
+    expect(page.locator("#board-owner")).to_have_value("claude-1")
+    page.select_option("#board-owner", "devin-1")
+    raiser_back(room)
+    set_agent_status(ui, room, "codex-1", "offline")
+    wait_for_raiser_offline(page)
+    expect(page.locator("#board-owner")).to_have_value("devin-1")
+
+
+def test_a_move_that_fails_keeps_what_was_typed(ui: UI) -> None:
+    """board-card-draft: a move the broker refuses shows "Board not changed" and leaves the card as it
+    was, with the typed text. Fails if a move drops the draft before it knows it was sent."""
+    page, room = two_card_room(ui, "e2e-board-draft-failed")
+
+    def refuse(route: Route) -> None:
+        if route.request.method == "POST":
+            route.fulfill(status=400, content_type="application/json", body='{"detail": "refused"}')
+        else:
+            route.continue_()
+
+    page.route(REVIEW_POST, refuse)
+    page.click('#board .board-card[data-item="F2"]')
+    page.fill("#board-reason", "a reason that is refused")
+    page.click("#board-drop")
+    expect(page.locator("#app-dialog-title")).to_have_text("Board not changed")
+    page.click("#app-dialog button:has-text('Close')")
+    expect(page.locator("#app-dialog")).not_to_be_visible()
+    expect(page.locator("#board-reason")).to_have_value("a reason that is refused")
+    # the refusal is the point of this test; the browser logs the 400 as a console error
+    refused = [p for p in ui.problems if "400 (Bad Request)" in p and "/review" in p]
+    assert len(refused) == 1, ui.problems
+    ui.problems[:] = [p for p in ui.problems if p not in refused]
+
+
 @pytest.mark.parametrize("scheme", ["light", "dark"])
 def test_an_insisted_card_fits_a_phone(ui: UI, scheme: str) -> None:
     page, room = contest_room(ui, f"e2e-board-contest-phone-{scheme}", **PHONE, color_scheme=scheme)
@@ -5222,3 +5487,59 @@ def test_past_review_boards_show_outcomes_and_read_only_cards(ui: UI, mode: str)
     expect(history.get_by_role("button", name="example/shop #9")).to_be_focused()
     move(action="report", url=unknown, state="merged")
     expect(unknown_row).to_contain_text("Merged")
+
+
+def test_a_reset_boards_new_card_starts_with_no_draft_from_the_old_one(ui: UI) -> None:
+    """#1115 F5: a reset gives the URL a new board. A page that is off the broker misses the reset and
+    reconnects straight to a new F1 on the fresh board: the old F1's typing must not be carried into
+    it. Fails if a draft is carried whenever the label and the URL match."""
+    page, room = contest_room(ui, "e2e-board-draft-reset")
+    up = {"on": True}
+    live: list[WebSocketRoute] = []
+    held: list[Route] = []
+
+    def socket(ws: WebSocketRoute) -> None:
+        ws.connect_to_server()
+        live.append(ws)
+
+    def me(route: Route) -> None:
+        if up["on"]:
+            route.continue_()
+        else:
+            held.append(route)
+
+    ctx = page.context
+    ctx.route_web_socket("**/ws", socket)
+    ctx.route("**/api/me", me)
+    page.reload()
+    expect(page.locator("#st-conn")).to_have_text("Connected")
+    open_room(page, "e2e-board-draft-reset")
+    show_board(page)
+    open_contested_card(ui, page, room)
+    page.click("#board-edit")
+    page.fill("#board-edit-title", "old typing")
+    page.fill("#board-edit-detail", "old detail")
+    try:
+        up["on"] = False
+        with page.expect_request("**/api/me"):
+            live[-1].close()
+        expect(page.locator("#st-conn")).to_have_text("Reconnecting…")
+        call = ui.world.agent_call
+        url = "https://example.com/shop/pull/7"
+        call(room, "codex-1", "review", action="reset", url=url, reason="start over")
+        call(room, "codex-1", "review", action="raise", title="Brand new finding", where="shop/tax.py:3")
+        up["on"] = True
+        while held:
+            held.pop().continue_()
+        expect(page.locator("#st-conn")).to_have_text("Connected")
+        expect(page.locator('#board .board-card[data-item="F1"]')).to_contain_text("Brand new finding")
+        # F1 is still the selected card: its detail now shows the new board's item
+        expect(page.locator("#board .board-detail h3")).to_have_text("F1 · Brand new finding")
+        expect(page.locator("#board-edit-title")).to_be_hidden()
+        page.click("#board-edit")
+        expect(page.locator("#board-edit-title")).to_have_value("Brand new finding")
+        expect(page.locator("#board-edit-detail")).not_to_have_value("old detail")
+    finally:
+        up["on"] = True
+        while held:
+            held.pop().continue_()
