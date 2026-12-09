@@ -1,0 +1,1698 @@
+{
+ "ruff": [],
+ "mypy": [],
+ "waits": [
+  [
+   "tests/e2e/test_agent_icons_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "80014359ff8c840f"
+  ],
+  [
+   "tests/e2e/test_agent_icons_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "9504e5dd133973de"
+  ],
+  [
+   "tests/e2e/test_agent_icons_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "3d492854c21e047a"
+  ],
+  [
+   "tests/e2e/test_agent_icons_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "4d8893d3f70e7e53"
+  ],
+  [
+   "tests/e2e/test_agent_owner_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "4cadad4d934c09cf"
+  ],
+  [
+   "tests/e2e/test_agent_owner_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "85b2645766feab5b"
+  ],
+  [
+   "tests/e2e/test_agent_owner_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "9d5c9febda0dceb2"
+  ],
+  [
+   "tests/e2e/test_agent_tokens_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "80eb5a00c2e13695"
+  ],
+  [
+   "tests/e2e/test_attachments_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "8bbf458b2dfe0dd8"
+  ],
+  [
+   "tests/e2e/test_attachments_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "e430d8617158998c"
+  ],
+  [
+   "tests/e2e/test_board_story.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "08f97d0e91cc58a8"
+  ],
+  [
+   "tests/e2e/test_board_story.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "1e0eb6acdec194b3"
+  ],
+  [
+   "tests/e2e/test_board_story.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "9eabc472f0167d11"
+  ],
+  [
+   "tests/e2e/test_board_story.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "bc7ba3055d408dcd"
+  ],
+  [
+   "tests/e2e/test_board_story.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "e49bd8bc63c76fbc"
+  ],
+  [
+   "tests/e2e/test_board_story.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "4515c7aedcb553a0"
+  ],
+  [
+   "tests/e2e/test_board_story.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "effa8954eea050fa"
+  ],
+  [
+   "tests/e2e/test_board_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "15672232ea9a7ec9"
+  ],
+  [
+   "tests/e2e/test_board_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "1e0eb6acdec194b3"
+  ],
+  [
+   "tests/e2e/test_board_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "21249dfeb44300b3"
+  ],
+  [
+   "tests/e2e/test_board_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "2f3449399033efa3"
+  ],
+  [
+   "tests/e2e/test_board_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "66b9095422899583"
+  ],
+  [
+   "tests/e2e/test_board_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "6d3c30fa5c53cd23"
+  ],
+  [
+   "tests/e2e/test_board_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "7660ecb386158af3"
+  ],
+  [
+   "tests/e2e/test_board_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "c560a178e6b96bd2"
+  ],
+  [
+   "tests/e2e/test_board_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "cf81f3d7968927a1"
+  ],
+  [
+   "tests/e2e/test_board_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "e0c6ab873ade6f0e"
+  ],
+  [
+   "tests/e2e/test_board_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "e0c6ab873ade6f0e"
+  ],
+  [
+   "tests/e2e/test_board_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "e0d0f196d6cb4ab6"
+  ],
+  [
+   "tests/e2e/test_board_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "e2e30b215ae19976"
+  ],
+  [
+   "tests/e2e/test_board_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "93242e805df515cc"
+  ],
+  [
+   "tests/e2e/test_board_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "effa8954eea050fa"
+  ],
+  [
+   "tests/e2e/test_board_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "effa8954eea050fa"
+  ],
+  [
+   "tests/e2e/test_board_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "effa8954eea050fa"
+  ],
+  [
+   "tests/e2e/test_board_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "effa8954eea050fa"
+  ],
+  [
+   "tests/e2e/test_board_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "effa8954eea050fa"
+  ],
+  [
+   "tests/e2e/test_board_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "effa8954eea050fa"
+  ],
+  [
+   "tests/e2e/test_board_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "effa8954eea050fa"
+  ],
+  [
+   "tests/e2e/test_board_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "effa8954eea050fa"
+  ],
+  [
+   "tests/e2e/test_board_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "effa8954eea050fa"
+  ],
+  [
+   "tests/e2e/test_board_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "effa8954eea050fa"
+  ],
+  [
+   "tests/e2e/test_board_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "f0349f26ab7d6f08"
+  ],
+  [
+   "tests/e2e/test_board_ui.py",
+   "sleep-in-test",
+   "sleep in a test body: wait for the event (wait_for or expect)",
+   "8a0911c982364804"
+  ],
+  [
+   "tests/e2e/test_call_card_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "08038c19dcb9248c"
+  ],
+  [
+   "tests/e2e/test_call_card_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "08038c19dcb9248c"
+  ],
+  [
+   "tests/e2e/test_call_card_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "bb9c4691f8cb6888"
+  ],
+  [
+   "tests/e2e/test_calls_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "5b9c4ccfb6f83324"
+  ],
+  [
+   "tests/e2e/test_calls_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "c5c55d83f54c27fa"
+  ],
+  [
+   "tests/e2e/test_calls_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "cbe01cc7d1f4bda5"
+  ],
+  [
+   "tests/e2e/test_calls_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "cfe337bbfb746f7c"
+  ],
+  [
+   "tests/e2e/test_calls_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "d99512a0af6ffb4e"
+  ],
+  [
+   "tests/e2e/test_calls_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "e526e7ab3bb77240"
+  ],
+  [
+   "tests/e2e/test_calls_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "f8990588bed1a63f"
+  ],
+  [
+   "tests/e2e/test_claim_board_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "99568d1db114ed63"
+  ],
+  [
+   "tests/e2e/test_claim_board_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "a16eb7fd8dad89d9"
+  ],
+  [
+   "tests/e2e/test_cloud_agents_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "76a03cb6ce1eda41"
+  ],
+  [
+   "tests/e2e/test_connector_signin_ui.py",
+   "browser-no-wait",
+   "is_visible() does not wait: use expect(...).to_be_visible() or to_be_hidden()",
+   "d77468b165a9116c"
+  ],
+  [
+   "tests/e2e/test_coordinator_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "2edad706a776e4a7"
+  ],
+  [
+   "tests/e2e/test_coordinator_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "2edad706a776e4a7"
+  ],
+  [
+   "tests/e2e/test_coordinator_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "42ab0641fbc5361f"
+  ],
+  [
+   "tests/e2e/test_coordinator_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "852316f239684e33"
+  ],
+  [
+   "tests/e2e/test_coordinator_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "b29cf18c9b72b249"
+  ],
+  [
+   "tests/e2e/test_coordinator_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "12982c051c44221d"
+  ],
+  [
+   "tests/e2e/test_coordinator_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "675276027773fca1"
+  ],
+  [
+   "tests/e2e/test_coordinator_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "cf2e87dd5ed49fee"
+  ],
+  [
+   "tests/e2e/test_coordinator_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "cf2e87dd5ed49fee"
+  ],
+  [
+   "tests/e2e/test_coordinator_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "d97aaad7b987b703"
+  ],
+  [
+   "tests/e2e/test_home_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "83f415a43a524a17"
+  ],
+  [
+   "tests/e2e/test_home_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "0d45e7df5a9d3b34"
+  ],
+  [
+   "tests/e2e/test_home_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "2f85256d479243a0"
+  ],
+  [
+   "tests/e2e/test_home_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "62f879b7040bba83"
+  ],
+  [
+   "tests/e2e/test_layout_sweep.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "71dc5f6c1778148b"
+  ],
+  [
+   "tests/e2e/test_link_card_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "e689f7620a0f4f3c"
+  ],
+  [
+   "tests/e2e/test_meetings_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "178400fc4630f7e6"
+  ],
+  [
+   "tests/e2e/test_meetings_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "2042298e659205fe"
+  ],
+  [
+   "tests/e2e/test_meetings_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "405adc0920db8cd0"
+  ],
+  [
+   "tests/e2e/test_meetings_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "5d6a2aecf1d7eef9"
+  ],
+  [
+   "tests/e2e/test_meetings_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "6def3fbc234e3eb6"
+  ],
+  [
+   "tests/e2e/test_meetings_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "73957906acf59401"
+  ],
+  [
+   "tests/e2e/test_meetings_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "941c185dabc3f744"
+  ],
+  [
+   "tests/e2e/test_meetings_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "a96b8c7d8da28324"
+  ],
+  [
+   "tests/e2e/test_meetings_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "bc333533e24c14ce"
+  ],
+  [
+   "tests/e2e/test_next_frames.py",
+   "clock-assert",
+   "assert on a wall-clock measure: a loaded runner misses the bound",
+   "ead371a513318877"
+  ],
+  [
+   "tests/e2e/test_not_connected_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "81bd7b4d4b1cd686"
+  ],
+  [
+   "tests/e2e/test_not_connected_ui.py",
+   "browser-no-wait",
+   "is_visible() does not wait: use expect(...).to_be_visible() or to_be_hidden()",
+   "d77a035deec6285f"
+  ],
+  [
+   "tests/e2e/test_notifications_ui.py",
+   "browser-no-wait",
+   "is_visible() does not wait: use expect(...).to_be_visible() or to_be_hidden()",
+   "d77a035deec6285f"
+  ],
+  [
+   "tests/e2e/test_oauth_consent_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "51a585baa2d8b2e7"
+  ],
+  [
+   "tests/e2e/test_palette_card_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "11d2125a67926997"
+  ],
+  [
+   "tests/e2e/test_palette_card_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "52e97aa456f02e4d"
+  ],
+  [
+   "tests/e2e/test_palette_card_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "770f244e7b37f006"
+  ],
+  [
+   "tests/e2e/test_palette_card_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "a7f5c7c6a2687573"
+  ],
+  [
+   "tests/e2e/test_palette_card_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "bc41bfbe922a4fdd"
+  ],
+  [
+   "tests/e2e/test_palette_card_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "f3d8cd5441996880"
+  ],
+  [
+   "tests/e2e/test_rename_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "6bc9a0a0cae2bc15"
+  ],
+  [
+   "tests/e2e/test_rename_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "987c4c67dae73ae7"
+  ],
+  [
+   "tests/e2e/test_rename_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "c58a802186a385f6"
+  ],
+  [
+   "tests/e2e/test_room_calls_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "3793008fd18dc3e4"
+  ],
+  [
+   "tests/e2e/test_room_calls_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "ba44e8a3b2647e9e"
+  ],
+  [
+   "tests/e2e/test_room_calls_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "f392573a4328e007"
+  ],
+  [
+   "tests/e2e/test_room_calls_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "74bd3eaba8c80882"
+  ],
+  [
+   "tests/e2e/test_room_calls_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "74bd3eaba8c80882"
+  ],
+  [
+   "tests/e2e/test_room_calls_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "857e4f36258d0d62"
+  ],
+  [
+   "tests/e2e/test_room_calls_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "884697a21f44b286"
+  ],
+  [
+   "tests/e2e/test_room_calls_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "884697a21f44b286"
+  ],
+  [
+   "tests/e2e/test_room_calls_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "d8c98f3236f6fc21"
+  ],
+  [
+   "tests/e2e/test_room_filters_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "c15d63cad0e55324"
+  ],
+  [
+   "tests/e2e/test_room_members_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "a1399b2bb90b3665"
+  ],
+  [
+   "tests/e2e/test_routine_wake_ui.py",
+   "browser-no-wait",
+   "is_visible() does not wait: use expect(...).to_be_visible() or to_be_hidden()",
+   "d77468b165a9116c"
+  ],
+  [
+   "tests/e2e/test_search_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "811a60e1ba204c07"
+  ],
+  [
+   "tests/e2e/test_search_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "5ee95ebc78b1db47"
+  ],
+  [
+   "tests/e2e/test_usage_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "8c494bceae0603be"
+  ],
+  [
+   "tests/e2e/test_usage_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "b8302fe5d6eb84ed"
+  ],
+  [
+   "tests/e2e/test_usage_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "fcbad0b6b1740be1"
+  ],
+  [
+   "tests/e2e/test_usage_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "562327b361c32276"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "085b376ddeb54c93"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "0a08bf211211ed88"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "0b03ae0e0c417dd5"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "12b3b9c938023bbf"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "1843d097c82d1f60"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "1ecc52cb66bf682c"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "21c342c8600ce43c"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "224d9956b5c6ba89"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "275e6f6c73c19047"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "2889ed68eb160f27"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "28f3f64b3804bc60"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "2ac33c21030fe654"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "2b44b4be315e6735"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "2e5da3e08f212745"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "32e30d33eed587ec"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "36ddcf7c1b1f6d8e"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "36fa62b2b2101cdb"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "36fa62b2b2101cdb"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "3902c8f0642e458d"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "3d134164e47968b4"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "46174852198ad4f2"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "4afaeee343f015d2"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "5b7f4004fb576483"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "614aba7843dd795e"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "6222e49b6f430570"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "6d91db2fba74ec61"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "752a8d51d2cfa619"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "7602ab3bccfc90f0"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "80bee13ef5f177d5"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "80bee13ef5f177d5"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "8417b333d2469bbf"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "89d905689bb1962c"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "8e415774024bd132"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "96fdee108a73e5ce"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "983d47b854497380"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "9a033f976b8a144b"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "9ff4274e3af154c7"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "ab17ddbf1f2cb951"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "ab17ddbf1f2cb951"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "af53eb878d897421"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "b13fcfeae2a7c8e6"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "b13fcfeae2a7c8e6"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "ba44e8a3b2647e9e"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "ba5c62bae7a7545c"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "c42f0751af2e3125"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "c42f0751af2e3125"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "ccc9ead7d95ffdaa"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "ccd748feee769e83"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "cf48d1d699f84b67"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "cfca7b37607c5bf4"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "d27988fba5cfdfc4"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "d6f0ace44971428c"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "d7e53a0c6fae9fde"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "d933b49b12ebf8cf"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "da3eaad2e9638ac6"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "df75ceb46ef55f1e"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "e337fa38e495603f"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "eed80acddb02cb06"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "f07a5f773408d9de"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "f422693b4b1062f7"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "f4c11f32ab8be4c4"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "f87fdf7d6e90b448"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "f9a75df9a948c8e5"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "f9fcf85e3e52e463"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "fafa0bdb3256dfdb"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
+   "fb20c301bed70777"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "23a297dd4295ea55"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "264878a22a14b260"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "264878a22a14b260"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "309182ea068461e9"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "38abbe76158aa762"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "4bfe797c1f404d75"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "4fb1c9248e60ecf5"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "51a585baa2d8b2e7"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "54f1ea39ba4e41c0"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "54f1ea39ba4e41c0"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "5c030bd558010411"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "671181783927c64b"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "8d9fb55e3f685215"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "946e3461d1f88035"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "af571577877b2463"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "bad1d531f7782a61"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "bfacb0372115426d"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "bfacb0372115426d"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "c1376178ea6d184f"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "c1376178ea6d184f"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "cdeda5178560adee"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "cfe50fe55e42426f"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "d1c2b350a9d484cf"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "e41bed3be2583c4b"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "ec3f42dc47b0bbd8"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "ec3f42dc47b0bbd8"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "f694a4af8214136c"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "f8de4e914f5317fe"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "ff0b1c03f6c695d1"
+  ],
+  [
+   "tests/e2e/test_web_ui.py",
+   "browser-no-wait",
+   "is_visible() does not wait: use expect(...).to_be_visible() or to_be_hidden()",
+   "1d380e196e95d6b3"
+  ],
+  [
+   "tests/e2e/test_webhook_ui.py",
+   "browser-no-wait",
+   "bounding_box() measures a node a redraw can replace: read layout in one wait_js script",
+   "51a585baa2d8b2e7"
+  ],
+  [
+   "tests/image/test_image.py",
+   "clock-assert",
+   "assert on a wall-clock measure: a loaded runner misses the bound",
+   "08cefd2807f886a3"
+  ],
+  [
+   "tests/integration/test_agent_owner.py",
+   "sleep-in-test",
+   "sleep in a test body: wait for the event (wait_for or expect)",
+   "8096e6328afd3c88"
+  ],
+  [
+   "tests/integration/test_agent_plugins.py",
+   "clock-assert",
+   "assert on a wall-clock measure: a loaded runner misses the bound",
+   "508ed3fa7f67ecb2"
+  ],
+  [
+   "tests/integration/test_agent_plugins.py",
+   "sleep-in-test",
+   "sleep in a test body: wait for the event (wait_for or expect)",
+   "8096e6328afd3c88"
+  ],
+  [
+   "tests/integration/test_agents_http.py",
+   "sleep-in-test",
+   "sleep in a test body: wait for the event (wait_for or expect)",
+   "8096e6328afd3c88"
+  ],
+  [
+   "tests/integration/test_agents_http_grok.py",
+   "clock-assert",
+   "assert on a wall-clock measure: a loaded runner misses the bound",
+   "5c457e2f4f232d91"
+  ],
+  [
+   "tests/integration/test_agents_http_grok.py",
+   "clock-assert",
+   "assert on a wall-clock measure: a loaded runner misses the bound",
+   "5c457e2f4f232d91"
+  ],
+  [
+   "tests/integration/test_agents_http_grok.py",
+   "clock-assert",
+   "assert on a wall-clock measure: a loaded runner misses the bound",
+   "5c457e2f4f232d91"
+  ],
+  [
+   "tests/integration/test_agents_http_grok.py",
+   "clock-assert",
+   "assert on a wall-clock measure: a loaded runner misses the bound",
+   "5c457e2f4f232d91"
+  ],
+  [
+   "tests/integration/test_agents_http_grok.py",
+   "clock-assert",
+   "assert on a wall-clock measure: a loaded runner misses the bound",
+   "5c457e2f4f232d91"
+  ],
+  [
+   "tests/integration/test_agents_http_grok.py",
+   "clock-assert",
+   "assert on a wall-clock measure: a loaded runner misses the bound",
+   "67a879563766b7fb"
+  ],
+  [
+   "tests/integration/test_app_lifecycle.py",
+   "clock-assert",
+   "assert on a wall-clock measure: a loaded runner misses the bound",
+   "a528feaeb0c9d83b"
+  ],
+  [
+   "tests/integration/test_attachments.py",
+   "sleep-in-test",
+   "sleep in a test body: wait for the event (wait_for or expect)",
+   "c6840eab0efcc854"
+  ],
+  [
+   "tests/integration/test_broker_restart.py",
+   "sleep-in-test",
+   "sleep in a test body: wait for the event (wait_for or expect)",
+   "c6840eab0efcc854"
+  ],
+  [
+   "tests/integration/test_claude_plugin_signin.py",
+   "clock-assert",
+   "assert on a wall-clock measure: a loaded runner misses the bound",
+   "507b6aab9f60dee1"
+  ],
+  [
+   "tests/integration/test_cli.py",
+   "sleep-in-test",
+   "sleep in a test body: wait for the event (wait_for or expect)",
+   "8a0911c982364804"
+  ],
+  [
+   "tests/integration/test_embed_seams.py",
+   "sleep-in-test",
+   "sleep in a test body: wait for the event (wait_for or expect)",
+   "c6840eab0efcc854"
+  ],
+  [
+   "tests/integration/test_engine_e2e.py",
+   "sleep-in-test",
+   "sleep in a test body: wait for the event (wait_for or expect)",
+   "a7667c363c23f4bc"
+  ],
+  [
+   "tests/integration/test_engine_e2e.py",
+   "sleep-in-test",
+   "sleep in a test body: wait for the event (wait_for or expect)",
+   "a7667c363c23f4bc"
+  ],
+  [
+   "tests/integration/test_engine_e2e.py",
+   "sleep-in-test",
+   "sleep in a test body: wait for the event (wait_for or expect)",
+   "a7667c363c23f4bc"
+  ],
+  [
+   "tests/integration/test_engine_e2e.py",
+   "sleep-in-test",
+   "sleep in a test body: wait for the event (wait_for or expect)",
+   "f8ba577145dc4cd7"
+  ],
+  [
+   "tests/integration/test_mcp_agent.py",
+   "clock-assert",
+   "assert on a wall-clock measure: a loaded runner misses the bound",
+   "34bf1c8b05d48a18"
+  ],
+  [
+   "tests/integration/test_mcp_agent.py",
+   "clock-assert",
+   "assert on a wall-clock measure: a loaded runner misses the bound",
+   "3aae7750320c965f"
+  ],
+  [
+   "tests/integration/test_mcp_agent.py",
+   "sleep-in-test",
+   "sleep in a test body: wait for the event (wait_for or expect)",
+   "6c514a2f94972817"
+  ],
+  [
+   "tests/integration/test_mcp_agent.py",
+   "sleep-in-test",
+   "sleep in a test body: wait for the event (wait_for or expect)",
+   "6c514a2f94972817"
+  ],
+  [
+   "tests/integration/test_mcp_agent.py",
+   "sleep-in-test",
+   "sleep in a test body: wait for the event (wait_for or expect)",
+   "6c514a2f94972817"
+  ],
+  [
+   "tests/integration/test_mcp_agent.py",
+   "sleep-in-test",
+   "sleep in a test body: wait for the event (wait_for or expect)",
+   "6c514a2f94972817"
+  ],
+  [
+   "tests/integration/test_mcp_agent.py",
+   "sleep-in-test",
+   "sleep in a test body: wait for the event (wait_for or expect)",
+   "6c514a2f94972817"
+  ],
+  [
+   "tests/integration/test_mcp_agent.py",
+   "sleep-in-test",
+   "sleep in a test body: wait for the event (wait_for or expect)",
+   "6c514a2f94972817"
+  ],
+  [
+   "tests/integration/test_mcp_agent.py",
+   "sleep-in-test",
+   "sleep in a test body: wait for the event (wait_for or expect)",
+   "6c514a2f94972817"
+  ],
+  [
+   "tests/integration/test_mcp_agent.py",
+   "sleep-in-test",
+   "sleep in a test body: wait for the event (wait_for or expect)",
+   "a7667c363c23f4bc"
+  ],
+  [
+   "tests/integration/test_mcp_agent.py",
+   "sleep-in-test",
+   "sleep in a test body: wait for the event (wait_for or expect)",
+   "b400c61fd6e174ba"
+  ],
+  [
+   "tests/integration/test_public_url.py",
+   "sleep-in-test",
+   "sleep in a test body: wait for the event (wait_for or expect)",
+   "8a0911c982364804"
+  ],
+  [
+   "tests/integration/test_review_board.py",
+   "sleep-in-test",
+   "sleep in a test body: wait for the event (wait_for or expect)",
+   "23212e8718af228c"
+  ],
+  [
+   "tests/integration/test_room_quiet.py",
+   "sleep-in-test",
+   "sleep in a test body: wait for the event (wait_for or expect)",
+   "6c514a2f94972817"
+  ],
+  [
+   "tests/integration/test_room_quiet.py",
+   "sleep-in-test",
+   "sleep in a test body: wait for the event (wait_for or expect)",
+   "6c514a2f94972817"
+  ],
+  [
+   "tests/integration/test_room_quiet.py",
+   "sleep-in-test",
+   "sleep in a test body: wait for the event (wait_for or expect)",
+   "6c514a2f94972817"
+  ],
+  [
+   "tests/integration/test_rpc.py",
+   "sleep-in-test",
+   "sleep in a test body: wait for the event (wait_for or expect)",
+   "bba080b369140018"
+  ],
+  [
+   "tests/integration/test_sweep_killed_homes.py",
+   "clock-assert",
+   "assert on a wall-clock measure: a loaded runner misses the bound",
+   "9da3e5d631c76ea1"
+  ],
+  [
+   "tests/integration/test_talker.py",
+   "sleep-in-test",
+   "sleep in a test body: wait for the event (wait_for or expect)",
+   "8b654c13e34d94dd"
+  ],
+  [
+   "tests/integration/test_talker.py",
+   "sleep-in-test",
+   "sleep in a test body: wait for the event (wait_for or expect)",
+   "e24dc0d500fa2c83"
+  ],
+  [
+   "tests/integration/test_talker.py",
+   "sleep-in-test",
+   "sleep in a test body: wait for the event (wait_for or expect)",
+   "e24dc0d500fa2c83"
+  ],
+  [
+   "tests/integration/test_ws_fanout.py",
+   "clock-assert",
+   "assert on a wall-clock measure: a loaded runner misses the bound",
+   "b99de2a5a41518c2"
+  ],
+  [
+   "tests/live/test_meeting_selftest_hosted.py",
+   "sleep-in-test",
+   "sleep in a test body: wait for the event (wait_for or expect)",
+   "1daacf6c60a12b68"
+  ],
+  [
+   "tests/live/test_meeting_selftest_hosted.py",
+   "sleep-in-test",
+   "sleep in a test body: wait for the event (wait_for or expect)",
+   "f8ba577145dc4cd7"
+  ],
+  [
+   "tests/unit/test_backup.py",
+   "clock-assert",
+   "assert on a wall-clock measure: a loaded runner misses the bound",
+   "56598be8c0bf19e5"
+  ],
+  [
+   "tests/unit/test_board_flow.py",
+   "clock-assert",
+   "assert on a wall-clock measure: a loaded runner misses the bound",
+   "faf105831e115e3d"
+  ],
+  [
+   "tests/unit/test_db.py",
+   "sleep-in-test",
+   "sleep in a test body: wait for the event (wait_for or expect)",
+   "8a0911c982364804"
+  ],
+  [
+   "tests/unit/test_host_policy.py",
+   "sleep-in-test",
+   "sleep in a test body: wait for the event (wait_for or expect)",
+   "a72882909dc4acfd"
+  ],
+  [
+   "tests/unit/test_host_policy.py",
+   "sleep-in-test",
+   "sleep in a test body: wait for the event (wait_for or expect)",
+   "a8eb8515d97e354b"
+  ],
+  [
+   "tests/unit/test_host_policy.py",
+   "sleep-in-test",
+   "sleep in a test body: wait for the event (wait_for or expect)",
+   "a8eb8515d97e354b"
+  ],
+  [
+   "tests/unit/test_host_policy.py",
+   "sleep-in-test",
+   "sleep in a test body: wait for the event (wait_for or expect)",
+   "a8eb8515d97e354b"
+  ],
+  [
+   "tests/unit/test_inproc_broker_start.py",
+   "clock-assert",
+   "assert on a wall-clock measure: a loaded runner misses the bound",
+   "b73d4b15e93984d5"
+  ],
+  [
+   "tests/unit/test_joinly_captions.py",
+   "sleep-in-test",
+   "sleep in a test body: wait for the event (wait_for or expect)",
+   "0df0b4d0a9eefd7d"
+  ],
+  [
+   "tests/unit/test_joinly_captions.py",
+   "sleep-in-test",
+   "sleep in a test body: wait for the event (wait_for or expect)",
+   "0df0b4d0a9eefd7d"
+  ],
+  [
+   "tests/unit/test_joinly_captions.py",
+   "sleep-in-test",
+   "sleep in a test body: wait for the event (wait_for or expect)",
+   "a8eb8515d97e354b"
+  ],
+  [
+   "tests/unit/test_meeting_hosted_rules.py",
+   "sleep-in-test",
+   "sleep in a test body: wait for the event (wait_for or expect)",
+   "32c2e02180fba5bc"
+  ],
+  [
+   "tests/unit/test_meeting_hosted_rules.py",
+   "sleep-in-test",
+   "sleep in a test body: wait for the event (wait_for or expect)",
+   "a8eb8515d97e354b"
+  ],
+  [
+   "tests/unit/test_meeting_hosted_rules.py",
+   "sleep-in-test",
+   "sleep in a test body: wait for the event (wait_for or expect)",
+   "a8eb8515d97e354b"
+  ],
+  [
+   "tests/unit/test_meeting_hosted_rules.py",
+   "sleep-in-test",
+   "sleep in a test body: wait for the event (wait_for or expect)",
+   "a8eb8515d97e354b"
+  ],
+  [
+   "tests/unit/test_peer.py",
+   "sleep-in-test",
+   "sleep in a test body: wait for the event (wait_for or expect)",
+   "3b0cb6ca5b1d3533"
+  ],
+  [
+   "tests/unit/test_proc.py",
+   "clock-assert",
+   "assert on a wall-clock measure: a loaded runner misses the bound",
+   "bd49c83ada74bef6"
+  ],
+  [
+   "tests/unit/test_proc.py",
+   "sleep-in-test",
+   "sleep in a test body: wait for the event (wait_for or expect)",
+   "8096e6328afd3c88"
+  ],
+  [
+   "tests/unit/test_proc.py",
+   "sleep-in-test",
+   "sleep in a test body: wait for the event (wait_for or expect)",
+   "8096e6328afd3c88"
+  ],
+  [
+   "tests/unit/test_proc.py",
+   "sleep-in-test",
+   "sleep in a test body: wait for the event (wait_for or expect)",
+   "fa6ce520ecd3ad86"
+  ],
+  [
+   "tests/unit/test_redact.py",
+   "clock-assert",
+   "assert on a wall-clock measure: a loaded runner misses the bound",
+   "40e5da7cf3ff3a40"
+  ],
+  [
+   "tests/unit/test_stress_runner.py",
+   "clock-assert",
+   "assert on a wall-clock measure: a loaded runner misses the bound",
+   "15c67de67be429b9"
+  ],
+  [
+   "tests/unit/test_stress_runner.py",
+   "clock-assert",
+   "assert on a wall-clock measure: a loaded runner misses the bound",
+   "f3184cdb24636c04"
+  ],
+  [
+   "tests/unit/test_wait_hung_up.py",
+   "sleep-in-test",
+   "sleep in a test body: wait for the event (wait_for or expect)",
+   "757bc18a5825d689"
+  ],
+  [
+   "tests/unit/test_wait_hung_up.py",
+   "sleep-in-test",
+   "sleep in a test body: wait for the event (wait_for or expect)",
+   "a8eb8515d97e354b"
+  ],
+  [
+   "tests/unit/test_web_diagram.py",
+   "clock-assert",
+   "assert on a wall-clock measure: a loaded runner misses the bound",
+   "7457ec308d04e4ce"
+  ]
+ ]
+}
