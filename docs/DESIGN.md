@@ -154,7 +154,7 @@ $SWITCHBOARD_HOME/                0700
 ```toml
 # human_name = "alice"         # default: your login name, lowercased; "me" if invalid, reserved or an agent-name prefix (dev)
 port = 7419
-# store_url = ""              # §4.1: "" is sqlite:///<home>/switchboard.db; SWITCHBOARD_STORE_URL wins; Postgres refused at start (#1018)
+# store_url = ""              # §4.1: "" is sqlite:///<home>/switchboard.db; SWITCHBOARD_STORE_URL wins; or postgresql+psycopg://... (§4.4)
 
 [delivery]
 quiet_s = 3.0
