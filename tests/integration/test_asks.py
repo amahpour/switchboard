@@ -404,6 +404,23 @@ async def test_an_answered_card_goes_when_its_agent_speaks_and_a_hello_with_no_a
         assert again and again[-1]["asks"] == [], again
 
 
+async def test_an_answered_card_goes_when_its_agent_leaves(broker: InProcBroker) -> None:
+    """claude-1's ask is answered and on the page, and claude-1 leaves #build without a word: the page gets
+    an asks frame without the card at once, and a page that says hello later has none. Fails if the card
+    waits a day for a message from an agent that has gone."""
+    async with FakeAgent(broker.home, "gone-claude") as claude:
+        await claude.join("#build", "claude-1")
+        ask_id = int((await claude.call("say", room="#build", text=QUESTION, options=OPTIONS))["posted_id"])
+        assert answer(broker, {"message": ask_id, "option": 1})[0] == 200
+        page = page_hello(broker)
+        assert [(a["id"], a["state"]) for a in frames(page, "asks")[-1]["asks"]] == [(ask_id, "answered")]
+        assert (await claude.call("leave", room="#build"))["ok"]
+        told = frames(page, "asks")
+        assert told and told[-1]["asks"] == [], told
+        again = frames(page_hello(broker), "asks")
+        assert again and again[-1]["asks"] == [], again
+
+
 async def test_a_hello_carries_the_persons_open_questions_from_the_stored_history(
     broker: InProcBroker,
 ) -> None:

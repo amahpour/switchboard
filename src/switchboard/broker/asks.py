@@ -138,8 +138,15 @@ class Asks:
             self.publish(room)
 
     def left(self, membership_id: int) -> None:
-        """The agent left (or its session ended): its open asks close, and their rooms are told."""
-        for room_id in self.store.close_asks_of(membership_id):
+        """The agent left (or its session ended): its open asks close, an answered one leaves the page (no
+        message of its will take it off now), and the room is told."""
+        rooms = set(self.store.close_asks_of(membership_id))
+        if membership_id in self._answered:
+            self._answered.discard(membership_id)
+            member = self.store.get_membership(membership_id)
+            if member is not None:
+                rooms.add(member.room_id)
+        for room_id in sorted(rooms):
             room = self.store.room_by_id(room_id)
             if room is not None:
                 self.publish(room)
