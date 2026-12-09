@@ -93,6 +93,8 @@ board-header-commit-{light,dark,phone-light} (the header names the newest commit
 ``--only header_commit``),
 room-filters-{all,mentions}-{light,dark,phone-light}, guide-room-filters-light (a room's All, Mentions and Files,
 #914; ``--only room_filters``),
+needs-{light,dark,phone-light} and needs-drawer-{light,dark} (the Needs view: a card for each agent that
+needs you, and one agent's drawer, §65; ``--only needs``),
 report-conflict-{before,after}-{light,dark,phone-light} (the board's header for a pull request that
 conflicts with its base: only "CI none", then "conflicts with its base", #907; ``--only report_conflict``),
 phone-light, phone-dark-sheet, offline-light, offline-dark, offline-phone-dark (#129),
@@ -1198,6 +1200,64 @@ def shoot_board(browser: Any, out: Path, world: Any) -> None:
             head_click(page, "board-toggle")
             page.click('#board .board-card[data-item="Q1"]')
             expect(page.locator("#board .board-detail")).to_be_visible()
+            settle(page)
+            shot(page, out, name)
+        finally:
+            ctx.close()
+
+
+def shoot_needs(browser: Any, out: Path, world: Any) -> None:
+    """The Needs view (§65): a card for each agent that needs the person (two asks with answers to click,
+    one @mention to answer in words), the agent that needs nothing, each agent in a color of its own, and one
+    answer picked; then claude-3's drawer of its own messages. ``needs-{light,dark,phone-light}`` and
+    ``needs-drawer-{light,dark}``."""
+    from playwright.sync_api import expect
+
+    room = "#needs-demo"
+    world.create_room(room)
+    agents = ("claude-1", "claude-2", "claude-3", "claude-4")
+    world.add_agents(room, agents)
+    world.agent_say(room, "claude-3", "Reviewed the cart flow: nothing blocks the merge.")
+    world.agent_ask(
+        room,
+        "claude-1",
+        "Build and run the integration suite?\n26 cases are written; it needs a full checkout to build in.",
+        ["Yes, run it", "Share a checkout later", "Not yet"],
+    )
+    world.agent_ask(
+        room,
+        "claude-2",
+        "Start the schema rework now?\nIt waits on your word before it touches the branch.",
+        ["Yes, start now", "After the release"],
+    )
+    world.agent_say(room, "claude-4", "@alice which checkout should I use for the model work?")
+    # Claude Code tiles, for each agent's color (§65): after their posts, since a scripted agent makes no more
+    # calls once its harness is rewritten (``set_member_harness``)
+    for n in agents:
+        world.set_member_harness(room, n, "claude")
+    base = {"timezone_id": "UTC", "locale": "en-US"}
+    for name, ctx_args, drawer in (
+        ("needs-light.png", {**DESKTOP, "color_scheme": "light"}, False),
+        ("needs-dark.png", {**DESKTOP, "color_scheme": "dark"}, False),
+        ("needs-phone-light.png", {**PHONE, "color_scheme": "light"}, False),
+        ("needs-drawer-light.png", {**DESKTOP, "color_scheme": "light"}, True),
+        ("needs-drawer-dark.png", {**DESKTOP, "color_scheme": "dark"}, True),
+    ):
+        ctx = browser.new_context(**base, **ctx_args)
+        ctx.set_default_timeout(WAIT_MS)
+        try:
+            page = ctx.new_page()
+            sign_in(page, world.broker)
+            tab = page.locator(f'#tabs .room[data-room="{room}"]')
+            if not tab.is_visible():
+                page.click("#rooms-toggle")
+            tab.click()
+            head_click(page, "needs-toggle")
+            expect(page.locator("#needs .needs-card")).to_have_count(3)
+            page.locator('#needs .needs-card[data-agent="claude-1"] .nc-opt').first.click()
+            if drawer:
+                page.locator('#needs .needs-row[data-nkey="row|claude-3"]').click()
+                expect(page.locator("#needs .needs-drawer .line")).to_have_count(1)
             settle(page)
             shot(page, out, name)
         finally:
@@ -5792,6 +5852,7 @@ ONLY: dict[str, Any] = {
     "room_filters": shoot_room_filters,
     "connector": shoot_connector,
     "routine_wake": shoot_routine_wake,
+    "needs": shoot_needs,
 }
 
 # A full run, in order: each shot with the worlds it is given. "world" is the seeded desktop world (UIWorld);

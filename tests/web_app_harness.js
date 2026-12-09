@@ -116,7 +116,7 @@ function makeWorld(rooms) {
       const app = byId.get('app'), main = byId.get('main');
       const on = function (n, c) { return !!n && n.classList.contains(c); };
       return on(app, 'search-open') || on(app, 'home-open') || on(app, 'usage-open') ||
-        on(app, 'whiteboard-open') || on(main, 'board-open') || !!(main && main.inert);
+        on(app, 'whiteboard-open') || on(main, 'board-open') || on(main, 'needs-open') || !!(main && main.inert);
     },
   };
   const document = {
@@ -135,7 +135,7 @@ function makeWorld(rooms) {
         // as index.html starts them
         if (['empty', 'closed-panel', 'closed-rooms', 'room-empty', 'palette', 'mentions', 'scrim',
              'catchup-menu', 'insp-queue', 'passkeys-panel', 'home', 'usage', 'preview-bar', 'room-preview',
-             'room-menu', 'room-menu-wrap'].includes(id)) e.classList.add('hidden');
+             'room-menu', 'room-menu-wrap', 'needs', 'needs-count'].includes(id)) e.classList.add('hidden');
         byId.set(id, e);
       }
       return byId.get(id);
@@ -253,6 +253,12 @@ function makeWorld(rooms) {
       const got = server.onCommand ? server.onCommand(decodeURIComponent(m[1]), body.text)  // side effects now
         : { ok: true, text: 'ok' };
       return function () { return [200, got]; };
+    }
+    // an answer from the Needs view (§65): recorded, and answered with the id of the message it posted
+    const ma = /^\/api\/rooms\/([^/]+)\/answer$/.exec(url);
+    if (method === 'POST' && ma) {
+      server.answers = (server.answers || []).concat([body]);
+      return function () { return [200, { id: 999 }]; };
     }
     const ms = /^\/api\/rooms\/([^/]+)\/say$/.exec(url);
     if (method === 'POST' && ms) {
@@ -673,6 +679,98 @@ const SCENARIOS = {
   // same addressedToMe check as the room badges, #109) and which don't; a click expands just
   // the row clicked, and Focus off rebuilds every row back to normal. Issue #138: an agent's
   // own @humans (id 15) is addressed to alice too, so it never collapses either.
+  // The Needs view (§65): claude-1 has an open ask with two answers, codex-1 @mentioned alice, devin-1 needs
+  // nothing. The toggle shows a card for each of the first two, the header counts them, a clicked answer and
+  // typed text go to /answer, an agent's name opens its drawer (the room filter's ``from``), and opening the
+  // review board turns the view off.
+  async needs_view() {
+    const { w, ws } = await buildRoom(MEMBERS);
+    ws.deliver({ t: 'msg', room: '#build',
+      msg: chat(20, 'claude-1', 'Build and run the integration suite?\nIt needs a checkout.', { mentions: ['alice'] }) });
+    ws.deliver({ t: 'msg', room: '#build',
+      msg: chat(21, 'codex-1', '@alice which checkout should I use?', { harness: 'codex', mentions: ['alice'] }) });
+    ws.deliver({ t: 'msg', room: '#build', msg: chat(22, 'devin-1', 'nothing unusual here', { harness: 'devin' }) });
+    ws.deliver({ t: 'asks', room: '#build', asks: [{ id: 20, from: 'claude-1', host: '', options: ['Yes, run it', 'Not yet'],
+      state: 'open', at: TS + 20, answer_id: null, answered_by: null, text: 'Build and run the integration suite?\nIt needs a checkout.',
+      ts: TS + 20, mentions: ['alice'] }] });
+    await settle();
+    const count = { text: w.$('needs-count').textContent, hidden: w.$('needs-count').classList.contains('hidden'),
+                    label: w.$('needs-toggle').attrs['aria-label'] };
+    click(w.$('needs-toggle'));
+    await settle();
+    const box = w.$('needs');
+    const cards = function () { return findAll(box, function (n) { return n.classList.contains('needs-card'); }); };
+    const opened = {
+      pressed: w.$('needs-toggle').attrs['aria-pressed'],
+      mainOpen: w.$('main').classList.contains('needs-open'),
+      hidden: box.classList.contains('hidden'),
+      cards: cards().map(function (c) { return c.dataset.agent; }),
+      rows: findAll(box, function (n) { return n.classList.contains('needs-row'); }).map(function (n) { return n.dataset.nkey; }),
+    };
+    const claude = cards().find(function (c) { return c.dataset.agent === 'claude-1'; });
+    const tileOf = function (card) { return findAll(card, function (n) { return n.classList.contains('avatar'); })[0].className; };
+    const tiles = { claude: tileOf(claude), codex: tileOf(cards().find(function (c) { return c.dataset.agent === 'codex-1'; })) };
+    const opts = findAll(claude, function (n) { return n.classList.contains('nc-opt'); });
+    const sendOf = function (card) { return findAll(card, function (n) { return n.classList.contains('nc-send'); })[0]; };
+    const before = { opts: opts.map(function (b) { return b.textContent; }), disabled: sendOf(claude).disabled };
+    click(opts[0]);
+    await settle();
+    const claude2 = cards().find(function (c) { return c.dataset.agent === 'claude-1'; });
+    const picked = { pressed: findAll(claude2, function (n) { return n.classList.contains('nc-opt'); })
+      .map(function (b) { return b.attrs['aria-pressed']; }), disabled: sendOf(claude2).disabled };
+    click(sendOf(claude2));
+    await settle();
+    const codex = cards().find(function (c) { return c.dataset.agent === 'codex-1'; });
+    const ta = findAll(codex, function (n) { return n.tag === 'textarea'; })[0];
+    ta.value = 'the spare checkout';
+    ta.dispatch('input', {});
+    click(sendOf(codex));
+    await settle();
+    const note = findAll(codex, function (n) { return n.classList.contains('nc-note'); })[0].textContent;
+    // the drawer: its agent's own messages, from the room filter
+    w.server.onFilter = function (slug, params) {
+      return { messages: params.show === 'from' && params.name === 'devin-1'
+        ? [chat(22, 'devin-1', 'nothing unusual here', { harness: 'devin' })] : [], next: null };
+    };
+    const devinRow = findAll(box, function (n) { return n.dataset && n.dataset.nkey === 'row|devin-1'; })[0];
+    click(devinRow);
+    await settle();
+    const drawer = findAll(box, function (n) { return n.classList.contains('needs-drawer'); })[0];
+    const drawn = {
+      filter: (w.server.filterGets || []).slice(-1)[0],
+      lines: drawer ? findAll(drawer, function (n) { return n.classList.contains('line'); }).map(function (n) { return n.dataset.id; }) : null,
+    };
+    click(w.$('board-toggle'));
+    await settle();
+    const after = { pressed: w.$('needs-toggle').attrs['aria-pressed'], mainOpen: w.$('main').classList.contains('needs-open') };
+    return { count: count, opened: opened, before: before, picked: picked, answers: w.server.answers, note: note,
+             drawn: drawn, after: after, tiles: tiles };
+  },
+
+  // the Needs view's questions from the stored history (§65): one the replay never held, sent at hello
+  async needs_history() {
+    const { w, ws } = await buildRoom(MEMBERS);
+    ws.deliver({ t: 'msg', room: '#build', msg: chat(30, 'claude-1', 'the sweep is done', {}) });
+    const old = chat(5, 'devin-1', '@alice is the old build still needed?', { harness: 'devin', mentions: ['alice'] });
+    ws.deliver({ t: 'asks', room: '#build', asks: [], questions: [old] });
+    await settle();
+    const box = w.$('needs');
+    const cards = function () {
+      return findAll(box, function (n) { return n.classList.contains('needs-card'); }).map(function (c) { return c.dataset.agent; });
+    };
+    const first = w.$('needs-count').textContent;
+    click(w.$('needs-toggle'));
+    await settle();
+    const shown = cards();
+    ws.deliver({ t: 'asks', room: '#build', asks: [] });  // an ask's change: no questions, and they are kept
+    await settle();
+    const kept = cards();
+    ws.deliver({ t: 'msg', room: '#build', msg: { id: 31, ts: TS + 31, kind: 'chat', from: 'alice', sender_kind: 'human',
+                                                    via: 'web', text: 'no, drop it', reply_to: 5, mentions: [], host: null } });
+    await settle();
+    return { first: first, shown: shown, kept: kept, answered: cards(), after: w.$('needs-count').textContent };
+  },
+
   async focus_mode_collapsing() {
     const { w, ws } = await buildRoom(MEMBERS);
     ws.deliver({ t: 'msg', room: '#build', msg: { id: 9, ts: TS + 9, kind: 'chat', from: 'alice', sender_kind: 'human',

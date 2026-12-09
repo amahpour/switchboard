@@ -49,6 +49,7 @@
       if (!state.active) return;
       state.pastBoards = null;
       state.boardOpen = false; renderBoard();
+      setNeeds(false);
       whiteboardOpen = true;
       $('app').classList.add('whiteboard-open');
       $('whiteboard-panel').classList.remove('hidden');
@@ -140,6 +141,15 @@
     passkeyBusy: false, // an Add a passkey ceremony is under way
     pastBoards: null,  // the room's past boards, list or selected read-only board
     boardOpen: false,  // the active room's review board is shown instead of its log (#80)
+    // the Needs view (§65): what each agent needs from you, shown instead of the log; it stays on as you change
+    // rooms, and Home, Usage, the whiteboard and the review board each turn it off
+    needsOpen: false,
+    needsDrawer: null,      // { room, name, host, msgs, next, loading, error }: one agent's own messages
+    needsDrafts: new Map(), // '<room>|<message id>' -> { text, pick, error, busy }: an answer being written
+    needsPage: new Map(),   // an agent's label -> which of its asks its card shows
+    needsNodes: null,       // the last rebuild's focusable nodes by key, to put focus back
+    needsFocus: null,       // where the keyboard last was in the Needs view, for a rebuild that finds it dropped
+    needsRebuilding: false, // a rebuild is replacing the view's nodes (a focusout then is not the person's)
     everyone: [],        // every person on a hosted broker, from the `people` frame (#354); empty on a desktop
     online: new Set(),   // those of them with a page open now
     peopleAll: false,    // a long People list is shown whole
@@ -690,6 +700,8 @@
     history: 'M2.5 8a5.5 5.5 0 1 0 1.7-4M2.5 2.5V5.5h3M8 5.5V8l2 1.5',
     kick: circ(6.5, 5, 2.5) + 'M1.5 13.5c.4-2.4 2.3-3.8 5-3.8 1.2 0 2.2.3 3 .8M11 10l3.5 3.5M14.5 10 11 13.5',
     close: 'M4 4l8 8M12 4l-8 8',
+    // a step to the next item, turned around for the previous (the Needs view's pager, §65)
+    chevron: 'M6 3.5 10.5 8 6 12.5',
     terminal: 'M3 4.5 6.5 8 3 11.5M8.5 11.5H13',
     browser: rr(2, 3, 12, 10, 1.5) + 'M2 6.2h12',   // "web only": needs this signed-in browser
     key: circ(5.5, 8, 3) + 'M8.5 8h5.5M12 8v2.5M14 8v1.5',
@@ -814,6 +826,15 @@
   }
 
   // ---------------------------------------------------- shared small parts
+  // which of the nine tile colors an agent's name picks (§65): a stable hash, so a name keeps its color
+  const TINTS = 9;
+  function tintOf(name) {
+    const s = String(name).toLowerCase();
+    let h = 5381;
+    for (let i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0;
+    return h % TINTS;
+  }
+
   function avatar(harness, kind, name, extra) {
     let a;
     if (kind === 'human') a = el('span', 'avatar human', (name || '?').charAt(0).toUpperCase());
@@ -822,6 +843,13 @@
       const [mono, , glyph, word] = harnessOf(harness);
       a = el('span', 'avatar h-' + (HARNESS[harness] ? harness : 'unknown'), glyph ? '' : mono);
       if (glyph) a.append(icon(glyph));
+      // a color of its own for each Claude Code agent (§65), from its name, so it is the same in every room and
+      // browser; tint 0 is the tile's own. OpenCode's tile keeps its theme's color, and a vendor's logo and an
+      // uploaded avatar are left as they are.
+      if (harness === 'claude' && name) {
+        const t = tintOf(name);
+        if (t) a.classList.add('tint-' + t);
+      }
       // the name, in plain text, where the avatar is big enough to read it (the Inspector's)
       if (word && extra && extra.split(' ').includes('lg')) {
         a.classList.add('named');
@@ -2188,7 +2216,10 @@
     { id: 'whiteboard-toggle', label: 'Whiteboard', hint: 'Draw together' },
     { id: 'past-boards-toggle', label: 'Past boards' },
     { id: 'room-rules', label: 'Room rules', hint: 'Edit this room’s rules' },
-    { id: 'focus-toggle', label: 'Focus mode', hint: 'Collapse agent chat not addressed to you', check: true },
+    { id: 'focus-toggle', label: 'Focus mode', hint: 'Collapse agent chat not addressed to you',
+      check: function () { return state.focusMode === true; } },
+    { id: 'needs-toggle', label: 'Needs', hint: 'Only what your agents need from you',
+      check: function () { return state.needsOpen === true; } },
     { id: 'room-wake', label: 'Wake settings', hint: wakeHint },
     { id: 'room-calls', label: 'Call settings', hint: callsHint },
     // the room's own menu (§63) holds one action, Leave, so on a phone it is this row and not a second "more"
@@ -2236,7 +2267,7 @@
       if (hint) words.append(el('span', 'more-hint', hint));
       row.append(words);
       if (item.check) {
-        row.setAttribute('aria-checked', String(state.focusMode === true));
+        row.setAttribute('aria-checked', String(item.check() === true));
         const track = el('span', 'switch-track');
         track.append(el('span', 'switch-knob'));
         track.setAttribute('aria-hidden', 'true');
@@ -2689,6 +2720,8 @@
     }
     if (state.active !== name) closeWhiteboard();
     state.active = name;
+    if (state.needsDrawer && state.needsDrawer.room !== name) state.needsDrawer = null;
+    scheduleNeeds();  // the Needs view, if it's on, shows this room's agents (§65)
     const activeR = state.rooms.get(name);
     if (!isMember(activeR)) state.otherOpen = true;  // its row stays in view, under Other rooms (§63)
     if (!state.around) {  // a window around a search result has not shown the room's latest
@@ -4193,6 +4226,10 @@
     if (f.t === 'msg' && f.msg) {
       if (!r) return;
       appendMsg(r, f.msg, f.replay === true);
+      if (f.room === state.active) {
+        needsDrawerHears(r, f.msg);  // an open drawer of this agent gets its new line (§65)
+        if (f.msg.kind === 'chat') scheduleNeeds();
+      }
       // the inspected agent spoke: its Last seen and timeline changed
       if (ins && !ins.call && ins.room === f.room && f.msg.from === ins.name && (f.msg.host || '') === (ins.host || '')) scheduleRefetch();
       // a line the call posted: its count of lines sent changed (#623)
@@ -4221,6 +4258,7 @@
       notifyApprovals(r, heldBefore, r.members);
       if (f.room === state.active) {
         renderBuddies();
+        scheduleNeeds();  // who works, waits or left changed what the Needs view lists (§65)
         if (callOf(r)) renderListenSwitches(r);  // the call bar's Listening switches: one for each agent (#1059)
         updateRoomEmpty();
         renderComposerMentions();  // an agent just joined or left: who can be @mentioned changed
@@ -4272,6 +4310,14 @@
         if (state.pastBoards) loadPastBoards(state.pastBoards);
         else renderBoard();
       }
+    } else if (f.t === 'asks') {
+      // the room's agents' asks (§65), every open one and those answered whose agent hasn't spoken since
+      if (!r) return;
+      r.asks = Array.isArray(f.asks) ? f.asks : [];
+      // at hello, also the questions to this person they haven't answered, from the room's stored history:
+      // the replay may start after one (a later frame without them keeps these)
+      if (Array.isArray(f.questions)) r.needsQuestions = f.questions;
+      if (f.room === state.active) scheduleNeeds();
     } else if (f.t === 'icons') {
       // an agent's avatar was set or reset (§29.11): the stylesheet, and the list if Settings shows it
       refreshAgentIcons();
@@ -8053,6 +8099,495 @@
     return back;
   }
 
+  // ------------------------------------------------------------ the Needs view (§65)
+  // In place of the log, like the review board: a card for each agent that needs this person (an open ask, or the
+  // newest message it addressed to them that they haven't answered), with the answers it suggests and a text box;
+  // then the agents that need nothing; and, for one agent, a drawer of its own messages in the room as the chat
+  // shows them. An answer goes to /answer, which only the agent's person may use: it wakes that agent and any it
+  // @mentions, and the room's other agents read it at their next turn. What is typed survives a rebuild.
+  function needsNote(name) {
+    return 'Wakes ' + name + ' now; the others get it as they get each other’s messages. @mention an agent to wake it too.';
+  }
+
+  function agentKey(name, host) { return label(name, host || ''); }
+
+  // whether this person may answer the agent here: the broker checks it again (only its person may)
+  function myAgent(r, name, host) {
+    const m = memberOf(r, name, host);
+    if (!state.me) return false;
+    return !m || !m.owner || m.owner === state.me.human;
+  }
+
+  // what each agent of the room needs from this person, by agent: its open asks (oldest first), the asks it was
+  // answered and hasn't spoken since, and the newest message it addressed to them that they haven't answered
+  // (with a reply, or a later message of theirs naming it)
+  function needsOf(r) {
+    const out = new Map();
+    function slot(name, host) {
+      const k = agentKey(name, host);
+      if (!out.has(k)) out.set(k, { name: name, host: host || '', asks: [], answered: [], question: null });
+      return out.get(k);
+    }
+    const asks = r.asks || [];
+    for (const a of asks) {
+      const s = slot(a.from, a.host);
+      (a.state === 'open' ? s.asks : s.answered).push(a);
+    }
+    const askIds = new Set(asks.map(function (a) { return a.id; }));
+    const me = state.me ? state.me.human : null;
+    const replied = new Set();
+    const named = new Map();  // an agent's name (lower case) -> this person's newest message naming it
+    for (const m of r.msgs) {
+      if (m.kind !== 'chat' || m.sender_kind !== 'human' || m.from !== me) continue;
+      if (m.reply_to) replied.add(m.reply_to);
+      for (const n of (m.mentions || [])) named.set(n, m.id);
+    }
+    // the server's questions from before the replay (already addressed to this person), then the page's own
+    // messages, oldest first; what this person said since either answers it the same way
+    const seen = new Set();
+    const told = new Set();
+    const candidates = [];
+    for (const m of (r.needsQuestions || [])) {
+      if (m && typeof m.id === 'number' && !seen.has(m.id)) { seen.add(m.id); told.add(m.id); candidates.push(m); }
+    }
+    for (const m of r.msgs) if (!seen.has(m.id)) { seen.add(m.id); candidates.push(m); }
+    candidates.sort(function (a, b) { return a.id - b.id; });
+    for (const m of candidates) {
+      if (m.kind !== 'chat' || m.sender_kind !== 'agent' || askIds.has(m.id)) continue;
+      if (!told.has(m.id) && !addressedToMe(r, m)) continue;
+      if (replied.has(m.id) || (named.get(String(m.from).toLowerCase()) || 0) > m.id) continue;
+      slot(m.from, m.host).question = m;  // the newest one is kept
+    }
+    return out;
+  }
+
+  function needsOpenItems(s) {
+    const items = s.asks.map(function (a) {
+      return { id: a.id, ask: a, text: a.text, mentions: a.mentions, ts: a.ts, files: null };
+    });
+    if (s.question) {
+      const q = s.question;
+      items.push({ id: q.id, ask: null, text: q.text, mentions: q.mentions, ts: q.ts, files: q.files });
+    }
+    return items;
+  }
+
+  // how many agents need this person now, counting only those they may answer: the header button's count
+  function needsCount(r) {
+    if (!r) return 0;
+    let n = 0;
+    for (const s of needsOf(r).values()) if ((s.asks.length || s.question) && myAgent(r, s.name, s.host)) n++;
+    return n;
+  }
+
+  function renderNeedsToggle() {
+    const t = $('needs-toggle');
+    const n = needsCount(activeRoom());
+    t.setAttribute('aria-pressed', String(state.needsOpen));
+    t.title = state.needsOpen ? 'Back to the conversation' : 'Needs: only what your agents need from you';
+    t.setAttribute('aria-label', 'Needs view' + (n ? ', ' + n + (n === 1 ? ' agent needs you' : ' agents need you') : ''));
+    const c = $('needs-count');
+    c.textContent = n ? String(n) : '';
+    c.classList.toggle('hidden', !n);
+  }
+
+  function setNeeds(on) {
+    const was = state.needsOpen;
+    state.needsOpen = !!on && !!activeRoom();
+    if (!state.needsOpen) state.needsDrawer = null;
+    $('main').classList.toggle('needs-open', state.needsOpen);
+    $('needs').classList.toggle('hidden', !state.needsOpen);
+    renderNeedsToggle();
+    if (state.needsOpen) renderNeeds();
+    else if (was) noteShown();  // the log is on screen again
+  }
+
+  // frames come in bursts (a members frame on every busy/idle change): one rebuild after them
+  let needsQueued = false;
+  function scheduleNeeds() {
+    renderNeedsToggle();
+    if (!state.needsOpen || needsQueued) return;
+    needsQueued = true;
+    Promise.resolve().then(function () {
+      needsQueued = false;
+      if (state.needsOpen) renderNeeds();
+    });
+  }
+
+  function renderNeeds() {
+    const box = $('needs');
+    const r = activeRoom();
+    if (!r) { box.replaceChildren(); return; }
+    // keyboard focus, and where the caret was, survive the rebuild: on the same control, else (a Send that
+    // answered, a pager arrow at its end) on what stands nearest, so it is never dropped to the page
+    trackNeedsFocus(box);
+    const f = document.activeElement;
+    const inBox = !!(f && f !== document.body && box.contains(f));
+    const was = inBox ? needsFocusOf(box, f) : (!f || f === document.body ? state.needsFocus : null);
+    const caret = inBox && typeof f.selectionStart === 'number' ? [f.selectionStart, f.selectionEnd] : null;
+    const nodes = new Map();
+    state.needsNodes = nodes;
+    const needs = needsOf(r);
+    const open = Array.from(needs.values()).filter(function (s) { return s.asks.length || s.question; });
+    const first = function (s) {
+      const items = needsOpenItems(s);
+      return items.length ? items[0].id : Infinity;
+    };
+    const ordered = Array.from(needs.values()).sort(function (a, b) { return first(a) - first(b); });
+    const main = el('div', 'needs-main');
+    const head = el('div', 'needs-head');
+    const pill = el('span', 'needs-pill' + (open.length ? '' : ' none'),
+      open.length ? open.length + (open.length === 1 ? ' agent needs you' : ' agents need you') : 'Nothing needs you now');
+    pill.tabIndex = -1;  // where the keyboard goes when the card it was on has gone and no other is left
+    head.append(pill);
+    head.append(el('span', 'needs-sub', 'Agents’ chat with each other is hidden here and stays in the room.'));
+    main.append(head);
+    const cards = ordered.map(function (s) { return needsCard(r, s, nodes); }).filter(Boolean);
+    if (cards.length) {
+      const grid = el('div', 'needs-grid');
+      grid.append(...cards);
+      main.append(grid);
+    }
+    const rest = r.members.filter(function (m) {
+      const s = needs.get(agentKey(m.name, m.host));
+      return !s || !(s.asks.length || s.question || s.answered.length);
+    });
+    const away = function (m) { return notConnected(m) || m.status === 'offline'; };
+    const working = rest.filter(function (m) { return !away(m); });
+    const gone = rest.filter(away);
+    if (working.length) main.append(needsList(r, 'Nothing needed now', working, nodes));
+    if (gone.length) main.append(needsList(r, 'Not connected', gone, nodes));
+    if (!r.members.length) main.append(el('p', 'needs-none', 'No agents in this room yet.'));
+    state.needsRebuilding = true;
+    box.replaceChildren(main);
+    if (state.needsDrawer && state.needsDrawer.room === r.name) box.append(needsDrawer(r, nodes));
+    state.needsRebuilding = false;
+    if (!was) return;
+    let back = was.nkey ? nodes.get(was.nkey) || null : null;
+    const same = !!back && !back.disabled;
+    if (back && back.disabled && was.alt) back = nodes.get(was.alt) || null;  // the pager's other arrow
+    if (back && back.disabled) back = null;
+    if (!back && was.agent) back = nodes.get('nick|' + was.agent) || null;  // its card's name
+    if (!back) {
+      // its card has gone (answered): the card now in its place, else the count above the cards
+      const cards = main.querySelectorAll('.needs-card');
+      const c = cards.length ? cards[Math.min(was.index, cards.length - 1)] : null;
+      back = (c && c.querySelector('.nick')) || pill;
+    }
+    back.focus();
+    if (same && caret && typeof back.setSelectionRange === 'function') back.setSelectionRange(caret[0], caret[1]);
+  }
+
+  // where the keyboard is in the Needs view: the control's key, the other pager arrow, and its card
+  function needsFocusOf(box, f) {
+    const card = f.closest ? f.closest('.needs-card') : null;
+    const cards = Array.from(box.querySelectorAll('.needs-card'));
+    return {
+      nkey: (f.dataset && f.dataset.nkey) || null,
+      alt: (f.dataset && f.dataset.nalt) || null,
+      agent: card ? card.dataset.agent : null,
+      index: card ? Math.max(0, cards.indexOf(card)) : 0,
+    };
+  }
+
+  // remembered between rebuilds, for a rebuild that finds the keyboard dropped to the page (a focused control
+  // that was disabled or removed meanwhile); forgotten once the person takes the keyboard somewhere else
+  function trackNeedsFocus(box) {
+    if (box.dataset.focusTracked) return;
+    box.dataset.focusTracked = '1';
+    box.addEventListener('focusin', function (ev) { state.needsFocus = needsFocusOf(box, ev.target); });
+    box.addEventListener('focusout', function (ev) {
+      if (state.needsRebuilding) return;
+      const to = ev.relatedTarget;
+      if (to ? !box.contains(to) : ev.target.isConnected) state.needsFocus = null;
+    });
+  }
+
+  function needsAvatar(r, name, host) {
+    const m = memberOf(r, name, host);
+    const av = avatar(m ? avatarOf(m) : 'claude', 'agent', name);
+    return m ? withDot(av, m) : av;
+  }
+
+  function needsCard(r, s, nodes) {
+    const items = needsOpenItems(s);
+    if (!items.length && !s.answered.length) return null;
+    const key = agentKey(s.name, s.host);
+    const at = Math.min(state.needsPage.get(key) || 0, Math.max(0, items.length - 1));
+    const item = items[at] || null;
+    const m = memberOf(r, s.name, s.host);
+    const card = el('article', 'needs-card');
+    card.dataset.agent = key;
+    const head = el('div', 'nc-head');
+    const who = el('div', 'nc-who');
+    const nick = btn('nick nick-agent', s.name);
+    nick.title = 'Show ' + key + '’s messages in this room';
+    nick.dataset.nkey = 'nick|' + key;
+    nodes.set(nick.dataset.nkey, nick);
+    nick.addEventListener('click', function () { openNeedsDrawer(r, s.name, s.host); });
+    if (s.host) nick.append(el('span', 'host-tag', '@' + s.host));
+    const meta = el('span', 'nc-meta', m ? statusWord(m) : '');
+    if (item) {
+      meta.append(document.createTextNode((m ? ' · ' : '') + (item.ask ? 'asks ' : 'asked ')));
+      meta.append(timeEl(item.ts, 'ts'), document.createTextNode(' · #' + item.id));
+    }
+    who.append(nick, meta);
+    head.append(needsAvatar(r, s.name, s.host), who);
+    if (items.length > 1) {
+      const pager = el('span', 'nc-pager');
+      const prev = btn('icon-btn nc-step');
+      prev.append(icon('chevron'));
+      prev.classList.add('back');
+      prev.setAttribute('aria-label', 'Previous ask from ' + s.name);
+      prev.title = 'Previous';
+      prev.disabled = at === 0;
+      const next = btn('icon-btn nc-step');
+      next.append(icon('chevron'));
+      next.setAttribute('aria-label', 'Next ask from ' + s.name);
+      next.title = 'Next';
+      next.disabled = at >= items.length - 1;
+      prev.dataset.nkey = next.dataset.nalt = 'prev|' + key;
+      next.dataset.nkey = prev.dataset.nalt = 'next|' + key;
+      nodes.set(prev.dataset.nkey, prev);
+      nodes.set(next.dataset.nkey, next);
+      prev.addEventListener('click', function () { state.needsPage.set(key, at - 1); renderNeeds(); });
+      next.addEventListener('click', function () { state.needsPage.set(key, at + 1); renderNeeds(); });
+      pager.append(prev, el('span', null, (at + 1) + ' of ' + items.length), next);
+      head.append(pager);
+    }
+    card.append(head);
+    if (!item) {
+      const done = el('div', 'nc-answered');
+      done.append(icon('check'), el('span', null, 'You answered. Waiting for ' + s.name + ' to pick it up.'));
+      card.append(done);
+      return card;
+    }
+    const body = el('div', 'nc-body');
+    body.append(mdBody(item.text || '', item.mentions || [], item.files || []));
+    card.append(body);
+    if (myAgent(r, s.name, s.host)) card.append(needsAnswer(r, s.name, item, nodes));
+    else card.append(el('p', 'nc-note', 'Only ' + ((m && m.owner) || 'its person') + ' can answer ' + s.name + ' here.'));
+    return card;
+  }
+
+  // the answers an ask suggests, a text box and Send: what a card and the drawer both end with
+  function needsAnswer(r, name, item, nodes) {
+    const dkey = r.name + '|' + item.id;
+    const d = state.needsDrafts.get(dkey) || { text: '', pick: null, error: '' };
+    const wrap = el('div', 'nc-answer');
+    const options = item.ask && item.ask.options ? item.ask.options : [];
+    let send = null;
+    const ready = function () { return !!d.pick || !!d.text.trim(); };
+    if (options.length) {
+      const opts = el('div', 'nc-opts');
+      opts.setAttribute('role', 'group');
+      opts.setAttribute('aria-label', 'Answers ' + name + ' suggests');
+      options.forEach(function (o, i) {
+        const on = d.pick === i + 1;
+        const b = btn('btn nc-opt', o);
+        b.setAttribute('aria-pressed', String(on));
+        b.dataset.nkey = dkey + '|o' + (i + 1);
+        nodes.set(b.dataset.nkey, b);
+        b.addEventListener('click', function () {
+          d.pick = on ? null : i + 1;
+          d.error = '';
+          state.needsDrafts.set(dkey, d);
+          renderNeeds();
+        });
+        opts.append(b);
+      });
+      wrap.append(opts);
+    }
+    const row = el('div', 'nc-reply');
+    const ta = el('textarea', 'nc-text');
+    ta.rows = 2;
+    ta.value = d.text;
+    ta.placeholder = (options.length ? 'Or write your own answer to ' : 'Answer ') + name + '…';
+    ta.setAttribute('aria-label', 'Your answer to ' + name);
+    ta.dataset.nkey = dkey + '|t';
+    nodes.set(ta.dataset.nkey, ta);
+    ta.addEventListener('input', function () {
+      d.text = ta.value;
+      state.needsDrafts.set(dkey, d);
+      if (send) send.disabled = !ready();
+    });
+    ta.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey) && send && !send.disabled) { ev.preventDefault(); send.click(); }
+    });
+    send = btn('btn-primary nc-send', 'Send');
+    send.dataset.nkey = dkey + '|s';
+    nodes.set(send.dataset.nkey, send);
+    send.disabled = !ready() || d.busy === true;
+    send.addEventListener('click', function () { needsSend(r, item, d, dkey); });
+    row.append(ta, send);
+    wrap.append(row);
+    const note = el('p', 'nc-note' + (d.error ? ' err' : ''), d.error || needsNote(name));
+    if (d.error) note.setAttribute('role', 'alert');
+    wrap.append(note);
+    return wrap;
+  }
+
+  async function needsSend(r, item, d, dkey) {
+    const body = { message: item.id };
+    if (d.pick) body.option = d.pick;
+    if (d.text.trim()) body.text = d.text.trim();
+    d.busy = true;
+    d.error = '';
+    state.needsDrafts.set(dkey, d);
+    try {
+      await api('POST', '/api/rooms/' + encodeURIComponent(r.slug) + '/answer', body);
+      state.needsDrafts.delete(dkey);
+    } catch (e) {
+      d.busy = false;
+      d.error = 'Not sent: ' + e.message;
+    }
+    if (state.needsOpen) renderNeeds();
+  }
+
+  function needsList(r, title, list, nodes) {
+    const sec = el('section', 'needs-section');
+    const h = el('h2', 'needs-h', title + ' ');
+    h.append(el('span', 'needs-n', String(list.length)));
+    const ul = el('ul', 'needs-rows');
+    for (const m of list) {
+      const li = el('li');
+      const b = btn('needs-row');
+      b.dataset.nkey = 'row|' + agentKey(m.name, m.host);
+      nodes.set(b.dataset.nkey, b);
+      b.title = 'Show ' + agentKey(m.name, m.host) + '’s messages in this room';
+      b.addEventListener('click', function () { openNeedsDrawer(r, m.name, m.host || ''); });
+      const words = el('span', 'nr-words');
+      const top = el('span', 'nr-name', m.name);
+      if (m.host) top.append(el('span', 'host-tag', '@' + m.host));
+      top.append(el('span', 'nr-state', ' · ' + statusWord(m)));
+      words.append(top);
+      const line = m.status_line && !statusLineStale(m) ? m.status_line : '';
+      if (line) {
+        const ln = el('span', 'nr-line', line);
+        ln.title = line;
+        words.append(ln);
+      }
+      b.append(withDot(avatar(avatarOf(m), 'agent', m.name), m), words);
+      const claim = (m.claims || [])[0];
+      if (claim) {
+        const c = el('span', 'nr-claim', claim.key);
+        c.title = claim.key;
+        b.append(c);
+      }
+      li.append(b);
+      ul.append(li);
+    }
+    sec.append(h, ul);
+    return sec;
+  }
+
+  function openNeedsDrawer(r, name, host) {
+    state.needsDrawer = { room: r.name, name: name, host: host || '', msgs: null, next: null, loading: true, error: '' };
+    renderNeeds();
+    const close = state.needsNodes && state.needsNodes.get('drawer-close');
+    if (close) close.focus();
+    loadNeedsDrawer(null);
+  }
+
+  function closeNeedsDrawer() {
+    const d = state.needsDrawer;
+    if (!d) return false;
+    state.needsDrawer = null;
+    renderNeeds();
+    const k = agentKey(d.name, d.host);
+    const back = state.needsNodes && (state.needsNodes.get('nick|' + k) || state.needsNodes.get('row|' + k));
+    if (back) back.focus();
+    return true;
+  }
+
+  // one page of the agent's own messages, oldest first (the room filter's ``from``); ``before`` pages back
+  async function loadNeedsDrawer(before) {
+    const d = state.needsDrawer;
+    const r = d ? state.rooms.get(d.room) : null;
+    if (!r) return;
+    const q = '?show=from&name=' + encodeURIComponent(d.name) + '&host=' + encodeURIComponent(d.host) +
+      (before ? '&before=' + encodeURIComponent(String(before)) : '');
+    try {
+      const res = await api('GET', '/api/rooms/' + encodeURIComponent(r.slug) + '/filter' + q);
+      if (state.needsDrawer !== d) return;
+      const got = res.messages || [];
+      d.msgs = before ? got.concat(d.msgs || []) : got;
+      d.next = res.next;
+      d.error = '';
+    } catch (e) {
+      if (state.needsDrawer !== d) return;
+      d.error = 'Couldn’t load ' + d.name + '’s messages: ' + e.message;
+    }
+    d.loading = false;
+    if (state.needsOpen) renderNeeds();
+  }
+
+  // a line the agent just said, while its drawer is open: it joins the list as the log gets it
+  function needsDrawerHears(r, m) {
+    const d = state.needsDrawer;
+    if (!d || d.room !== r.name || !d.msgs || m.kind !== 'chat' || m.sender_kind !== 'agent') return;
+    if (m.from !== d.name || (m.host || '') !== d.host) return;
+    if (d.msgs.some(function (x) { return x.id === m.id; })) return;
+    d.msgs.push(m);
+  }
+
+  function needsDrawer(r, nodes) {
+    const d = state.needsDrawer;
+    const m = memberOf(r, d.name, d.host);
+    const key = agentKey(d.name, d.host);
+    const aside = el('aside', 'needs-drawer');
+    aside.setAttribute('aria-label', key + '’s messages in ' + r.name);
+    const head = el('div', 'nd-head');
+    const words = el('div', 'nd-words');
+    words.append(el('span', 'nd-name', key));
+    words.append(el('span', 'nd-sub', (m ? statusWord(m) + ' · ' + labelOf(m) + ' · ' : '') +
+      'its messages in ' + r.name + ', as the chat shows them'));
+    const close = btn('icon-btn nd-close');
+    close.append(icon('close'));
+    close.setAttribute('aria-label', 'Close ' + key + '’s messages');
+    close.title = 'Close';
+    close.dataset.nkey = 'drawer-close';
+    nodes.set('drawer-close', close);
+    close.addEventListener('click', closeNeedsDrawer);
+    head.append(needsAvatar(r, d.name, d.host), words, close);
+    const list = el('div', 'nd-list');
+    if (d.next) {
+      const older = btn('btn nd-older', 'Show older');
+      older.dataset.nkey = 'drawer-older';
+      nodes.set('drawer-older', older);
+      older.addEventListener('click', function () { loadNeedsDrawer(d.msgs && d.msgs.length ? d.msgs[0].id : null); });
+      list.append(older);
+    }
+    if (d.loading) list.append(el('p', 'needs-none', 'Loading…'));
+    else if (d.error) list.append(el('p', 'nc-note err', d.error));
+    else if (!d.msgs || !d.msgs.length) list.append(el('p', 'needs-none', d.name + ' hasn’t said anything in this room yet.'));
+    else for (const msg of d.msgs) list.append(needsLine(msg));
+    aside.append(head, list);
+    // its person can answer from here too: a reply to its newest message, which wakes only it
+    const last = d.msgs && d.msgs.length ? d.msgs[d.msgs.length - 1] : null;
+    if (last && myAgent(r, d.name, d.host)) {
+      const ask = (r.asks || []).find(function (a) { return a.id === last.id && a.state === 'open'; }) || null;
+      aside.append(needsAnswer(r, d.name,
+        { id: last.id, ask: ask, text: last.text, mentions: last.mentions, ts: last.ts, files: last.files }, nodes));
+    }
+    return aside;
+  }
+
+  // one of the agent's messages as the log draws it: its tile, name, harness, time, number and Markdown
+  function needsLine(m) {
+    const line = el('article', 'line k-chat');
+    line.dataset.id = String(m.id);
+    line.append(avatar(avatarOf(m), m.sender_kind, m.from));
+    const body = el('div', 'msg-body');
+    const head = el('div', 'msg-head');
+    const nick = el('span', 'nick nick-agent', m.from);
+    if (m.host) nick.append(el('span', 'host-tag', '@' + m.host));
+    head.append(nick, el('span', 'harness-name', harnessOf(m.harness)[1]), messageMeta(m, false));
+    body.append(head, mdBody(m.text, m.mentions, m.files));
+    line.append(body);
+    return line;
+  }
+
   function renderBoard() {
     // Hand off is in the header (#425); its button, or the line that replaced it, keeps the focus
     const handoffFocus = document.activeElement && (document.activeElement.id === 'board-handoff'
@@ -8996,6 +9531,7 @@
     state.pastBoards = null;
     state.boardOpen = false;
     state.boardSel = null;
+    setNeeds(false);
     $('app').classList.add('home-open');
     $('app').classList.remove('sheet-open');
     $('home').classList.remove('hidden');
@@ -9899,6 +10435,7 @@
       $('room-more').focus();
       return;
     }
+    if (state.needsOpen && closeNeedsDrawer()) return;  // the Needs view's drawer (§65): focus back on its agent
     if (roomMenuOpen()) {  // the room's menu (§63): closed, and the keyboard back on its button
       setRoomMenu(false);
       $('room-menu-btn').focus();
@@ -10132,6 +10669,7 @@
       state.boardOpen = false;
       state.boardSel = null;
       state.pastBoards = state.pastBoards ? null : { room: room, generation: 0 };
+      if (state.pastBoards) setNeeds(false);
       renderBoard();
       if (state.pastBoards) loadPastBoards(state.pastBoards);
     });
@@ -10139,12 +10677,22 @@
       closeWhiteboard();
       state.pastBoards = null;
       state.boardOpen = !state.boardOpen;
+      if (state.boardOpen) setNeeds(false);
       if (!state.boardOpen && activeRoom()) activeRoom().boardWanted = false;
       state.boardSel = null;
       renderBoard();
       if (state.boardOpen) loadBoard(activeRoom());  // recheck a fix's 24-hour deadline
     });
     $('focus-toggle').addEventListener('click', function () { setFocusMode(!state.focusMode); });
+    $('needs-toggle').addEventListener('click', function () {
+      if (!state.needsOpen) {  // one view in place of the log at a time: the boards close first
+        closeWhiteboard();
+        state.pastBoards = null;
+        state.boardOpen = false;
+        renderBoard();
+      }
+      setNeeds(!state.needsOpen);
+    });
     $('pane-toggle').addEventListener('click', togglePane);
     $('st-approvals').addEventListener('click', function () {
       const r = activeRoom();
@@ -11665,6 +12213,7 @@
     state.pastBoards = null;
     state.boardOpen = false;
     state.boardSel = null;
+    setNeeds(false);
     $('app').classList.add('usage-open');
     $('app').classList.remove('sheet-open');
     $('app').classList.remove('home-open');

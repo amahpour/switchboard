@@ -168,6 +168,13 @@
             <path d="M2.5 5V2.5H5M11 2.5h2.5V5M13.5 11v2.5H11M5 13.5H2.5V11"/><circle cx="8" cy="8" r="1.3"/>
           </svg>
         </button>
+        <button type="button" class="icon-btn head-btn" id="needs-toggle" aria-controls="needs" aria-pressed="false"
+                aria-label="Needs view" title="Needs: only what your agents need from you">
+          <svg class="ic" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M2 9.5l1.6-5.2a1 1 0 0 1 1-.8h6.8a1 1 0 0 1 1 .8L14 9.5v3a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1zM2 9.5h3.5l1 1.5h3l1-1.5H14"/>
+          </svg>
+          <span class="needs-count hidden" id="needs-count" aria-hidden="true"></span>
+        </button>
         <button type="button" class="icon-btn head-btn" id="room-wake" aria-label="Wake settings"
                 title="Edit this room's wake budget and hop limit">
           <svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 12.5a5 5 0 1 1 10 0M3 12.5h10M8 12.5 10.3 8.3"/></svg>
@@ -299,6 +306,8 @@
       <div class="log" id="log" role="log" aria-live="polite" aria-relevant="additions" aria-label="Messages"></div>
       <!-- The review board (#80): drawn by app.js when the room has one and it's shown. -->
       <section class="board hidden" id="board" aria-label="Review board"></section>
+      <!-- The Needs view (DESIGN.md §65): what each agent needs from you, in place of the log. Drawn by app.js. -->
+      <section class="needs hidden" id="needs" aria-label="What your agents need from you"></section>
 
       <!-- Search (#724, DESIGN.md §58): the results, in place of the log, as Home is. Drawn by app.js. -->
       <section class="search hidden" id="search" aria-label="Search results">

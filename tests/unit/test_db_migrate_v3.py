@@ -194,6 +194,7 @@ def test_the_backup_is_written_before_the_first_statement(tmp_path: Path) -> Non
     per_step += [2]  # and schema 67's two columns (#1054); its CHECK edit counts as none
     per_step += [1]  # and schema 68's column (#1055)
     per_step += [1]  # and schema 69's table (#1060)
+    per_step += [1]  # and schema 72's table, asks (§65); its index counts as none
     assert len(alters) == sum(per_step) and all(alters)
     assert dump(bak) == original
     c = sqlite3.connect(bak)

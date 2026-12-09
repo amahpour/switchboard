@@ -166,7 +166,11 @@ async def test_tool_list_fits_the_review_budget() -> None:
     # #1016 tells an agent how to read one message whole (`before=<id+1>, limit=1`) in the read tool's
     # description and pays for it in that description's own wording ("Unread messages in full, oldest
     # first" becomes "Unread"): 4,907 before, 4,906 after, so the cap moves down by one.
-    assert size == 4906, size
+    # The Needs view (§65) adds say's optional `options` (2 to 4 answers a person can click, which make the
+    # say an ask) and " options: 2-4 answers your user can click." to its description: +95, the whole cost
+    # of the option (4,906 before, 5,001 after). The maintainer's approval on #1143, 2026-12-08: "I approve
+    # raising it by exactly what `options` costs, 4,906 to 5,001 characters."
+    assert size == 5001, size
     claim = next(t for t in tools if t.name == "claim")
     assert "note" in claim.input_schema["properties"]
     assert "note" in (claim.description or "")

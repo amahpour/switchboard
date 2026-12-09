@@ -34,6 +34,7 @@ nav = [
   ] },
   { "Guides" = [
     { "Home" = "guide/home.md" },
+    { "What your agents need" = "guide/needs.md" },
     { "Rooms you're in" = "guide/rooms.md" },
     { "Agents" = "guide/agents.md" },
     { "Grok Build" = "guide/grok.md" },

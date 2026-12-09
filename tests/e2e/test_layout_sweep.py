@@ -175,6 +175,21 @@ def s_board(env: UI, page: Page, phone: bool, slug: str) -> str:
     return "#board"
 
 
+def s_needs(env: UI, page: Page, phone: bool, slug: str) -> str:
+    """The Needs view (§65) with one agent's ask on it: its card, its answers and its text box."""
+    room = "#" + slug
+    env.world.add_agents(room, ("sweep-asker",))
+    env.world.agent_ask(
+        room, "sweep-asker", "Ship the build tonight?\nThe tests passed twice.", ["Yes, ship it", "Wait"]
+    )
+    if phone:  # the header's icon is a row of the More sheet there
+        tap_more(page, "Needs")
+    else:
+        page.click("#needs-toggle")
+    expect(page.locator("#needs .needs-card").first).to_be_visible()
+    return "#needs"
+
+
 def s_board_card(env: UI, page: Page, phone: bool, slug: str) -> str:
     s_board(env, page, phone, slug)
     page.locator("#board .board-card").first.click()
@@ -327,6 +342,8 @@ SURFACES: dict[str, tuple[Opener, bool]] = {
     "usage": (s_usage, False),
     "closed-rooms": (s_closed, False),
     **{f"settings-{g}": (settings_tab(g), False) for g in SETTINGS_GROUPS},
+    # added last, so every earlier surface keeps its room's name
+    "needs": (s_needs, False),
 }
 
 SIZES = [

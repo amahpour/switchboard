@@ -2385,8 +2385,9 @@ def install(app: FastAPI, state: "BrokerState") -> None:
         except ServiceError as e:
             return _svc_err(e)
 
-    # A room filtered to its Mentions or its Files (§64, #914): a read, paged back like history, after the
-    # same room_for check as the room's other reads (§44, §58.4). An unknown filter is a 400, never All.
+    # A room filtered to its Mentions or its Files (§64, #914), or one agent's messages (§65): a read,
+    # paged back like history, after the same room_for check as the room's other reads (§44, §58.4). An
+    # unknown filter is a 400, never All.
     @app.get("/api/rooms/{slug}/filter")
     async def room_filter(request: Request, slug: str) -> Response:
         w = who(request)
@@ -2403,6 +2404,8 @@ def install(app: FastAPI, state: "BrokerState") -> None:
                     show=qp.get("show"),
                     before=qp.get("before"),
                     limit=qp.get("limit"),
+                    name=qp.get("name"),
+                    host=qp.get("host"),
                 )
             )
         except ServiceError as e:
@@ -2492,6 +2495,31 @@ def install(app: FastAPI, state: "BrokerState") -> None:
             return _ok(
                 {"id": msg.id, **({"redacted": removed, "note": redact_notice(removed)} if removed else {})}
             )
+        except ServiceError as e:
+            return _svc_err(e)
+
+    @app.post("/api/rooms/{slug}/answer")
+    async def answer(request: Request, slug: str) -> Response:
+        """Answer an agent's message from the Needs view (§65): an option of its ask by number, typed text,
+        or both. Only the person whose agent it is may; the answer wakes that agent and reaches the rest as
+        chatter."""
+        w = who(request)
+        if w is None or w.must_reset:
+            return unauthorized()
+        try:
+            body = await _json_body(request)
+            extra = set(body) - {"message", "option", "text"}
+            if extra:
+                raise ServiceError("bad_request", f"unknown field: {sorted(extra)[0]}")
+            room = state.service.room_for(slug, viewer(request))
+            msg = state.asks.answer(
+                room,
+                body.get("message"),
+                person=(w.name, w.person_id),
+                option=body.get("option"),
+                text=body.get("text"),
+            )
+            return _ok({"id": msg.id})
         except ServiceError as e:
             return _svc_err(e)
 
@@ -3105,6 +3133,14 @@ def _ws_hello(state: "BrokerState", sub: WsSubscriber, frame: dict[str, Any]) ->
         boards = state.boards.boards(room)  # the room it holds: no second read
         if boards:
             sub.offer({"t": "review", "room": name, "boards": boards})
+        # the room's agents' asks (§65), sent the same way, and sent when there are none too: a page that says
+        # hello again (a reconnect) drops the cards it drew before, which may have been answered meanwhile
+        asks: dict[str, Any] = {"t": "asks", "room": name, "asks": state.asks.shown(room)}
+        if sub.person is not None:
+            # and, for this page's person alone, the questions to them that they haven't answered, from the
+            # room's stored history: the backlog above may start after one
+            asks["questions"] = state.asks.questions(room, sub.person)
+        sub.offer(asks)
     return True
 
 
