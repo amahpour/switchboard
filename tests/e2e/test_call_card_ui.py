@@ -166,7 +166,18 @@ def test_live_call_lines_join_the_last_card_until_a_chat_message_ends_it(
     # Every line posted below is stamped by the store's clock. Held at one moment, a run that crosses midnight
     # can't put a day divider (and so a new card) between two of them.
     real = calls.state.store.clock
-    request.addfinalizer(lambda: calls.on_loop(lambda: setattr(calls.state.store, "clock", real)))
+
+    def restore() -> None:
+        # The page goes first. Every request it made slid alice's session to the held clock plus its 12 h
+        # lifetime, about 01:00 today, which the real clock is past most of the day: a request after the clock
+        # goes back (the Home refresh her message below sets off 10.1 s later) is refused as signed out
+        # (#1151). Its trace is still kept on a failure; only the screenshot of this page is not.
+        try:
+            page.close()
+        finally:
+            calls.on_loop(lambda: setattr(calls.state.store, "clock", real))
+
+    request.addfinalizer(restore)
     calls.on_loop(lambda: setattr(calls.state.store, "clock", _Held(_base() + 3600)))
 
     def say(text: str) -> None:
