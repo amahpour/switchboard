@@ -159,6 +159,44 @@ def test_attach_and_drop_post_a_card_that_downloads(ui: UI, hosted: tuple[InProc
     expect(page.locator("#settings-files-days")).to_have_value("7")
 
 
+def test_files_settings_take_no_input_until_the_saved_value_arrives(
+    ui: UI, hosted: tuple[InProcBroker, str]
+) -> None:
+    """Until the broker says how long files are kept, the Files fields are empty and disabled, then they take
+    input. Before, the box showed 30 and took input at once: a Save in that moment skipped the question
+    about fewer days, and the answer, landing later, overwrote what was typed. On Postgres it failed the
+    test above, which saw no question. Fails if a field takes input while the answer is held."""
+    page = open_room(ui, hosted)
+    held: list[Any] = []
+
+    def hold(route: Any) -> None:
+        if route.request.method == "GET":
+            held.append(route)
+        else:
+            route.continue_()
+
+    files = re.compile(r"/api/settings/files$")
+    page.route(files, hold)
+    days = page.locator("#settings-files-days")
+    never = page.locator("#settings-files-never")
+    try:
+        with page.expect_request(lambda r: r.method == "GET" and r.url.endswith("/api/settings/files")):
+            open_files_settings(page)
+        expect(days).to_be_disabled()
+        expect(days).to_have_value("")
+        expect(never).to_be_disabled()
+        for route in held:
+            route.continue_()  # the answer lands now
+        held.clear()
+    finally:
+        # released on every path, so a failed check never leaves a request held or a handler on the page
+        for route in held:
+            route.continue_()
+        page.unroute(files, hold)
+    expect(never).to_be_enabled()
+    expect(days).not_to_have_value("")
+
+
 def test_someone_who_is_not_an_admin_does_not_see_files_settings(
     ui: UI, hosted: tuple[InProcBroker, str]
 ) -> None:

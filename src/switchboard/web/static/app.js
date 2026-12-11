@@ -6405,12 +6405,15 @@
     days.id = 'settings-files-days';
     days.min = '1';
     days.max = '365';
-    days.value = '30';
+    // Empty and disabled, with the checkbox, until the broker says what is saved: a Save before then
+    // skipped the check for fewer days, and the answer, landing later, overwrote what had been typed.
+    days.disabled = true;
     const unit = el('span', null, 'days');
     const neverRow = el('label', 'check-row');
     const never = el('input');
     never.type = 'checkbox';
     never.id = 'settings-files-never';
+    never.disabled = true;
     neverRow.append(never, el('span', null, 'Never delete files on a schedule'));
     const neverHint = el('p', 'fine', 'A file then stays until its room is deleted.');
     const status = el('span', 'fine');
@@ -6427,8 +6430,10 @@
       current = n;
       state.fileDays = n;
       never.checked = n === 0;
+      never.disabled = false;
       days.disabled = n === 0;
       if (n !== 0) days.value = String(n);
+      else if (!days.value) days.value = '30';  // what unticking never starts from, as before
       bar.saved();
     }
     never.addEventListener('change', function () { days.disabled = never.checked; });
