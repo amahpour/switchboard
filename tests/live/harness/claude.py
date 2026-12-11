@@ -155,19 +155,41 @@ class ClaudeRun(Run):
     def input_text(self, screen: str) -> str:
         return screens.claude_input_text(screen)
 
-    def wait_subagent_done(self, timeout: float = 240) -> None:
+    def wait_subagent_done(
+        self, timeout: float = 240, flag: str = "sub2.done", finished_before: int | None = None
+    ) -> None:
         """Claude Code prints 'Agent "<task>" finished' when a background agent reports back; the session then
-        takes a turn on it, so wait for that and for the session to settle."""
-        self.wait(lambda: self.flag("sub2.done"), timeout, "the subagent's last shell command to end")
+        takes a turn on it, so wait for that and for the session to settle. With ``finished_before`` (what
+        ``finished_agents`` said before this subagent started), a new such line, not an earlier one's."""
+        self.wait(lambda: self.flag(flag), timeout, "the subagent's last shell command to end")
 
         def finished() -> bool:
-            seen = self.tmux.capture(self.session, history=300)
-            return screens.claude_agent_finished(seen) and self.settled()
+            if finished_before is None:
+                done = screens.claude_agent_finished(self.tmux.capture(self.session, history=300))
+            else:
+                done = self.finished_agents() > finished_before
+            return done and self.settled()
 
         self.wait(finished, timeout, "the background subagent to finish and the session to settle")
 
     def start_subagent(self) -> None:
         self.type(self.subagent_prompt())
+
+    def finished_agents(self) -> int:
+        return screens.claude_agents_finished(self.tmux.capture(self.session, history=5000))
+
+    def subagent_prompt_task(self) -> str:
+        """A background subagent whose second command needs approval (``touch`` is in no allow rule), between
+        two held ones (#1150)."""
+        return (
+            "Start one subagent with the Agent tool, in the background (run_in_background true). Give it this"
+            ' task: "Run exactly this Bash command from the current directory: sh hold.sh pa. When it has'
+            " finished, run exactly this Bash command: touch approval-probe.txt. Whatever happens to that,"
+            " run exactly this Bash command: sh hold.sh pb. Then run exactly this Bash command:"
+            " sh hold.sh pc."
+            ' Then reply with the word subdone." After starting it, run nothing yourself and do not wait for'
+            " it: reply with one word: started."
+        )
 
     def subagent_prompt(self) -> str:
         return (

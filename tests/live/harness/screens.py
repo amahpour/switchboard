@@ -181,6 +181,12 @@ def claude_agent_finished(screen: str) -> bool:
     return bool(re.search(r'Agent ".*" finished', screen))
 
 
+def claude_agents_finished(screen: str) -> int:
+    """How many times Claude Code reported a background agent as finished: a later subagent's end is a new
+    line, where ``claude_agent_finished`` would still see an earlier one's."""
+    return len(re.findall(r'Agent ".*" finished', screen))
+
+
 def codex_ready(screen: str) -> bool:
     return bool(re.search(r"^\s*[›>] ", screen, re.M)) and "Do you trust" not in screen
 

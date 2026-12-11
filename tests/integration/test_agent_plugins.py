@@ -462,16 +462,16 @@ def test_every_hook_calls_the_hook_tool_with_fields_it_takes(slot: int) -> None:
     others have the hooks the first has, aimed at their own entry, and name no field the first doesn't."""
     server, own, listen_command, session_command = SLOTS[slot]
     hooks = claude_hooks(slot)
+    # only the first slot reports a prompt: no slot's listener ends at one (#1150)
     assert set(hooks) == {
         "SessionStart",
         "UserPromptSubmit",
         "PreToolUse",
         "PostToolUse",
         "PostToolUseFailure",
-        "Notification",
         "Stop",
         "SessionEnd",
-    }
+    } | ({"Notification"} if slot == 1 else set())
     assert "PermissionRequest" not in hooks  # a permission hook, which switchboard never registers (§11)
     for event, groups in hooks.items():
         for group in groups:
@@ -1163,11 +1163,12 @@ def test_claudes_plugin_reports_a_permission_prompt_and_registers_no_permission_
     carries. Claude Code's and Cursor's plugins register no PermissionRequest hook (Codex's and Devin's
     register a report-only one, held to its rules by tests/unit/test_permission_hooks_static.py). Fails
     if the matcher is missing (every notification would count), the hook sends more, a template and the
-    real request drift apart, or either plugin registers a permission hook."""
-    [group] = claude_hooks()["Notification"]
+    real request drift apart, or either plugin registers a permission hook. The report is the whole of it:
+    no slot's listener is cancelled at a prompt, since one that comes while a listener waits is a background
+    subagent's and the server keeps that listener (#1150; it ran bin/listen to cancel it since #838)."""
+    [group] = claude_hooks(None)["Notification"]
     assert group["matcher"] == "permission_prompt"
-    hook, local_cancel = group["hooks"]
-    assert local_cancel == {"type": "command", "command": LISTEN_COMMAND, "timeout": 2}
+    [hook] = group["hooks"]
     assert hook["input"] == {
         "event": "${hook_event_name}",
         "session_id": "${session_id}",
@@ -1290,6 +1291,96 @@ def test_a_subagents_hooks_settle_nothing_but_the_end_of_an_approval_prompt(brok
 
 
 @pytest.mark.usefixtures("impl")
+def test_an_idle_claudes_listener_waits_through_a_subagents_prompt(broker: InProcBroker) -> None:
+    """#1150, with the plugin's own listener: the session ended its turn and listens while a background
+    subagent works; the subagent puts a permission prompt up, and Claude Code reports it with no subagent id.
+    The listener keeps waiting, the session is shown waiting on the approval and is given nothing while the
+    prompt is open, and once a tool finishes in the subagent (the prompt was answered) the message that came
+    meanwhile wakes the session. Fails if the prompt's report ends the listener (exit 0: nothing could wake
+    the session until its next Stop, 34 minutes in the report) or the message gets through the prompt."""
+    broker.call("room.create", {"name": "#build"})
+    token = make_token(broker, "laptop")
+    claude = Claude(broker, token, SESSION_1)
+    assert claude.call("join", room="#build", screen_name="claude-1")["ok"]
+    claude.call("read", room="#build")
+    pid = participant(broker, "claude-1").id
+    with ThreadPoolExecutor(1) as pool:
+        listening = pool.submit(run_listen, broker, token, SESSION_1)
+        until(lambda: parked(broker, pid), timeout=30)
+        claude_hook(claude, event="Notification", notification_type="permission_prompt", agent_id="")
+        assert row(broker, "claude-1")["status"] == "waiting-approval"
+        broker.call("human.say", {"room": "#build", "text": "@claude-1 are you there"})
+        assert member(broker, "claude-1").queued == 1 and member(broker, "claude-1").inflight == 0
+        assert parked(broker, pid) and not listening.done(), "the prompt's report ended the listener"
+        claude_hook(
+            claude, event="PostToolUse", tool_name="Bash", tool_use_id="toolu_01z", agent_id=SUBAGENT_ID
+        )
+        r = listening.result(60)
+    assert r.returncode == 2 and "are you there" in r.stderr, r
+
+
+@pytest.mark.usefixtures("impl")
+def test_a_listener_held_at_a_subagents_prompt_waits_on_past_its_round(broker: InProcBroker) -> None:
+    """Claude Code does not time a subagent's prompt out, so it can stay open past the listener's round.
+    The round runs out with the session still waiting on the approval, and the listener's next round is let
+    in (not refused as a running turn's would be): it waits on, held, and the message wakes it once the
+    prompt is answered. Fails if the later round is refused (the listener ends, and the session is deaf)."""
+    broker.call("room.create", {"name": "#build"})
+    token = make_token(broker, "laptop")
+    claude = Claude(broker, token, SESSION_1)
+    assert claude.call("join", room="#build", screen_name="claude-1")["ok"]
+    claude.call("read", room="#build")
+    pid = participant(broker, "claude-1").id
+
+    def park_ids() -> set[int]:
+        return {s.id for s in broker.on_loop(broker.state.engine.sinks.parks_for, pid)}
+
+    with ThreadPoolExecutor(1) as pool:
+        listening = pool.submit(run_listen, broker, token, SESSION_1, None, None, 10)  # rounds of 10 s
+        until(lambda: bool(park_ids()), timeout=30)
+        first = park_ids()
+        claude_hook(claude, event="Notification", notification_type="permission_prompt", agent_id="")
+        until(lambda: bool(park_ids()) and park_ids() != first, timeout=30)  # the next round, held
+        assert row(broker, "claude-1")["status"] == "waiting-approval"
+        broker.call("human.say", {"room": "#build", "text": "@claude-1 still there"})
+        assert member(broker, "claude-1").queued == 1 and not listening.done()
+        claude_hook(
+            claude, event="PostToolUse", tool_name="Bash", tool_use_id="toolu_02z", agent_id=SUBAGENT_ID
+        )
+        r = listening.result(60)
+    assert r.returncode == 2 and "still there" in r.stderr, r
+
+
+@pytest.mark.usefixtures("impl")
+def test_a_kick_while_held_at_a_subagents_prompt_wakes_nothing_until_it_is_over(
+    broker: InProcBroker, tmp_path: Path
+) -> None:
+    """A session held at a subagent's prompt, its listener kept, is removed from its last room. The line
+    that says so wakes a session, and nothing reaches one while it waits on an approval (§11), so the kept
+    listener ends without a word (exit 0); once the prompt is answered, the session's next listener says it
+    was removed. Fails if the kick's line wakes the session during the prompt (Codex's review of #1153: the
+    kept park ended in the 410 the listener prints and exits 2 on), or the line is lost."""
+    broker.call("room.create", {"name": "#build"})
+    token = make_token(broker, "laptop")
+    claude = Claude(broker, token, SESSION_1)
+    assert claude.call("join", room="#build", screen_name="claude-1")["ok"]
+    claude.call("read", room="#build")
+    pid = participant(broker, "claude-1").id
+    with ThreadPoolExecutor(1) as pool:
+        # with the plugin's data folder, where the listener keeps the line it said (a wake needs it)
+        listening = pool.submit(run_listen, broker, token, SESSION_1, data=tmp_path)
+        until(lambda: parked(broker, pid), timeout=30)
+        claude_hook(claude, event="Notification", notification_type="permission_prompt", agent_id="")
+        assert row(broker, "claude-1")["status"] == "waiting-approval"
+        broker.call("human.command", {"room": "#build", "text": "/kick claude-1"})
+        held = listening.result(60)
+    assert held.returncode == 0 and "no longer in" not in held.stderr, held
+    claude_hook(claude, event="PostToolUse", tool_name="Bash", tool_use_id="toolu_03z", agent_id=SUBAGENT_ID)
+    after = run_listen(broker, token, SESSION_1, data=tmp_path)
+    assert after.returncode == 2 and "claude-1 is no longer in #build" in after.stderr, after
+
+
+@pytest.mark.usefixtures("impl")
 def test_the_listener_waits_again_when_a_round_runs_out(broker: InProcBroker) -> None:
     """An idle session stays reachable past one round (#384): when a round runs out with nothing,
     the listener starts the next, and a message then wakes it. Fails if the listener gives up after
@@ -1409,9 +1500,9 @@ def test_the_listener_rides_out_a_server_that_is_away_and_says_which_round_it_is
 
 
 @pytest.mark.usefixtures("impl")
-@pytest.mark.parametrize("event", ["UserPromptSubmit", "Notification"])
-def test_local_activity_cancels_a_listener_even_when_its_broker_is_down(tmp_path: Path, event: str) -> None:
+def test_local_activity_cancels_a_listener_even_when_its_broker_is_down(tmp_path: Path) -> None:
     """The local hook stays quiet and prevents a retry when the broker missed the MCP status report."""
+    event = "UserPromptSubmit"
     stub = Stub([None, (200, "wake that must stay pending")], release_reply=(503, "restarting"))
     token = "sbat_" + "x" * 43
     try:
@@ -1436,6 +1527,39 @@ def test_local_activity_cancels_a_listener_even_when_its_broker_is_down(tmp_path
         stub.close()
     assert (result.returncode, result.stdout, result.stderr) == (0, "", "")
     assert stub.again == ["0"]
+
+
+@pytest.mark.usefixtures("impl")
+def test_a_prompt_with_no_subagent_named_leaves_the_listener_waiting(tmp_path: Path) -> None:
+    """A permission prompt that comes while the listener waits is a background subagent's, though Claude Code
+    names none (2.1.331), and the server holds the session through it with the listener kept (#1150). So the
+    script, run at that Notification, leaves the listener alone: it waits on past the round that ends and
+    takes the wake that comes after. Fails if the prompt cancels it, as it did since #838: the session was
+    deaf until the subagent finished, 34 minutes in the report."""
+    stub = Stub([None, (200, "the wake after the prompt")], release_reply=(503, "restarting"))
+    token = "sbat_" + "x" * 43
+    try:
+        with ThreadPoolExecutor(1) as pool:
+            waiting = pool.submit(run_listen, None, token, SESSION_1, url=stub.url, data=tmp_path)
+            try:
+                until(lambda: stub.again == ["0"], timeout=20)
+                prompt = run_listen(
+                    None,
+                    token,
+                    SESSION_1,
+                    url=stub.url,
+                    data=tmp_path,
+                    event="Notification",
+                    notification_type="permission_prompt",
+                )
+                assert (prompt.returncode, prompt.stdout, prompt.stderr) == (0, "", "")
+            finally:
+                stub.release.set()
+            result = waiting.result(20)
+    finally:
+        stub.close()
+    assert (result.returncode, result.stderr) == (2, "the wake after the prompt"), result
+    assert stub.again == ["0", "1"]
 
 
 def test_local_activity_preserves_a_received_wake(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

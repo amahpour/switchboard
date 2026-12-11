@@ -97,12 +97,11 @@ function Field([string]$name) {
 $event = Field 'hook_event_name'
 $sid = Field 'session_id'
 if ($sid -cnotmatch '^[A-Za-z0-9_-]+\z') { exit 0 }
-# A prompt or approval can miss its MCP status report while the broker is down.
-if ($event -cin 'UserPromptSubmit', 'SessionEnd', 'Notification') {
-    if ($dir -and ($event -cne 'Notification' -or
-            ((Field 'notification_type') -ceq 'permission_prompt' -and -not (Field 'agent_id')))) {
-        Remove-Item -ErrorAction SilentlyContinue (Join-Path $dir "listening$n-$sid")
-    }
+# A prompt can miss its MCP status report while the broker is down. An approval prompt doesn't end the
+# listener: one that comes while it waits is a background subagent's, and the server holds the session
+# through it with this listener still waiting (docs/DESIGN.md section 49.9, #1150).
+if ($event -cin 'UserPromptSubmit', 'SessionEnd') {
+    if ($dir) { Remove-Item -ErrorAction SilentlyContinue (Join-Path $dir "listening$n-$sid") }
     exit 0
 }
 # Claude Code sets this to 0 for -p (observed with 2.1.307). A one-shot process waits for

@@ -48,19 +48,15 @@ field() {
 event=$(field hook_event_name)
 sid=$(field session_id)
 case $sid in '' | *[!A-Za-z0-9_-]*) exit 0 ;; esac
-# A new prompt or an approval can arrive while the broker is down and miss its
-# MCP status report. Invalidate the previous listener locally before it can repark.
+# A new prompt can arrive while the broker is down and miss its MCP status report. Invalidate the
+# previous listener locally before it can repark. An approval prompt doesn't: one that comes while the
+# listener waits is a background subagent's (an idle session has no turn to show one in), and the server
+# holds the session through it with this listener still waiting (docs/DESIGN.md §49.9, #1150).
 dir=${CLAUDE_PLUGIN_DATA:-${HOME:+$HOME/.cache/switchboard}}
 park_file=
 [ -z "$dir" ] || park_file="$dir/listening$n-$sid"
 case $event in
   UserPromptSubmit | SessionEnd) [ -z "$park_file" ] || rm -f "$park_file" 2>/dev/null; exit 0 ;;
-  Notification)
-    if [ "$(field notification_type)" = permission_prompt ] && [ -z "$(field agent_id)" ]; then
-      [ -z "$park_file" ] || rm -f "$park_file" 2>/dev/null
-    fi
-    exit 0
-    ;;
 esac
 # Claude Code sets this to 0 for -p (observed with 2.1.307). Its background hooks hold the
 # one-shot process open, including after Stop; it cannot receive another turn once it exits.

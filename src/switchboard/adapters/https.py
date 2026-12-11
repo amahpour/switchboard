@@ -266,6 +266,11 @@ class HttpsClaudeAdapter(Listening):
         # hook's event (which switchboard doesn't register, §11), when it puts the prompt up (#472)
         return ev.ev == "Notification" and ev.notification == APPROVAL_NOTIFICATION
 
+    def idle_prompt_is_a_subagents(self) -> bool:
+        # Claude Code sends a subagent's prompt with no agent_id, and its idle session is parked in the
+        # listener the subagent's prompt would otherwise end, with no Stop to start it again (#1150)
+        return True
+
 
 class HttpsCodexAdapter(CodexMembership, Listening):
     """Codex over HTTPS, keyed by thread. Its Stop hook's ``decision: block`` continues the turn

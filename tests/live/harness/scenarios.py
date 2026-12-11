@@ -20,8 +20,9 @@ import secrets
 import time
 from typing import Any
 
+from . import screens
 from .run import Run
-from .world import ROOM, poll
+from .world import ROOM, poll, wait_for
 
 
 def nonce() -> str:
@@ -153,6 +154,50 @@ def subagent(run: Run) -> None:
     run.release("sub2")
     run.wait_subagent_done()  # the subagent finishes and the session takes its turn
     record(run, "subagent", path=d["path"], seconds=latency(run, asked, answer), attempts=attempts)
+
+
+def subagent_prompt(run: Run) -> None:
+    """Claude Code (#1150): a background subagent's permission prompt does not leave the idle session deaf.
+    The session ended its turn and listens; the subagent runs a command that needs approval, and Claude Code
+    reports the prompt (with no subagent id) while the session is idle. The session shows waiting on the
+    approval; an @mention waits; the prompt is declined with Esc (never approved), the subagent's next
+    command ends, and the mention wakes the session through its listener while the subagent is still
+    working. Without the fix the report ended the listener and the mention waited for the subagent to end."""
+    assert run.joined, "the join scenario did not complete"
+    run.wait_settled()
+    (run.ws / "pb.go").touch()  # the command after the prompt ends at once: its report ends the hold
+    finished_before = run.finished_agents()  # an earlier subagent's end is already on the screen
+    attempts = 0
+    for attempts in range(1, 4):
+        run.type(run.subagent_prompt_task())
+        try:
+            run.wait(lambda: run.flag("pa.started"), 90, "the subagent's first held shell command to start")
+            break
+        except AssertionError:
+            if attempts == 3:
+                raise
+            run.wait_settled(60)
+    run.wait_settled(120)  # the session ended its turn, and listens
+    run.release("pa")  # the subagent goes on to the command that needs approval
+    # the prompt is left open (``wait_for``, not ``run.wait``, which would decline it) until it is reported
+    wait_for(
+        lambda: (run.member() or {}).get("status") == "waiting-approval",
+        90,
+        "the subagent's prompt to be reported",
+        on_fail=run.dump,
+    )
+    word = f"prompt-{nonce()}"
+    asked = run.mention(say_text(word))
+    assert screens.approval_open(run.harness, run.tmux.capture(run.session)), "the prompt closed by itself"
+    run.tmux.key(run.session, "Escape")  # declined, never approved
+    run.wait(lambda: run.flag("pc.started"), 90, "the subagent's command after the prompt to end")
+    answer = run.reply(word, after=asked, timeout=90)
+    assert not run.flag("pc.go"), "the subagent was released before the session answered"
+    d = delivery(run, asked)
+    assert d["path"] in run.wake_paths, (d["path"], "expected one of", sorted(run.wake_paths), d)
+    run.release("pc")
+    run.wait_subagent_done(flag="pc.done", finished_before=finished_before)
+    record(run, "subagent_prompt", path=d["path"], seconds=latency(run, asked, answer), attempts=attempts)
 
 
 # ------------------------------------------------------------------ quit, resume

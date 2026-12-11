@@ -313,31 +313,6 @@
               "notification_type": "${notification_type}"
             },
             "timeout": 2
-          },
-          {
-            "type": "command",
-            "command": "cd \"${CLAUDE_PLUGIN_ROOT}/bin\"; ./listen; exit $LASTEXITCODE",
-            "timeout": 2
-          }
-        ]
-      },
-      {
-        "matcher": "permission_prompt",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "cd \"${CLAUDE_PLUGIN_ROOT}/bin\"; ./listen 2; exit $LASTEXITCODE",
-            "timeout": 2
-          }
-        ]
-      },
-      {
-        "matcher": "permission_prompt",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "cd \"${CLAUDE_PLUGIN_ROOT}/bin\"; ./listen 3; exit $LASTEXITCODE",
-            "timeout": 2
           }
         ]
       }

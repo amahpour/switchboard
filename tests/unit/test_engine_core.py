@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from typing import Any
 
 import pytest
 from conftest import FakeClock
@@ -332,22 +333,122 @@ def test_a_message_waits_through_the_prompt_and_arrives_in_the_hook_that_clears_
     assert out is not None and out.kind == "context" and f"id={msg.id}" in out.text
 
 
-def test_a_prompt_in_an_idle_session_ends_its_listener_like_any_other_hook(w: World) -> None:
-    """An idle Claude Code is listening (a parked Stop hook). A permission prompt can open in it while a
-    background subagent works; the Notification is a hook of the session, so it ends the listener as every
-    hook does (§49.4), and nothing is delivered to the session while it waits. Fails if the park stays open
-    and a message could be pushed to a session whose person has a prompt open."""
-    p, _m = w.agent("bot", harness="claude", status="busy", hooks=True)
+def listening(w: World, p: Participant) -> int:
+    """The session ends its turn and its listener parks (Claude Code's Stop, §49.4): the park's sink id."""
     out = w.hook(p, "Stop", max_wait_s=900.0)
     assert out is not None and out.kind == "park" and out.sink_id is not None
     assert w.p(p).status == "idle"
-    prompt(w, p)
+    return int(out.sink_id)
+
+
+def filled(w: World, sink_id: int) -> list[dict[str, Any]]:
+    return [r for r in w.resolved(sink_id) if r.get("status") == "messages"]
+
+
+def held_then_idle(w: World) -> bool:
+    """The hold ended with the session idle (then the wake made it busy, ``stop:followup``), not busy."""
+    seen = [(e.data["frm"], e.data["to"], e.data["src"]) for e in w.store.recent_events(kinds=["status"])]
+    return ("waiting-approval", "idle", "hook:subagent") in seen
+
+
+def test_a_prompt_in_an_idle_session_keeps_its_listener_and_holds_what_comes(w: World) -> None:
+    """An idle Claude Code is listening (a parked Stop hook) while a background subagent works, and the
+    subagent puts a permission prompt up. Claude Code reports it with no subagent id, but an idle session has
+    no turn of its own to prompt in, so it is the subagent's (#1150). The session shows waiting-approval and
+    is delivered nothing while it lasts; its listener stays open, and when a tool finishes in the subagent
+    (the prompt was answered) the session is idle again and what waited wakes it through that listener.
+    Fails if the prompt ends the listener (the session is deaf until the subagent finishes, 34 minutes in
+    the report), if a message reaches it while the prompt is open, or if the hold's end leaves it busy."""
+    p, m = w.agent("bot", harness="claude", status="busy", hooks=True)
+    sink = listening(w, p)
+    assert prompt(w, p) is None
     assert w.p(p).status == "waiting-approval"
-    [res] = w.resolved(out.sink_id)
-    # the listener's round ends, as for any hook; the next Stop starts one
-    assert res["status"] == "cancelled"
-    w.human("anyone there? @bot", mentions=("bot",))
-    assert len([r for r in w.resolved() if r.get("status") == "messages"]) == 0
+    assert w.resolved(sink) == []  # the listener is still waiting
+    msg = w.human("anyone there? @bot", mentions=("bot",))
+    assert w.states(m)[msg.id] == "pending" and filled(w, sink) == []  # nothing while the prompt is open
+    w.actions += w.engine.subagent_tool_ran(w.p(p))
+    assert held_then_idle(w)
+    [res] = filled(w, sink)
+    assert f"id={msg.id}" in res["text"]
+
+
+def test_a_second_prompt_while_held_idle_keeps_the_listener(w: World) -> None:
+    """Two subagents, or one prompt reported twice: a prompt while the session is already held at one that
+    came while it was idle is still a subagent's. Fails if the second report ends the listener the first
+    one kept, or the hold's end then leaves the session busy."""
+    p, m = w.agent("bot", harness="claude", status="busy", hooks=True)
+    sink = listening(w, p)
+    prompt(w, p)
+    prompt(w, p)
+    assert w.resolved(sink) == [] and w.p(p).status == "waiting-approval"
+    msg = w.human("still there? @bot", mentions=("bot",))
+    w.actions += w.engine.subagent_tool_ran(w.p(p))
+    assert held_then_idle(w) and f"id={msg.id}" in filled(w, sink)[0]["text"]
+
+
+def test_a_later_round_of_a_held_listener_waits_on_with_the_hold_kept(w: World) -> None:
+    """A prompt can stay open longer than the listener's round (15 minutes, and Claude Code doesn't time a
+    subagent's prompt out). The round runs out, and the listener's next round comes back as a Stop marked
+    ``again``: it parks again, held, and the session stays waiting-approval, since the prompt is still open.
+    The hold's end then wakes it through the new park. Fails if that Stop ends the hold (a message would
+    reach the session while its person's prompt is open) or no park opens (the session goes deaf)."""
+    p, m = w.agent("bot", harness="claude", status="busy", hooks=True)
+    first = listening(w, p)
+    prompt(w, p)
+    w.actions += w.engine.sink_timeout(first)
+    msg = w.human("ping @bot", mentions=("bot",))
+    out = w.hook(p, "Stop", max_wait_s=900.0, again=True)
+    assert out is not None and out.kind == "park" and out.sink_id is not None
+    assert w.p(p).status == "waiting-approval" and w.states(m)[msg.id] == "pending"
+    assert filled(w, out.sink_id) == []
+    w.actions += w.engine.subagent_tool_ran(w.p(p))
+    assert held_then_idle(w) and f"id={msg.id}" in filled(w, out.sink_id)[0]["text"]
+
+
+@pytest.mark.parametrize(
+    ("event", "status"),
+    [("UserPromptSubmit", "busy"), ("PostToolUse", "busy"), ("Stop", "idle"), ("SessionEnd", "offline")],
+)
+def test_the_sessions_own_hook_ends_an_idle_hold_as_any_hold(w: World, event: str, status: str) -> None:
+    """Only the listener's own later round waits on through an idle hold. A hook of the session's own
+    thread (its person typed, a tool of its own ran, its own turn ended, it quit) ends the hold by the rule
+    of its event as before, and what the session does next is its own again: a prompt in a busy turn then
+    ends the hold at a subagent's tool with the session busy, not idle. Fails if an idle hold outlives the
+    session's own hook, or a later hold of a busy session is taken for an idle one."""
+    p, _m = w.agent("bot", harness="claude", status="busy", hooks=True)
+    listening(w, p)
+    prompt(w, p)
+    w.hook(p, event, **({"ok": True} if event == "PostToolUse" else {}))
+    assert w.p(p).status == status
+    if status == "busy":
+        prompt(w, p)
+        w.actions += w.engine.subagent_tool_ran(w.p(p))
+        assert w.p(p).status == "busy" and not held_then_idle(w)
+
+
+def test_an_idle_hold_ends_with_the_sessions_last_room(w: World) -> None:
+    """A session held at a subagent's prompt that loses its last room (a kick, a revoked token, the sweep of
+    sessions not connected) is held for nothing: no room waits for the hold's end. The engine forgets it,
+    as it forgets the session's lost Stop. Fails if the id stays in ``idle_holds`` for the broker's life
+    (Codex's review of #1153)."""
+    p, m = w.agent("bot", harness="claude", status="busy", hooks=True)
+    listening(w, p)
+    prompt(w, p)
+    assert w.engine.holds_idle(p.id)
+    w.store.end_membership(m.id, "kick", kicked=True)
+    w.actions += w.engine.on_membership_ended(m.id, "kick")
+    assert not w.engine.holds_idle(p.id) and p.id not in w.engine.idle_holds
+
+
+def test_codexs_prompt_still_ends_its_parked_stop(w: World) -> None:
+    """Keeping the listener through a prompt is for a harness that says an idle session's prompt can only be
+    a subagent's (Claude Code, #1150); Codex's report ends its parked Stop hook as every other hook does
+    (Devin has no parked Stop). Fails if the rule reaches a harness that never asked for it."""
+    p, _m = w.agent("a-codex", harness="codex", status="busy", hooks=True)
+    out = w.hook(p, "Stop", max_wait_s=900.0)
+    assert out is not None and out.kind == "park" and out.sink_id is not None
+    w.hook(p, "PermissionRequest")
+    assert w.resolved(out.sink_id) != [] and w.p(p).status == "waiting-approval"
 
 
 def test_a_tool_that_ran_in_a_subagent_ends_the_hold_and_changes_nothing_else(w: World) -> None:
