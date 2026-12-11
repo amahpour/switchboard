@@ -456,10 +456,14 @@ class AgentService:
         """Why the caller's session is in no room now, when something other than the session
         itself ended it (a kick, a closed room, a removed person): the line its listener wakes it
         with, once (§49.4), since nothing else reaches an idle session over HTTPS. None while it is
-        in a room, before it ever joined, or after it left or quit on its own."""
+        in a room, before it ever joined, or after it left or quit on its own; and while it waits on an
+        approval, which nothing is delivered to (§11): a listener kept through a subagent's prompt (#1150)
+        then ends without a word, and the session's next listener says it."""
         mc = conn.agent
         p = self.store.find_participant(mc.harness, self._session_key(mc, thread_id))
         if p is None or p.host != conn.host or self.store.participant_memberships(p.id):
+            return None
+        if p.status == "waiting-approval":
             return None
         m = self.store.last_ended_membership(p.id)
         if m is None or m.left_at is None or m.left_reason in ENDED_BY_ITSELF:

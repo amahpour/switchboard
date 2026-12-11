@@ -1408,6 +1408,7 @@ class Engine:
         m = self.store.get_membership(membership_id)
         if m is not None and not self.store.participant_memberships(m.participant_id):
             self.lost_stops.pop(m.participant_id, None)
+            self.idle_holds.discard(m.participant_id)  # no room left: nothing waits for the hold's end
         out: list[Action] = []
         status = "kicked" if reason == "kick" else "left"
         text = (

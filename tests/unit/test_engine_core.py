@@ -426,6 +426,20 @@ def test_the_sessions_own_hook_ends_an_idle_hold_as_any_hold(w: World, event: st
         assert w.p(p).status == "busy" and not held_then_idle(w)
 
 
+def test_an_idle_hold_ends_with_the_sessions_last_room(w: World) -> None:
+    """A session held at a subagent's prompt that loses its last room (a kick, a revoked token, the sweep of
+    sessions not connected) is held for nothing: no room waits for the hold's end. The engine forgets it,
+    as it forgets the session's lost Stop. Fails if the id stays in ``idle_holds`` for the broker's life
+    (Codex's review of #1153)."""
+    p, m = w.agent("bot", harness="claude", status="busy", hooks=True)
+    listening(w, p)
+    prompt(w, p)
+    assert w.engine.holds_idle(p.id)
+    w.store.end_membership(m.id, "kick", kicked=True)
+    w.actions += w.engine.on_membership_ended(m.id, "kick")
+    assert not w.engine.holds_idle(p.id) and p.id not in w.engine.idle_holds
+
+
 def test_codexs_prompt_still_ends_its_parked_stop(w: World) -> None:
     """Keeping the listener through a prompt is for a harness that says an idle session's prompt can only be
     a subagent's (Claude Code, #1150); Codex's report ends its parked Stop hook as every other hook does
