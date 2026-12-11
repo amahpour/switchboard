@@ -1,6 +1,6 @@
 {
   "name": "switchboard-https",
-  "version": "1.24.2",
+  "version": "1.24.3",
   "description": "Connect Cursor conversations to switchboard over HTTPS",
   "author": {"name": "switchboard"},
   "hooks": "./hooks/hooks.json",

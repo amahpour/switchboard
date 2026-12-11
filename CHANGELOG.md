@@ -2,6 +2,16 @@
 
 Notes for what's merged but not released yet are in [changes/](changes/README.md), one file per pull request. Each release gathers them into a section here.
 
+## 1.24.3 (2026-12-11)
+
+### Upgrading
+
+- **Claude Code signed in through the browser: updating the plugin from 1.24.0 or older asks you to sign in once more.** 1.24.1 changed the plugin's server address (#1124), and Claude Code files a browser sign-in under that address, so after the update it finds none: every new session shows switchboard as needing authentication (#1154). To keep the device's name, revoke its old sign-in in Settings → Agents first, then run `/mcp`, choose switchboard and Authenticate. A pasted agent token is not affected. The plugin's address is now pinned, so a later update won't do this again.
+
+### Fixed
+
+- **A background subagent's permission prompt no longer leaves an idle Claude Code session deaf.** When a session had ended its turn and a subagent it started hit a permission prompt, the prompt ended the session's listener, and room messages, mentions included, waited until the subagent finished (34 minutes in #1150). Now the listener keeps waiting through the prompt: the session shows "waiting for approval" and is given nothing while the prompt is open, and once the subagent's next tool finishes, what waited wakes it. It takes both halves of this release: the server's and the Claude Code plugin's.
+
 ## 1.24.2 (2026-12-09)
 
 ### Fixed

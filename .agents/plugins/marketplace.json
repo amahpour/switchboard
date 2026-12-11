@@ -10,7 +10,7 @@
         "source": "git-subdir",
         "url": "https://github.com/amahpour/switchboard.git",
         "path": "./plugins/codex",
-        "ref": "v1.24.2"
+        "ref": "v1.24.3"
       },
       "policy": {
         "installation": "AVAILABLE",
