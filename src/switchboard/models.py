@@ -955,6 +955,9 @@ class HookEvent:
     # a turn's end that was not a completed turn: Grok Build's StopCancelled and StopFailure, which the broker
     # reads as a Stop (``ev``) but which say the continued turn never ran its follow-up (§49.15)
     aborted: bool = False
+    # a later round of a listener that was already waiting (``X-Switchboard-Again``), which comes back as a
+    # Stop but ends no turn (§49.4); a session held at a prompt while idle waits on through one (#1150)
+    again: bool = False
 
     @property
     def ev(self) -> str:

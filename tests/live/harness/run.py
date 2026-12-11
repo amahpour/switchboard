@@ -235,6 +235,15 @@ class Run:
     def resume_prompt(self) -> str:
         return f"You are back. Reply with one word: back. Then answer messages in {ROOM} with the say tool."
 
+    def finished_agents(self) -> int:
+        """How many background subagents the screen shows as finished, where the harness prints that."""
+        return 0
+
+    def subagent_prompt_task(self) -> str:
+        """A background subagent whose second command needs approval, between held ones (``pa``, then ``pb``
+        and ``pc``): Claude Code's ``subagent_prompt`` scenario (#1150)."""
+        raise NotImplementedError
+
     def start_subagent(self) -> None:
         """Ask the session to run a held shell command in a background subagent (``sub.started`` appears when
         it is in flight)."""
@@ -307,9 +316,12 @@ class Run:
 
         return wait_for(poll, timeout, what, step=step, on_fail=self.dump)
 
-    def wait_subagent_done(self, timeout: float = 240) -> None:
-        """After ``release("sub2")``: the subagent has finished and the session has taken its turn."""
-        self.wait(lambda: self.flag("sub2.done"), timeout, "the subagent's last shell command to end")
+    def wait_subagent_done(
+        self, timeout: float = 240, flag: str = "sub2.done", finished_before: int | None = None
+    ) -> None:
+        """After its last release (``sub2``, or what ``flag`` names): the subagent has finished and the
+        session has taken its turn. ``finished_before`` is for a harness that counts finished subagents."""
+        self.wait(lambda: self.flag(flag), timeout, "the subagent's last shell command to end")
         self.wait_settled(timeout)
 
     # ------------------------------------------------------------ observing

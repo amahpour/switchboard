@@ -1,0 +1,3 @@
+### Fixed
+
+- **A background subagent's permission prompt no longer leaves an idle Claude Code session deaf.** When a session had ended its turn and a subagent it started hit a permission prompt, the prompt ended the session's listener, and room messages, mentions included, waited until the subagent finished (34 minutes in #1150). Now the listener keeps waiting through the prompt: the session shows "waiting for approval" and is given nothing while the prompt is open, and once the subagent's next tool finishes, what waited wakes it. It takes both halves of this release: the server's and the Claude Code plugin's.

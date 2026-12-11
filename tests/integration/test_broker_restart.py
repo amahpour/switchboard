@@ -290,7 +290,8 @@ async def test_sigterm_answers_wait_and_posts_queued_say(subproc_broker: Subproc
 @pytest.mark.parametrize("approval", ["none", "before", "after"])
 def test_listener_returns_after_restart_only_if_it_was_idle(broker: InProcBroker, approval: str) -> None:
     """An idle listener re-parks after restart. Approval reports on either side of the restart
-    prevent the old listener round from waking the session."""
+    prevent the old listener round from waking the session. A prompt reported while it waits leaves that
+    round parked, held (a background subagent's, #1150), so the restart ends it as it ends any."""
     broker.call("room.create", {"name": "#build"})
     claude, token = joined_claude(broker)
     pid = participant(broker, "claude-1").id
@@ -301,7 +302,7 @@ def test_listener_returns_after_restart_only_if_it_was_idle(broker: InProcBroker
             claude_hook(claude, event="Notification", notification_type="permission_prompt")
             assert participant(broker, "claude-1").status == "waiting-approval"
         broker.restart()
-        assert pending.result(5).status_code == (409 if approval == "before" else 503)
+        assert pending.result(5).status_code == 503
 
     if approval == "after":
         claude_hook(claude, event="Notification", notification_type="permission_prompt")

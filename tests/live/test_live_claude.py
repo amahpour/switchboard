@@ -50,13 +50,17 @@ def test_4_a_subagent_does_not_take_the_sessions_message(run: ClaudeRun) -> None
     scenarios.subagent(run)
 
 
-def test_5_quit_shows_offline(run: ClaudeRun) -> None:
+def test_5_a_subagents_prompt_does_not_leave_the_idle_session_deaf(run: ClaudeRun) -> None:
+    scenarios.subagent_prompt(run)
+
+
+def test_6_quit_shows_offline(run: ClaudeRun) -> None:
     scenarios.quit_offline(run)
 
 
-def test_6_resume_comes_back_and_is_woken_with_nothing_typed(run: ClaudeRun) -> None:
+def test_7_resume_comes_back_and_is_woken_with_nothing_typed(run: ClaudeRun) -> None:
     scenarios.resume(run)
 
 
-def test_7_a_revoked_token_ends_it(run: ClaudeRun) -> None:
+def test_8_a_revoked_token_ends_it(run: ClaudeRun) -> None:
     scenarios.revoked_token(run)

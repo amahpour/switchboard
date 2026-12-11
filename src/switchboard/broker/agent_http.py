@@ -1829,9 +1829,10 @@ class Listener:
         state = self.tools.state
         agents: Any = state.agents  # an HttpConn stands in for the socket's Conn
         conn = self.tools.conn_for(row, harness, plugin=_plugin_raw(scope))
+        again = _header(scope, AGAIN_HEADER) == "1"
         # OpenCode has already reported idle. Even a first round must not turn a busy or
         # approval-blocked session idle when its state changed between that report and this POST.
-        if harness == "opencode" or _header(scope, AGAIN_HEADER) == "1":
+        if harness == "opencode" or again:
             try:
                 p = agents.http_session(conn, sid)
             except ServiceError:
@@ -1851,6 +1852,8 @@ class Listener:
                     p, any(c.participant_id == p.id for c in state.engine.continues.values())
                 )
             )
+            # held at a prompt that came while it was idle (#1150), it is still idle underneath: it listens on
+            retry = retry or (again and p.status == "waiting-approval" and state.engine.holds_idle(p.id))
             if p.status in MOVED_ON and not retry:
                 why = MOVED_ON[p.status]
                 log.warning("listener refused for session %s: %s (status %s) (409)", sid, why, p.status)
@@ -1870,6 +1873,8 @@ class Listener:
         watch = asyncio.create_task(gone())
         try:
             params = {"sid": sid, "max_wait_s": min(max(wait, 0.0), WAIT_MAX_S), "t": state.clock.now()}
+            if again:
+                params["again"] = True  # the same listener's next round: it ends no turn (#1150)
             res = await agents.http_hook(conn, harness, "Stop", params)
         finally:
             watch.cancel()

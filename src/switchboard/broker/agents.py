@@ -1696,4 +1696,5 @@ def parse_hook_event(harness: str, event: str, p: dict[str, Any]) -> HookEvent:
         t=float(t) if isinstance(t, (int, float)) and not isinstance(t, bool) else None,
         max_wait_s=float(mw) if isinstance(mw, (int, float)) and not isinstance(mw, bool) else None,
         aborted=p.get("aborted") is True,
+        again=p.get("again") is True,
     )

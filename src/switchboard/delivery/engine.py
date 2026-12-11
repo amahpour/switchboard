@@ -121,6 +121,12 @@ class Engine:
         # session's next hook (#449). The adapter's reason is kept even with nothing pending, so
         # Members says why an idle session is deaf. Memory only: a restart ends every connection.
         self.lost_stops: dict[int, str] = {}  # participant_id -> why it is not listening
+        # Sessions held at an approval prompt that came while they were idle and listening (#1150): a
+        # background subagent's (Claude Code names none, §49.9). Their listener stays open through it,
+        # held like any session waiting on an approval, and the hold's end makes them idle again, not
+        # busy, so what waited reaches the listener. Memory only: a restart ends every listener, and the
+        # session's next hook settles its status.
+        self.idle_holds: set[int] = set()
         # /wake (#137): membership_id -> the newest message id the person's ask covers
         self.wake_now: dict[int, int] = {}
         self.parked_since: dict[int, float] = {}  # membership_id -> when this parked spell began
@@ -1276,7 +1282,15 @@ class Engine:
         cur = self.store.get_participant(p.id)
         if cur is None or cur.status != "waiting-approval":
             return []
-        return self.touch(cur) + self.set_status(cur, "busy", "hook:subagent")
+        # a prompt that came while the session was idle leaves it idle, still listening (#1150)
+        status = "idle" if p.id in self.idle_holds else "busy"
+        self.idle_holds.discard(p.id)
+        return self.touch(cur) + self.set_status(cur, status, "hook:subagent")
+
+    def holds_idle(self, participant_id: int) -> bool:
+        """Whether this session is held at a prompt that came while it was idle and listening (#1150): its
+        listener's later rounds still wait, held, instead of being refused as a turn's would be."""
+        return participant_id in self.idle_holds
 
     def close_conn_sinks(self, conn_id: int) -> list[Action]:
         out: list[Action] = []
@@ -1510,6 +1524,20 @@ class Engine:
         # ``adapter.starts_subagent`` taints a prompt, so only such a harness has one.
         tainted = bool(p.gen_tainted) or (gen is not None and gen in self.tainted_gens.get(p.id, {}))
         stale_sub = tainted and gen is not None and gen != p.gen
+        # An approval prompt while the session is idle is a background subagent's where the harness says
+        # so (#1150): the session's own listener stays open through it, held; and a later round of that
+        # listener, which comes back as a Stop, waits on with the hold kept.
+        held_idle = p.id in self.idle_holds and p.status == "waiting-approval"
+        idle_prompt = (
+            adapter.asks_approval(ev)
+            and adapter.idle_prompt_is_a_subagents()
+            and (p.status == "idle" or held_idle)  # a second prompt, while the first holds it idle
+        )
+        relisten = E == "Stop" and ev.again and held_idle
+        if idle_prompt:
+            self.idle_holds.add(p.id)
+        elif not relisten:
+            self.idle_holds.discard(p.id)  # any other hook of the session's own: it moved on
         if not stale_sub:
             # A parked stop hook of this session ends at any hook of it: a newer
             # stop parks anew, anything else means the conversation moved on (§9.4). Except
@@ -1517,7 +1545,7 @@ class Engine:
             # the listener, at the same time, so the listener's first round may already be
             # parked when the report arrives, and ending it left the session deaf. A park a
             # process that quit left behind ends with its connection (§49.4).
-            if E != "SessionStart":
+            if E != "SessionStart" and not idle_prompt:
                 out += self.release_parks(p.id, "superseded" if E == "Stop" else f"hook:{E}")
             # Devin: an interrupt sends no cancel, so the wait() the agent left behind
             # would swallow the next message; any other hook of the session ends it
@@ -1600,7 +1628,7 @@ class Engine:
         elif E in ("UserPromptSubmit", "PostToolUse", "PostToolUseFailure"):
             new = "busy"
         elif E in ("Stop", "Interrupt"):
-            if not tainted:
+            if not tainted and not relisten:
                 new, bump = "idle", p.status != "idle"
         elif E == "SessionEnd":
             if adapter.ends_session(ev):
@@ -1629,7 +1657,8 @@ class Engine:
             else:
                 hook_out, acts = self._claim_context(p, "hook_ups" if E == "UserPromptSubmit" else "hook_ctx")
                 out += acts
-        elif E == "Stop" and p.status != "waiting-approval":
+        elif E == "Stop" and (p.status != "waiting-approval" or relisten):
+            # held at an idle prompt, the park opens all the same: nothing reaches it while the hold lasts
             secs = adapter.park_s(p, ev)
             if secs is not None and self._unpaused_memberships(p.id):
                 # the hook long-polls; the evaluation at the end of this event may fill the

@@ -238,6 +238,13 @@ class Adapter:
         information for the room and nothing more: the reply to it is always empty (§7.3)."""
         return False
 
+    def idle_prompt_is_a_subagents(self) -> bool:
+        """True if an approval prompt this harness reports while the session is idle can only be a
+        background subagent's, so the session's listener stays open through it (§49.9, #1150): an idle
+        session has no turn of its own to put a prompt up in. False keeps the rule of every other hook,
+        which ends the listener."""
+        return False
+
     def ends_session(self, ev: HookEvent) -> bool:
         """True if this SessionEnd takes the session offline (§7.4). Claude's ``/clear``
         keeps the session, so its ``reason=clear`` doesn't."""
