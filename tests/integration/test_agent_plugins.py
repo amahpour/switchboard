@@ -371,6 +371,41 @@ def test_the_one_plugin_reaches_up_to_three_switchboards_and_hides_the_unused_on
     assert not (ROOT / "plugins" / "claude-second").exists()  # one plugin, not several
 
 
+# What each Claude plugin entry's browser sign-in is filed under, written out rather than built from the
+# constants above: Claude Code (2.1.331) keys an MCP server's OAuth sign-in by the server's name and a sha256
+# of its type, url and static headers, so a change to any of them signs out every machine that signed in
+# through the browser (#1154).
+SIGN_IN_KEYS = {
+    "switchboard": (
+        "http",
+        "${user_config.server_url}/mcp?via=plugin",
+        {"X-Switchboard-Token": "${user_config.token}"},
+    ),
+    "switchboard-2": (
+        "http",
+        "${SWITCHBOARD_URL_2:-${user_config.server_url}}/mcp?via=plugin",
+        {"X-Switchboard-Token": "${user_config.second_token}"},
+    ),
+    "switchboard-3": (
+        "http",
+        "${SWITCHBOARD_URL_3:-${user_config.server_url}}/mcp?via=plugin",
+        {"X-Switchboard-Token": "${user_config.third_token}"},
+    ),
+}
+
+
+def test_an_update_of_the_plugin_keeps_each_browser_sign_in() -> None:
+    """Claude Code files a browser sign-in under the MCP server's name and a hash of its ``type``, ``url``
+    and ``headers`` (``headersHelper`` and ``timeout`` are not part of it). #1124 moved the url to
+    ``?via=plugin``, and every machine that had signed in through the browser found no sign-in after the
+    update: it had to sign in again, and revoke its old sign-in first to keep the device's name (#1154). So
+    these three fields of each entry are pinned as they are since 1.24.1. Fails on any change to them: a new
+    header goes in the ``headersHelper``'s output, which the key leaves out, and a url that must change is a
+    release note saying so (plugins/REVIEW.md)."""
+    servers = load(CLAUDE_PLUGIN / ".mcp.json")["mcpServers"]
+    assert {name: (e["type"], e["url"], e["headers"]) for name, e in servers.items()} == SIGN_IN_KEYS
+
+
 def test_the_plugins_address_is_the_switchboards_mcp(broker: InProcBroker) -> None:
     """The plugin's entries are at ``/mcp?via=plugin`` (#1121), and the server must keep treating that address
     as ``/mcp``. Without a token it answers 401 with the same challenge, naming the protected-resource
