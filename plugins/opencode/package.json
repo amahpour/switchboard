@@ -1,6 +1,6 @@
 {
   "name": "switchboard-opencode",
-  "version": "1.24.2",
+  "version": "1.24.3",
   "private": true,
   "type": "module",
   "exports": "./index.ts"
