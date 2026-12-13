@@ -7,6 +7,7 @@ Inspector offers Remove. Desktop and phone, light and dark. Marker ``e2e``.
 
 from __future__ import annotations
 
+import re
 import secrets
 import shutil
 from collections.abc import Iterator
@@ -137,3 +138,41 @@ def test_a_connected_agent_has_no_remove_button_and_the_admin_sets_the_days(ui: 
     days.fill("3")
     page.click("#settings-nc-save")
     expect(page.locator("#settings-nc-status")).to_have_text("Saved.")
+
+
+def test_the_days_take_no_input_until_the_saved_value_arrives(ui: UI) -> None:
+    """Until the broker says how many days are saved, the days box and the never checkbox are empty and
+    disabled, then they take input. Before, the box showed 3 and took input at once, and the answer, landing
+    later, overwrote what was typed (#1162, the race #1160 fixed in Files). Fails if a field takes input
+    while the answer is held."""
+    page = ui.open()
+    held: list[Any] = []
+
+    def hold(route: Any) -> None:
+        if route.request.method == "GET":
+            held.append(route)
+        else:
+            route.continue_()
+
+    setting = re.compile(r"/api/settings/not-connected$")
+    page.route(setting, hold)
+    days = page.locator("#settings-nc-days")
+    never = page.locator("#settings-nc-never")
+    try:
+        with page.expect_request(lambda r: r.method == "GET" and setting.search(r.url) is not None):
+            page.click("#me-settings")
+            page.click("#settings-tab-agents")  # a desktop page: Settings shows its tabs
+        expect(days).to_be_disabled()
+        expect(days).to_have_value("")
+        expect(never).to_be_disabled()
+        for route in held:
+            route.continue_()  # the answer lands now
+        held.clear()
+    finally:
+        # released on every path, so a failed check never leaves a request held or a handler on the page
+        for route in held:
+            route.continue_()
+        page.unroute(setting, hold)
+    expect(never).to_be_enabled()
+    expect(days).to_be_enabled()
+    expect(days).to_have_value("3")

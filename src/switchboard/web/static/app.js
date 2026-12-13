@@ -5800,11 +5800,14 @@
     days.id = 'settings-nc-days';
     days.min = '1';
     days.max = '365';
-    days.value = '3';
+    // Empty and disabled, with the checkbox, until the broker says what is saved: the answer, landing
+    // later, overwrote what had been typed, and a Save before it sent the default (#1162, as #1160).
+    days.disabled = true;
     const neverRow = el('label', 'check-row');
     const never = el('input');
     never.type = 'checkbox';
     never.id = 'settings-nc-never';
+    never.disabled = true;
     neverRow.append(never, el('span', null, 'Never remove them on a schedule'));
     const status = el('p', 'fine');
     status.id = 'settings-nc-status';
@@ -5814,8 +5817,10 @@
     panel.append(row, neverRow, status, save);
     function apply(n) {
       never.checked = n === 0;
+      never.disabled = false;
       days.disabled = n === 0;
       if (n !== 0) days.value = String(n);
+      else if (!days.value) days.value = '3';  // what unticking never starts from, as before
     }
     never.addEventListener('change', function () { days.disabled = never.checked; status.textContent = ''; });
     days.addEventListener('input', function () { status.textContent = ''; });
