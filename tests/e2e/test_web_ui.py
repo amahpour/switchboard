@@ -1580,6 +1580,33 @@ def test_members_shows_each_claim_holder_and_expiry(ui: UI) -> None:
         expect(page.locator("#buddy-list .m-claim")).to_have_count(0)
 
 
+def test_a_claim_card_counts_down_and_its_focused_link_keeps_the_focus(ui: UI) -> None:
+    """A claim card's time left moves on once a minute, rewritten in place: a link in its note that has the
+    keyboard focus keeps it. Before, the minute tick redrew all of Members, the focused link was replaced
+    and the focus fell to the page (#1164's review). The page's clock is Playwright's, so a minute passes
+    when the test says. Fails if the words don't move on or the link loses the focus."""
+    room = "e2e-claim-tick"
+    ui.world.create_room("#" + room)
+    ui.world.add_agents("#" + room, ("claude-1",))
+    note = "review https://example.com/pr/7"
+    assert ui.world.agent_call("#" + room, "claude-1", "claim", key="pr-7", ttl=3600, note=note)["ok"]
+    page = ui.context().new_page()
+    page.clock.install()
+    page.goto(ui.world.broker.login_url())
+    expect(page.locator("#st-conn")).to_have_text("Connected")
+    open_room(page, room)
+    card = page.locator('#buddy-list .member[data-name="claude-1"] .m-claim')
+    left = card.locator(".m-claim-left")
+    expect(left).to_have_text("59 min left")
+    link = card.locator(".m-claim-note a")
+    expect(link).to_have_attribute("href", "https://example.com/pr/7")
+    link.focus()
+    expect(link).to_be_focused()
+    page.clock.run_for(60_000)
+    expect(left).to_have_text("58 min left")
+    expect(link).to_be_focused()
+
+
 def test_inspector_shows_the_member_detail(ui: UI) -> None:
     page = ui.open()
     with page.expect_response(lambda r: r.url.endswith("/api/rooms/build/members/bench")) as got:

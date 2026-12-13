@@ -1907,8 +1907,23 @@
     return c._deadline;
   }
 
+  // A claim card's time left is words, so a minute tick rewrites them, and only them, in place: a focused link
+  // in a note, the scroll and the Board strip stay as they were (renderBuddies still drops a claim at its
+  // deadline). It runs while Members holds a card, shown or not, so the words are right when the pane is
+  // shown again, and stops when none is left.
   const CLAIM_TICK_MS = 60000;
-  let claimCardsShown = 0;  // the cards the last renderBuddies drew
+  let claimLefts = [];  // [node, claim] for each card the last renderBuddies drew
+  let claimTickTimer = null;
+
+  function claimTick() {
+    claimTickTimer = null;
+    for (const [node, c] of claimLefts) node.textContent = claimLeft(c);
+    scheduleClaimTick();
+  }
+
+  function scheduleClaimTick() {
+    if (claimTickTimer === null && claimLefts.length) claimTickTimer = setTimeout(claimTick, CLAIM_TICK_MS);
+  }
 
   function claimLeft(c) {
     const md = window.SBMarkdown;
@@ -1967,9 +1982,10 @@
         note.append(noteNodes(c.note));
         card.append(note);
       }
-      card.append(el('span', 'm-claim-left', claimLeft(c)));
+      const left = el('span', 'm-claim-left', claimLeft(c));
+      claimLefts.push([left, c]);
+      card.append(left);
       main.append(card);
-      claimCardsShown += 1;
     }
     if (m.away) main.append(el('span', 'm-away', 'Away: ' + m.away));
     if (m.tier === 'cloud' && m.routine && m.routine.broken) {
@@ -1992,7 +2008,7 @@
   function renderBuddies() {
     if (state.statusTimer) clearTimeout(state.statusTimer);
     state.statusTimer = null;
-    claimCardsShown = 0;
+    claimLefts = [];
     const me = $('buddy-me');
     me.replaceChildren();
     if (state.me) {
@@ -2053,11 +2069,10 @@
       return (m.claims || []).map(claimDeadline).filter(function (d) { return d > performance.now(); })
         .map(function (d) { return d - performance.now(); });
     });
-    // the claim cards' time left is words, so it is redrawn once a minute, and only while a card is on screen
-    const tick = claimCardsShown ? [CLAIM_TICK_MS] : [];
     if (nextStatus.length || nextClaims.length) {
-      state.statusTimer = setTimeout(renderBuddies, Math.max(1, Math.ceil(Math.min(...nextStatus, ...nextClaims, ...tick))));
+      state.statusTimer = setTimeout(renderBuddies, Math.max(1, Math.ceil(Math.min(...nextStatus, ...nextClaims))));
     }
+    scheduleClaimTick();
     refocus(list, focused);
     renderClaimBoard();
     const bypass = members.some(function (m) { return m.approval_mode === 'bypass'; });
