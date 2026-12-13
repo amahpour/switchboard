@@ -6485,6 +6485,9 @@
     status.setAttribute('role', 'status');
     const add = btn('btn', 'Add a rule');
     add.id = 'settings-links-add';
+    // off until the saved rules arrive: their fill() removes every row, so a row added before then was
+    // wiped (#1165, as #1160 and #1162); a failed GET leaves it off, with the error shown
+    let loaded = false;
     const save = btn('btn-primary', 'Save');
     save.id = 'settings-links-save';
     let bar = null;
@@ -6497,7 +6500,7 @@
     let max = 8;
     function rows() { return Array.from(list.querySelectorAll('.settings-link-row')); }
     function refresh() {
-      add.disabled = rows().length >= max;
+      add.disabled = !loaded || rows().length >= max;
       const none = list.querySelector('.settings-links-none');
       if (rows().length && none) none.remove();
       else if (!rows().length && !none) list.append(el('p', 'fine settings-links-none', 'No rules yet: nothing in a message becomes a link.'));
@@ -6548,6 +6551,7 @@
     add.addEventListener('click', function () { addRow(null).focus(); status.textContent = ''; changed(); });
     api('GET', '/api/settings/links').then(function (res) {
       max = res.max || 8;
+      loaded = true;
       fill(res.rules || []);
       if (bar) bar.saved();
     }, function (e) {
