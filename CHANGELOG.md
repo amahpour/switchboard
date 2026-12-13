@@ -2,6 +2,18 @@
 
 Notes for what's merged but not released yet are in [changes/](changes/README.md), one file per pull request. Each release gathers them into a section here.
 
+## 1.25.0 (2026-12-13)
+
+### Changed
+
+- **Members shows each claim as a card under its holder.** It has the key, the note and the time left ("45 min left"); hover it for the clock time. It was one blue line of text.
+
+### Fixed
+
+- **Settings → Files always asks before keeping files for fewer days.** The box showed 30 days and took input before the page knew what was saved, so a quick Save could skip the question, and a slow answer could overwrite what you had typed. The box now stays empty and disabled until the saved number arrives.
+- **Settings → Links keeps a rule you add right away.** "Add a rule" worked before the page knew which rules were saved, and their answer, landing later, removed the new row. The button now waits for the saved rules.
+- **Settings → Agents keeps the number of days you type for agents that are not connected.** The box showed 3 days and took input before the page knew what was saved, so a slow answer could overwrite what you had typed. The box now stays empty and disabled until the saved number arrives.
+
 ## 1.24.3 (2026-12-11)
 
 ### Upgrading
