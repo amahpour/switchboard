@@ -5813,11 +5813,13 @@
     status.id = 'settings-nc-status';
     const save = btn('btn btn-primary', 'Save');
     save.id = 'settings-nc-save';
+    save.disabled = true;  // with the fields: an empty box read as 0 and saved never (#1162)
     row.append(label, days, el('span', null, 'days'));
     panel.append(row, neverRow, status, save);
     function apply(n) {
       never.checked = n === 0;
       never.disabled = false;
+      save.disabled = false;
       days.disabled = n === 0;
       if (n !== 0) days.value = String(n);
       else if (!days.value) days.value = '3';  // what unticking never starts from, as before
@@ -5829,7 +5831,8 @@
       status.classList.add('bad');
     });
     save.addEventListener('click', async function () {
-      const next = never.checked ? 0 : Number(days.value);
+      // an empty box is no number, not 0: Number('') is 0, which is never
+      const next = never.checked ? 0 : (days.value.trim() === '' ? NaN : Number(days.value));
       if (next !== 0 && (!Number.isInteger(next) || next < 1 || next > 365)) {
         status.textContent = 'Choose 1 to 365 days, or never.';
         status.classList.add('bad');

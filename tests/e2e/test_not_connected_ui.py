@@ -141,10 +141,11 @@ def test_a_connected_agent_has_no_remove_button_and_the_admin_sets_the_days(ui: 
 
 
 def test_the_days_take_no_input_until_the_saved_value_arrives(ui: UI) -> None:
-    """Until the broker says how many days are saved, the days box and the never checkbox are empty and
-    disabled, then they take input. Before, the box showed 3 and took input at once, and the answer, landing
-    later, overwrote what was typed (#1162, the race #1160 fixed in Files). Fails if a field takes input
-    while the answer is held."""
+    """Until the broker says how many days are saved, the days box, the never checkbox and Save are disabled,
+    the box empty, then they take input. Before, the box showed 3 and took input at once, and the answer,
+    landing later, overwrote what was typed (#1162, the race #1160 fixed in Files). An empty box is refused,
+    never saved as 0 (never). Fails if anything takes input while the answer is held, or an empty box
+    saves."""
     page = ui.open()
     held: list[Any] = []
 
@@ -158,6 +159,7 @@ def test_the_days_take_no_input_until_the_saved_value_arrives(ui: UI) -> None:
     page.route(setting, hold)
     days = page.locator("#settings-nc-days")
     never = page.locator("#settings-nc-never")
+    save = page.locator("#settings-nc-save")
     try:
         with page.expect_request(lambda r: r.method == "GET" and setting.search(r.url) is not None):
             page.click("#me-settings")
@@ -165,6 +167,7 @@ def test_the_days_take_no_input_until_the_saved_value_arrives(ui: UI) -> None:
         expect(days).to_be_disabled()
         expect(days).to_have_value("")
         expect(never).to_be_disabled()
+        expect(save).to_be_disabled()  # a Save now would send the empty box as 0: never
         for route in held:
             route.continue_()  # the answer lands now
         held.clear()
@@ -175,4 +178,9 @@ def test_the_days_take_no_input_until_the_saved_value_arrives(ui: UI) -> None:
         page.unroute(setting, hold)
     expect(never).to_be_enabled()
     expect(days).to_be_enabled()
+    expect(save).to_be_enabled()
     expect(days).to_have_value("3")
+    days.fill("")  # an emptied box is refused, not saved as never
+    save.click()
+    expect(page.locator("#settings-nc-status")).to_contain_text("Choose 1 to 365")
+    expect(never).not_to_be_checked()
