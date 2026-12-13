@@ -10,8 +10,52 @@ runs:
   using: composite
   steps:
     - uses: ./.github/actions/setup-uv-python
+    # #1158: Docker Hub's token service answered 500 and 504 for 47 minutes and three runs failed on one pull
+    # each. Pull what the tests use now, with retries, so a test never pulls on first use. Each reference is
+    # read from where it is pinned (the test's CADDY, the chart's Litestream image), never copied here.
+    - name: Pull the Docker Hub images the tests use (retried)
+      shell: bash
+      run: |
+        refs=(
+          "$(sed -n 's/^CADDY = "\(.*\)"$/\1/p' tests/image/test_image.py)"
+          "$(sed -n 's/^    image: \(litestream\/litestream:.*\)$/\1/p' deploy/helm/switchboard/values.yaml)"
+        )
+        for ref in "${refs[@]}"; do
+          [ -n "$ref" ] || { echo "::error::no image reference found for a pinned Docker Hub image"; exit 1; }
+          wait=10
+          for try in 1 2 3 4 5; do
+            docker pull "$ref" && continue 2
+            [ "$try" -lt 5 ] || break
+            echo "pull of $ref failed (try $try of 5); waiting ${wait}s"
+            sleep "$wait"
+            wait=$((wait * 2))
+          done
+          echo "::error::download failed: $ref could not be pulled from Docker Hub (an outage, not a test failure); re-run the job later"
+          exit 1
+        done
     - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+    # The docker-container driver has BuildKit resolve `docker/dockerfile:1` and the base images itself, so
+    # pulling them into the runner's Docker would not help the build: it gets one retry after a wait instead.
     - name: Build the image (linux/amd64, into the runner's Docker)
+      id: build
+      continue-on-error: true
+      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+      with:
+        context: .
+        file: deploy/image/Dockerfile
+        build-args: BUILD_COMMIT=${{ github.sha }}
+        load: true
+        tags: switchboard:ci
+        cache-from: type=gha,scope=image
+        cache-to: type=gha,scope=image,mode=max
+    - name: Wait before the build's one retry
+      if: steps.build.outcome == 'failure'
+      shell: bash
+      run: |
+        echo "::warning::the image build failed (Docker Hub or the registry may be degraded); retrying once in 60s"
+        sleep 60
+    - name: Build the image, second try
+      if: steps.build.outcome == 'failure'
       uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
       with:
         context: .
@@ -38,7 +82,7 @@ runs:
         ref: 7394ce0dd2a80935aded936b09fa12cbb3cb8096  # RELEASE.2025-08-13T08-35-41Z
         path: .cache/mc-src
         persist-credentials: false
-    - name: Build test-only MinIO and provision Litestream
+    - name: Build test-only MinIO
       shell: bash
       env:
         GOTOOLCHAIN: go1.24.2
@@ -48,4 +92,3 @@ runs:
         (cd .cache/minio-src && go build -mod=readonly -p 2 -trimpath -o ../minio-bin/minio .)
         (cd .cache/mc-src && go build -mod=readonly -p 2 -trimpath -o ../minio-bin/mc .)
         docker build -f tests/image/Dockerfile.minio -t switchboard:litestream-minio .cache/minio-bin
-        docker pull litestream/litestream:0.5.18@sha256:513bff62a88fc0c86c73d27333c41c54c89fe890a7c32a551600adff9309b11b
