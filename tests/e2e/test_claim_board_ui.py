@@ -9,6 +9,7 @@ Marker ``e2e``.
 
 from __future__ import annotations
 
+import re
 import shutil
 from collections.abc import Iterator
 from typing import Any
@@ -111,10 +112,11 @@ def test_the_board_shows_a_note_follows_its_link_and_drops_the_claim_when_it_exp
         # The phone's Members sheet covers the board with the scrim, so open it after the board.
         if phone:
             page.click("#buddy-toggle")
-        holder = page.locator('#buddy-list .member[data-name="claude-1"] .m-claim-entry')
-        expect(holder).to_contain_text("build")
-        expect(holder).to_contain_text("Expires")
-        expect(holder.locator("a.md-link")).to_have_attribute("href", "https://example.com/pr/56")
+        card = page.locator('#buddy-list .member[data-name="claude-1"] .m-claim')
+        expect(card.locator(".m-claim-key")).to_have_text("build")
+        expect(card).to_have_attribute("title", re.compile(r"^Expires "))
+        expect(card.locator(".m-claim-left")).to_contain_text("left")
+        expect(card.locator(".m-claim-note a.md-link")).to_have_attribute("href", "https://example.com/pr/56")
         no_horizontal_scroll(page)
 
     light.bring_to_front()
@@ -145,5 +147,5 @@ def test_the_board_shows_a_note_follows_its_link_and_drops_the_claim_when_it_exp
     light.locator("#claim-board-toggle").click()
     for page in pages:
         expect(page.locator("#claim-board")).to_be_hidden()
-        expect(page.locator("#buddy-list .m-claim-entry")).to_have_count(0)
+        expect(page.locator("#buddy-list .m-claim")).to_have_count(0)
     expect(light.locator("#input")).to_be_focused()

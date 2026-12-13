@@ -1907,6 +1907,30 @@
     return c._deadline;
   }
 
+  // A claim card's time left is words, so a minute tick rewrites them, and only them, in place: a focused link
+  // in a note, the scroll and the Board strip stay as they were (renderBuddies still drops a claim at its
+  // deadline). It runs while Members holds a card, shown or not, so the words are right when the pane is
+  // shown again, and stops when none is left.
+  const CLAIM_TICK_MS = 60000;
+  let claimLefts = [];  // [node, claim] for each card the last renderBuddies drew
+  let claimTickTimer = null;
+
+  function claimTick() {
+    claimTickTimer = null;
+    for (const [node, c] of claimLefts) node.textContent = claimLeft(c);
+    scheduleClaimTick();
+  }
+
+  function scheduleClaimTick() {
+    if (claimTickTimer === null && claimLefts.length) claimTickTimer = setTimeout(claimTick, CLAIM_TICK_MS);
+  }
+
+  function claimLeft(c) {
+    const md = window.SBMarkdown;
+    const s = (claimDeadline(c) - performance.now()) / 1000;
+    return md && md.timeLeft ? md.timeLeft(s) : '';
+  }
+
   function memberRow(m) {
     const li = el('li', 'member' + (notConnected(m) ? ' nc' : ''));
     li.dataset.name = m.name;
@@ -1949,14 +1973,19 @@
     for (const c of m.claims || []) {
       if (!Number.isFinite(claimDeadline(c)) || claimDeadline(c) <= performance.now()) continue;
       const until = new Date(c.expires_at * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-      const entry = el('span', 'm-claim-entry');
-      entry.append(document.createTextNode('Claim: ' + c.key));
+      // a card under its holder (#1159): the key, the note (peer text, links built by noteNodes), the time left
+      const card = el('span', 'm-claim');
+      card.title = 'Expires ' + until;
+      card.append(el('span', 'm-claim-key', c.key));
       if (c.note) {
-        entry.append(document.createTextNode(' · '));
-        entry.append(noteNodes(c.note));
+        const note = el('span', 'm-claim-note');
+        note.append(noteNodes(c.note));
+        card.append(note);
       }
-      entry.append(document.createTextNode(' · Expires ' + until));
-      main.append(entry);
+      const left = el('span', 'm-claim-left', claimLeft(c));
+      claimLefts.push([left, c]);
+      card.append(left);
+      main.append(card);
     }
     if (m.away) main.append(el('span', 'm-away', 'Away: ' + m.away));
     if (m.tier === 'cloud' && m.routine && m.routine.broken) {
@@ -1979,6 +2008,7 @@
   function renderBuddies() {
     if (state.statusTimer) clearTimeout(state.statusTimer);
     state.statusTimer = null;
+    claimLefts = [];
     const me = $('buddy-me');
     me.replaceChildren();
     if (state.me) {
@@ -2042,6 +2072,7 @@
     if (nextStatus.length || nextClaims.length) {
       state.statusTimer = setTimeout(renderBuddies, Math.max(1, Math.ceil(Math.min(...nextStatus, ...nextClaims))));
     }
+    scheduleClaimTick();
     refocus(list, focused);
     renderClaimBoard();
     const bypass = members.some(function (m) { return m.approval_mode === 'bypass'; });
