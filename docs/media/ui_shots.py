@@ -960,9 +960,10 @@ def shoot_claims(browser: Any, out: Path, world: Any) -> None:
                 tab.click()
                 if theme == "phone-light":
                     page.click("#buddy-toggle")
-                mark = page.locator('#buddy-list .member[data-name="claude-1"] .m-claim-entry')
+                mark = page.locator('#buddy-list .member[data-name="claude-1"] .m-claim')
                 if stage == "after":
-                    expect(mark).to_contain_text("Claim: build · Expires")
+                    expect(mark).to_contain_text("build")
+                    expect(mark).to_have_attribute("title", re.compile(r"^Expires "))
                 else:
                     expect(mark).to_have_count(0)
                 settle(page)
@@ -3822,9 +3823,11 @@ def shoot_claim_board(browser: Any, out: Path, world: Any) -> None:
                 )
                 page.click("#buddy-toggle")  # Members is a sheet on a phone, over the Board
                 expect(page.locator("#app")).to_have_class(re.compile(r"\bsheet-open\b"))
-            claim = page.locator('#buddy-list .member[data-name="claude-1"] .m-claim-entry')
+            claim = page.locator('#buddy-list .member[data-name="claude-1"] .m-claim')
             expect(claim).to_contain_text("review")
-            expect(claim.locator("a.md-link")).to_have_attribute("href", "https://example.com/pr/56")
+            expect(claim.locator(".m-claim-note a.md-link")).to_have_attribute(
+                "href", "https://example.com/pr/56"
+            )
             page.mouse.move(0, 0)
             settle(page)  # a phone's sheet is still sliding up: measure it where it stops
             # the pane, or on a phone the sheet: not the dimmed page behind it

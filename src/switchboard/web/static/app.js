@@ -1907,6 +1907,15 @@
     return c._deadline;
   }
 
+  const CLAIM_TICK_MS = 60000;
+  let claimCardsShown = 0;  // the cards the last renderBuddies drew
+
+  function claimLeft(c) {
+    const md = window.SBMarkdown;
+    const s = (claimDeadline(c) - performance.now()) / 1000;
+    return md && md.timeLeft ? md.timeLeft(s) : '';
+  }
+
   function memberRow(m) {
     const li = el('li', 'member' + (notConnected(m) ? ' nc' : ''));
     li.dataset.name = m.name;
@@ -1949,14 +1958,18 @@
     for (const c of m.claims || []) {
       if (!Number.isFinite(claimDeadline(c)) || claimDeadline(c) <= performance.now()) continue;
       const until = new Date(c.expires_at * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-      const entry = el('span', 'm-claim-entry');
-      entry.append(document.createTextNode('Claim: ' + c.key));
+      // a card under its holder (#1159): the key, the note (peer text, links built by noteNodes), the time left
+      const card = el('span', 'm-claim');
+      card.title = 'Expires ' + until;
+      card.append(el('span', 'm-claim-key', c.key));
       if (c.note) {
-        entry.append(document.createTextNode(' · '));
-        entry.append(noteNodes(c.note));
+        const note = el('span', 'm-claim-note');
+        note.append(noteNodes(c.note));
+        card.append(note);
       }
-      entry.append(document.createTextNode(' · Expires ' + until));
-      main.append(entry);
+      card.append(el('span', 'm-claim-left', claimLeft(c)));
+      main.append(card);
+      claimCardsShown += 1;
     }
     if (m.away) main.append(el('span', 'm-away', 'Away: ' + m.away));
     if (m.tier === 'cloud' && m.routine && m.routine.broken) {
@@ -1979,6 +1992,7 @@
   function renderBuddies() {
     if (state.statusTimer) clearTimeout(state.statusTimer);
     state.statusTimer = null;
+    claimCardsShown = 0;
     const me = $('buddy-me');
     me.replaceChildren();
     if (state.me) {
@@ -2039,8 +2053,10 @@
       return (m.claims || []).map(claimDeadline).filter(function (d) { return d > performance.now(); })
         .map(function (d) { return d - performance.now(); });
     });
+    // the claim cards' time left is words, so it is redrawn once a minute, and only while a card is on screen
+    const tick = claimCardsShown ? [CLAIM_TICK_MS] : [];
     if (nextStatus.length || nextClaims.length) {
-      state.statusTimer = setTimeout(renderBuddies, Math.max(1, Math.ceil(Math.min(...nextStatus, ...nextClaims))));
+      state.statusTimer = setTimeout(renderBuddies, Math.max(1, Math.ceil(Math.min(...nextStatus, ...nextClaims, ...tick))));
     }
     refocus(list, focused);
     renderClaimBoard();

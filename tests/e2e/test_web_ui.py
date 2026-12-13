@@ -1537,7 +1537,7 @@ def test_members_shows_each_claim_holder_and_expiry(ui: UI) -> None:
     ui.world.create_room("#" + room)
     ui.world.add_agents("#" + room, ("claude-1", "codex-1"))
     live = ui.open(room=room, color_scheme="light")
-    expect(live.locator("#buddy-list .m-claim-entry")).to_have_count(0)
+    expect(live.locator("#buddy-list .m-claim")).to_have_count(0)
     wait_for(
         lambda: ui.world.broker.on_loop(
             lambda: any(
@@ -1557,9 +1557,11 @@ def test_members_shows_each_claim_holder_and_expiry(ui: UI) -> None:
         if page.viewport_size and page.viewport_size["width"] < 760:
             page.click("#buddy-toggle")
         holder = page.locator('#buddy-list .member[data-name="claude-1"]')
-        expect(holder.locator(".m-claim-entry")).to_contain_text("build")
-        expect(holder.locator(".m-claim-entry")).to_contain_text("Expires")
-        expect(page.locator('#buddy-list .member[data-name="codex-1"] .m-claim-entry')).to_have_count(0)
+        card = holder.locator(".m-claim")
+        expect(card.locator(".m-claim-key")).to_have_text("build")
+        expect(card).to_have_attribute("title", re.compile(r"^Expires "))
+        expect(card.locator(".m-claim-left")).to_have_text(re.compile(r"^(59 min|1 h) left$"))
+        expect(page.locator('#buddy-list .member[data-name="codex-1"] .m-claim')).to_have_count(0)
         no_horizontal_scroll(page)
     wait_for(
         lambda: (
@@ -1575,7 +1577,7 @@ def test_members_shows_each_claim_holder_and_expiry(ui: UI) -> None:
     )
     assert ui.world.agent_call("#" + room, "claude-1", "claim", key="build", ttl=0)["released"]
     for page in pages:
-        expect(page.locator("#buddy-list .m-claim-entry")).to_have_count(0)
+        expect(page.locator("#buddy-list .m-claim")).to_have_count(0)
 
 
 def test_inspector_shows_the_member_detail(ui: UI) -> None:

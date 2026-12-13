@@ -943,3 +943,26 @@ def test_a_size_of_digits_is_shown_with_a_unit() -> None:
     ):
         tree = render(f"artifact: a.txt | {raw} | /tmp/a.txt")
         assert by_cls(tree, "md-artifact-size")[0]["text"] == shown, raw
+
+
+# ------------------------------------------------------------------ timeLeft
+
+
+@pytest.mark.parametrize(
+    ("seconds", "words"),
+    [
+        (0, "under 1 min left"),
+        (59, "under 1 min left"),
+        (60, "1 min left"),
+        (45 * 60, "45 min left"),
+        (59 * 60, "59 min left"),
+        (60 * 60, "1 h left"),
+        (90 * 60, "1 h 30 left"),
+        (24 * 3600, "24 h left"),
+    ],
+)
+def test_time_left_in_words(seconds: int, words: str) -> None:
+    """A claim card's last row (#1159): whole minutes rounded down, hours with the minutes after them, and
+    under a minute said so. A bug here shows "0 min left" or "60 min left" on a card."""
+    [out] = harness([{"fn": "timeLeft", "seconds": seconds}])
+    assert out["value"] == words

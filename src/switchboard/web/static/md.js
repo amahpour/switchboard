@@ -1376,6 +1376,18 @@
     return out;
   }
 
-  window.SBMarkdown = Object.freeze({ render: render, firstLine: firstLine, safeUrl: safeUrl,
+  // How long a claim has left, in words (#1159): whole minutes rounded down, under a minute said so.
+  // "45 min left", "1 h left", "1 h 30 left". Pure; app.js builds the claim card's last row from it.
+  function timeLeft(seconds) {
+    const s = Number(seconds);
+    if (!Number.isFinite(s) || s < 60) return 'under 1 min left';
+    const mins = Math.floor(s / 60);
+    if (mins < 60) return mins + ' min left';
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    return h + ' h' + (m ? ' ' + m : '') + ' left';
+  }
+
+  window.SBMarkdown = Object.freeze({ render: render, timeLeft: timeLeft, firstLine: firstLine, safeUrl: safeUrl,
     externalLink: externalLink, linkifyNote: linkifyNote, setRefLinks: setRefLinks });
 })();

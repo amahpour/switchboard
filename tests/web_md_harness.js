@@ -7,6 +7,7 @@
 //       and click: true                  -> then click the first "Show diagram" button, and report
 //                                           what reached SBDiagram.toggle (`toggled`)
 //   {fn: 'firstLine', text, max}         -> SBMarkdown.firstLine()
+//   {fn: 'timeLeft', seconds}            -> SBMarkdown.timeLeft(): a claim's time left in words
 //   {fn: 'safeUrl', raw, localHost}      -> SBMarkdown.safeUrl()
 //   refLinks: [{pattern, url}]           -> any case: SBMarkdown.setRefLinks() first (an admin's rules, §60);
 //                                           every case starts with none, as a page with no setting
@@ -111,6 +112,7 @@ function find(node, cls) {
 function run(c) {
   MDAPI.setRefLinks(c.refLinks || []);
   if (c.fn === 'firstLine') return { value: MDAPI.firstLine(c.text, c.max) };
+  if (c.fn === 'timeLeft') return { value: MDAPI.timeLeft(c.seconds) };
   if (c.fn === 'safeUrl') return JSON.parse(JSON.stringify(MDAPI.safeUrl(c.raw, c.localHost)));
   if (c.fn === 'linkifyNote') return dump(MDAPI.linkifyNote(c.text, c.localHost || ''));
   const toggled = [];
