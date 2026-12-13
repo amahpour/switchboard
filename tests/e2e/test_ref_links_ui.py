@@ -12,6 +12,7 @@ Marker ``e2e``.
 from __future__ import annotations
 
 import itertools
+import re
 import shutil
 from collections.abc import Iterator
 from typing import Any
@@ -156,3 +157,38 @@ def test_a_rule_can_be_removed_and_the_reference_is_text_again(ui: UI) -> None:
     ui.world.agent_call("#" + room, "claude-1", "say", text="no link for !7 now")
     expect(page.locator("#log .line", has_text="no link for !7 now").last).to_be_visible()
     expect(page.locator(f'#log a.md-link[href="{MR_URL}7"]')).to_have_count(0)
+
+
+def test_add_waits_for_the_saved_rules(ui: UI) -> None:
+    """Until the broker says which rules are saved, Add a rule is disabled, then it adds a row that stays.
+    Before, it was enabled at once, and the answer, landing later, removed every row to draw the saved ones,
+    so a rule added in that moment was wiped: it failed the removal test above on Postgres (#1165, the race
+    #1160 and #1162 fixed in Files and Agents). Fails if Add works while the answer is held."""
+    page = ui.open(room=room_with_agent(ui))
+    held: list[Any] = []
+
+    def hold(route: Any) -> None:
+        if route.request.method == "GET":
+            held.append(route)
+        else:
+            route.continue_()
+
+    setting = re.compile(r"/api/settings/links$")
+    page.route(setting, hold)
+    add = page.locator("#settings-links-add")
+    try:
+        with page.expect_request(lambda r: r.method == "GET" and setting.search(r.url) is not None):
+            page.click("#me-settings")
+            page.click("#settings-tab-links")  # a desktop page: Settings shows its tabs
+        expect(add).to_be_disabled()
+        for route in held:
+            route.continue_()  # the answer lands now
+        held.clear()
+    finally:
+        # released on every path, so a failed check never leaves a request held or a handler on the page
+        for route in held:
+            route.continue_()
+        page.unroute(setting, hold)
+    expect(add).to_be_enabled()
+    add.click()
+    expect(page.locator("#settings-links-list .settings-link-row")).to_have_count(1)
