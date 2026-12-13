@@ -5800,22 +5800,29 @@
     days.id = 'settings-nc-days';
     days.min = '1';
     days.max = '365';
-    days.value = '3';
+    // Empty and disabled, with the checkbox, until the broker says what is saved: the answer, landing
+    // later, overwrote what had been typed, and a Save before it sent the default (#1162, as #1160).
+    days.disabled = true;
     const neverRow = el('label', 'check-row');
     const never = el('input');
     never.type = 'checkbox';
     never.id = 'settings-nc-never';
+    never.disabled = true;
     neverRow.append(never, el('span', null, 'Never remove them on a schedule'));
     const status = el('p', 'fine');
     status.id = 'settings-nc-status';
     const save = btn('btn btn-primary', 'Save');
     save.id = 'settings-nc-save';
+    save.disabled = true;  // with the fields: an empty box read as 0 and saved never (#1162)
     row.append(label, days, el('span', null, 'days'));
     panel.append(row, neverRow, status, save);
     function apply(n) {
       never.checked = n === 0;
+      never.disabled = false;
+      save.disabled = false;
       days.disabled = n === 0;
       if (n !== 0) days.value = String(n);
+      else if (!days.value) days.value = '3';  // what unticking never starts from, as before
     }
     never.addEventListener('change', function () { days.disabled = never.checked; status.textContent = ''; });
     days.addEventListener('input', function () { status.textContent = ''; });
@@ -5824,7 +5831,8 @@
       status.classList.add('bad');
     });
     save.addEventListener('click', async function () {
-      const next = never.checked ? 0 : Number(days.value);
+      // an empty box is no number, not 0: Number('') is 0, which is never
+      const next = never.checked ? 0 : (days.value.trim() === '' ? NaN : Number(days.value));
       if (next !== 0 && (!Number.isInteger(next) || next < 1 || next > 365)) {
         status.textContent = 'Choose 1 to 365 days, or never.';
         status.classList.add('bad');
