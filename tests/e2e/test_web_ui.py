@@ -1525,9 +1525,14 @@ def test_agent_status_line_ages_in_members_light_dark_and_phone(ui: UI) -> None:
         fresh = page.locator('#buddy-list .member[data-name="claude-1"] .m-work')
         old = page.locator('#buddy-list .member[data-name="codex-1"] .m-work')
         expect(fresh).to_contain_text("CI 31/39 green, merge queued")
-        expect(fresh.locator(".m-work-stale")).to_have_count(0)
+        expect(fresh).not_to_have_class(re.compile(r"m-work-faded"))
+        expect(fresh.locator(".sr-only")).to_have_count(0)
         expect(old).to_contain_text("Waiting for review")
-        expect(old.locator(".m-work-stale")).to_have_text("Stale", timeout=5000)
+        # a stale note fades and drops "Stale" from the row (#1168); a screen reader and the title keep it
+        expect(old).to_have_class(re.compile(r"m-work-faded"), timeout=5000)
+        expect(old.locator(".m-work-stale")).to_have_count(0)
+        expect(old.locator(".sr-only")).to_have_text("Stale: ")
+        expect(old).to_have_attribute("title", re.compile(r"^Stale"))
         no_horizontal_scroll(page)
 
 
@@ -1581,8 +1586,9 @@ def test_members_shows_each_claim_holder_and_expiry(ui: UI) -> None:
 
 
 def test_a_claim_card_counts_down_and_its_focused_link_keeps_the_focus(ui: UI) -> None:
-    """A claim card's time left moves on once a minute, rewritten in place: a link in its note that has the
-    keyboard focus keeps it. Before, the minute tick redrew all of Members, the focused link was replaced
+    """A claim's time left, on its row's pill and on its inspector card, moves on once a minute, rewritten
+    in place: a link in the card's note that has the keyboard focus keeps it. Before, the minute tick
+    redrew all of Members, the focused link was replaced
     and the focus fell to the page (#1164's review). The page's clock is Playwright's, so a minute passes
     when the test says. Fails if the words don't move on or the link loses the focus."""
     room = "e2e-claim-tick"
@@ -1595,16 +1601,106 @@ def test_a_claim_card_counts_down_and_its_focused_link_keeps_the_focus(ui: UI) -
     page.goto(ui.world.broker.login_url())
     expect(page.locator("#st-conn")).to_have_text("Connected")
     open_room(page, room)
-    card = page.locator('#buddy-list .member[data-name="claude-1"] .m-claim')
-    left = card.locator(".m-claim-left")
+    pill = page.locator('#buddy-list .member[data-name="claude-1"] .m-claim')
+    row_left = pill.locator(".m-claim-left")
+    expect(row_left).to_have_text("59 min left")
+    page.click('#buddy-list .member[data-name="claude-1"] .m-open')
+    card = page.locator("#insp-body .insp-claim")
+    left = card.locator(".insp-claim-left")
     expect(left).to_have_text("59 min left")
-    link = card.locator(".m-claim-note a")
+    link = card.locator(".insp-claim-note a")
     expect(link).to_have_attribute("href", "https://example.com/pr/7")
     link.focus()
     expect(link).to_be_focused()
     page.clock.run_for(60_000)
     expect(left).to_have_text("58 min left")
+    expect(row_left).to_have_text("58 min left")
     expect(link).to_be_focused()
+
+
+NOTE_TEXT = "Reviewing **pr-56** with `codex`\n- tests pass on `main`\n- next: the docs pass\n"
+
+
+def test_members_row_is_two_short_lines_and_the_inspector_shows_the_note(ui: UI) -> None:
+    """The Members row shows a status note's first line only (inline Markdown rendered), no tier box, a claim
+    as a one-line pill with no note; a stale note fades and drops the word "Stale" from the row. A click
+    opens the inspector with the whole note rendered (a list, code), "updated", and a Claims card whose note
+    link stays a link. The phone (390 wide) has no sideways scroll even with long names, keys and notes.
+    Fails on the old row (the tier box, the whole note on the row, the claim's note, the "Stale" word)."""
+    room = "e2e-members-note"
+    long_note = "x" * 200
+    ui.world.create_room("#" + room)
+    ui.world.add_agents("#" + room, ("claude-1", "codex-1"))
+    ui.world.agent_status("#" + room, "claude-1", NOTE_TEXT)
+    ui.world.agent_status("#" + room, "codex-1", "Fixing the **flaky** parser test\n" + long_note)
+
+    def make_codex_stale() -> None:
+        b = ui.world.broker
+        r = b.state.store.get_room("#" + room)
+        assert r is not None
+        m = b.state.store.find_member(r.id, "codex-1")
+        assert m is not None
+        b.state.store.update_participant(m.participant_id, status_line_at=b.state.clock.now() - 3 * 3600)
+
+    ui.world.broker.on_loop(make_codex_stale)
+    assert ui.world.agent_call(
+        "#" + room, "claude-1", "claim", key="pr-56", ttl=3600, note="see https://example.com/pr/56"
+    )["ok"]
+    for options in ({"color_scheme": "light"}, {**PHONE, "color_scheme": "light"}):
+        page = ui.open(room=room, **options)
+        if "viewport" in options:
+            page.click("#buddy-toggle")
+        row = page.locator('#buddy-list .member[data-name="claude-1"]')
+        work = row.locator(".m-work")
+        expect(work).to_have_text("Reviewing pr-56 with codex")
+        expect(work.locator("strong")).to_have_text("pr-56")
+        expect(work.locator("code")).to_have_text("codex")
+        expect(row.locator("li")).to_have_count(0)  # only the first line
+        expect(row.locator(".m-chips")).to_have_count(0)
+        pill = row.locator(".m-claim")
+        expect(pill).to_contain_text("pr-56")
+        expect(pill).to_contain_text("left")
+        expect(pill.locator(".m-claim-note")).to_have_count(0)
+        expect(pill).not_to_contain_text("example.com")
+        stale = page.locator('#buddy-list .member[data-name="codex-1"] .m-work')
+        expect(stale).to_have_class(re.compile(r"m-work-faded"))
+        expect(stale.locator(".m-work-stale")).to_have_count(0)
+        expect(stale).to_have_attribute("title", re.compile(r"^Stale"))
+        no_horizontal_scroll(page)
+        row.locator(".m-open").click()
+        body = page.locator("#insp-body")
+        expect(body.locator(".insp-work h3")).to_have_text("Working on")
+        expect(body.locator(".insp-work-when")).to_contain_text("updated")
+        card = body.locator(".insp-work-card")
+        expect(card.locator("li")).to_have_count(2)
+        expect(card.locator("code").first).to_have_text("codex")
+        claim = body.locator(".insp-claim")
+        expect(claim.locator(".insp-claim-key")).to_have_text("pr-56")
+        expect(claim.locator(".insp-claim-note a")).to_have_attribute("href", "https://example.com/pr/56")
+        expect(claim.locator(".insp-claim-left")).to_contain_text("left")
+        no_horizontal_scroll(page)
+
+
+def test_inspector_marks_a_stale_note(ui: UI) -> None:
+    """A note not updated for 30 minutes shows "Stale · set ... ago" and a dashed card in the inspector."""
+    room = "e2e-note-stale"
+    ui.world.create_room("#" + room)
+    ui.world.add_agents("#" + room, ("codex-1",))
+    ui.world.agent_status("#" + room, "codex-1", "Waiting for review")
+
+    def make_stale() -> None:
+        b = ui.world.broker
+        r = b.state.store.get_room("#" + room)
+        assert r is not None
+        m = b.state.store.find_member(r.id, "codex-1")
+        assert m is not None
+        b.state.store.update_participant(m.participant_id, status_line_at=b.state.clock.now() - 3 * 3600)
+
+    ui.world.broker.on_loop(make_stale)
+    page = ui.open(room=room, color_scheme="light")
+    page.locator('#buddy-list .member[data-name="codex-1"] .m-open').click()
+    expect(page.locator("#insp-body .insp-work-when")).to_have_text("Stale · set 3 h ago")
+    expect(page.locator("#insp-body .insp-work")).to_have_class(re.compile(r"is-stale"))
 
 
 def test_inspector_shows_the_member_detail(ui: UI) -> None:

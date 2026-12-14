@@ -515,7 +515,7 @@ def build_server(st: ToolBackend) -> FastMCP:
 
     @mcp.tool(annotations=RW_IDEM)
     async def status(text: str, ctx: Context) -> str:
-        """Set a one-line status; empty clears it."""
+        """Set a Markdown status; empty clears it."""
         await st.prime(ctx)
         tid = st.thread_id(ctx)
         creds = [c for (t, _r), c in st.creds.items() if t == tid]

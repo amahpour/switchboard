@@ -21,7 +21,7 @@ from typing import Any
 from switchboard import notify, reviews
 from switchboard.broker import agents_view, cloud_agents
 from switchboard.broker.service import ServiceError, is_member
-from switchboard.envelope import clean
+from switchboard.envelope import clean, first_line
 from switchboard.models import Message, Room
 
 BOARD_LINE = "Review board"  # how the board starts the lines it posts for an agent
@@ -305,7 +305,7 @@ def _live(
                 **({"_membership": m["membership_id"]} if m["harness"] == cloud_agents.HARNESS else {}),
                 "host": m["host"],
                 "busy": m["status"] == "busy",
-                "note": clean(m["status_line"] or "")[:TITLE_MAX],
+                "note": first_line(clean(m["status_line"] or ""))[:TITLE_MAX],
                 "claim": None
                 if claim is None
                 else {

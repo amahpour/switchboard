@@ -15,7 +15,7 @@ from typing import Any
 
 from switchboard.broker import cloud_agents
 from switchboard.delivery import rules
-from switchboard.envelope import clean
+from switchboard.envelope import clean, first_line
 from switchboard.models import Room
 from switchboard.store import STATUS_LINE_STALE_S
 
@@ -104,7 +104,7 @@ def build(state: Any, rooms: list[Room], now: float) -> dict[str, Any]:
                 "host": first["host"],
                 "state": st,
                 "since": gone if gone is not None else first["status_at"],  # not connected: last heard
-                "line": clean(first["status_line"] or "")[:LINE_MAX],
+                "line": first_line(clean(first["status_line"] or ""))[:LINE_MAX],
                 "line_at": first["status_line_at"],
                 "active_at": active,
                 "stuck": possibly_stuck(st, active, now),
