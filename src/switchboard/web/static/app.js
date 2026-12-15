@@ -1924,8 +1924,11 @@
       // a claim past its deadline leaves the inspector as it leaves the row; the section goes with its last card
       const card = node.closest('.insp-claim');
       const sec = card && card.closest('.insp-claims');
+      const body = card && card.closest('#insp-body');
+      const lost = !!card && hasFocusIn(card);
       if (card) card.remove();
       if (sec && !sec.querySelector('.insp-claim')) sec.remove();
+      if (lost && body && state.insp) focusAfterClaim(body, state.insp.name);
     }
     inspLefts = inspLefts.filter(function (x) { return x[0].isConnected; });
     scheduleClaimTick();
@@ -3517,7 +3520,13 @@
     body.scrollTop = scroll;
     scheduleClaimTick();
     state.insp = refs;
-    refocus(body, focused);
+    if (focused && !refocus(body, focused)) focusAfterClaim(body, refs.name);
+  }
+
+  // The focused control of the inspector went (a claim ended, its card left): focus goes to the first link of
+  // a card that is left, else to the name heading, so the keyboard doesn't fall to the page (#1168).
+  function focusAfterClaim(body, nameH) {
+    if (!tryFocus(body.querySelector('.insp-claim a'))) tryFocus(nameH);
   }
 
   // ---------------------------------------------------- the call's details (#623, §54)

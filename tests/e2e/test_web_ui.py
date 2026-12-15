@@ -1760,6 +1760,33 @@ def test_a_redraw_of_the_inspector_keeps_focus_on_a_note_and_claim_link(ui: UI) 
     expect(work_link).to_be_focused()
 
 
+def test_a_claim_ending_under_keyboard_focus_moves_focus_to_a_fallback(ui: UI) -> None:
+    """#1168 review: a claim's card is removed at its deadline, and focus on a link inside it fell to the
+    page's body. It goes to the next card's first link, or the inspector's name heading with none left. The
+    page's clock is Playwright's. Fails when focus is on body after the claim ends."""
+    room = "e2e-claim-focus"
+    ui.world.create_room("#" + room)
+    ui.world.add_agents("#" + room, ("claude-1",))
+    for key, ttl in (("fshort", 120), ("flong", 7200)):
+        note = f"see https://example.com/{key}"
+        assert ui.world.agent_call("#" + room, "claude-1", "claim", key=key, ttl=ttl, note=note)["ok"]
+    page = ui.context().new_page()
+    page.clock.install()
+    page.goto(ui.world.broker.login_url())
+    expect(page.locator("#st-conn")).to_have_text("Connected")
+    open_room(page, room)
+    page.click('#buddy-list .member[data-name="claude-1"] .m-open')
+    expect(page.locator("#insp-body .insp-claim")).to_have_count(2)
+    page.locator("#insp-body .insp-claim", has_text="fshort").locator("a").focus()
+    page.clock.run_for(125_000)  # the short claim ends while its link has focus
+    expect(page.locator("#insp-body .insp-claim")).to_have_count(1)
+    expect(page.locator("#insp-body .insp-claim a")).to_be_focused()
+    page.locator("#insp-body .insp-claim a").focus()
+    page.clock.run_for(7_200_000)  # the last one ends
+    expect(page.locator("#insp-body .insp-claim")).to_have_count(0)
+    expect(page.locator("#insp-name")).to_be_focused()
+
+
 def test_the_members_row_previews_the_notes_first_line_even_when_it_is_a_block(ui: UI) -> None:
     """#1168 review: a first line that is "---", a fence opener or a list item fell back to md.firstLine over
     the whole note, which skips a rule or a fence and showed a later line. The row shows the first line.
