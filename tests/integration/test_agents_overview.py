@@ -206,3 +206,15 @@ def test_a_session_nobody_has_heard_from_is_shown_as_not_connected_with_when_it_
     by = {a["name"]: a for a in got["agents"]}
     assert by["gone-idle"]["since"] == heard + 60 and not by["gone-busy"]["stuck"]
     assert got["agent_counts"]["not_connected"] == 2 and got["agent_counts"]["stuck"] == 0
+
+
+def test_a_multi_line_note_shows_its_first_line_on_the_agents_page(
+    team: tuple[InProcBroker, Browser, Browser, FakeClock],
+) -> None:
+    """The Agents page has one line a row (#1168): a note's first non-blank line. Fails on the whole."""
+    b, admin, bob, clock = team
+    agent(
+        b, "claude-1", ["#build"], status="busy", status_line="\nrefactoring the cart\n- step one\n- step two"
+    )
+    one = next(a for a in overview(bob)["agents"] if a["name"] == "claude-1")
+    assert one["line"] == "refactoring the cart"

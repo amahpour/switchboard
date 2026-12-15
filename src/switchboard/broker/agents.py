@@ -40,7 +40,7 @@ from switchboard.broker import commands as cmds
 from switchboard.broker.restarts import RESTART_MESSAGE
 from switchboard.broker.service import MAX_MESSAGE_ID, ServiceError, when_text
 from switchboard.delivery import rules
-from switchboard.envelope import TOKEN_RE, clean, sanitize
+from switchboard.envelope import TOKEN_RE, clean, first_line, sanitize
 from switchboard.models import (
     NAME_REUSE_S,
     REPORT_ONLY_EVENTS,
@@ -97,11 +97,29 @@ MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:+-]{0,63}(?:@[A-Za-z0-9_:+-]{1,3
 AWAY_MAX = 80
 # status() stores this many characters; who() cuts to the same cap on the way out (#545)
 STATUS_LINE_MAX = 160
+# the status is a short Markdown note (#1168): at most this many characters and lines, line breaks kept
+STATUS_NOTE_MAX = 600
+STATUS_NOTE_LINES = 12
 # what who() adds to a member that is waiting-approval (§49.4): what it means, and whose call it is
 WAITING_APPROVAL_WHO = (
     "paused at its person's approval prompt; it answers nobody until they act. Wait for it or move on:"
     " your call"
 )
+
+
+def normalize_note(text: str) -> str:
+    """A status note (#1168): line breaks kept, each line's trailing space dropped, leading spaces kept
+    (nested lists), blank lines cut from both ends and squeezed to one in a row, 12 lines, then 600
+    characters."""
+    out: list[str] = []
+    for raw in text.replace("\r\n", "\n").split("\n"):
+        line = raw.rstrip()
+        if not line and (not out or not out[-1]):
+            continue
+        out.append(line)
+    while out and not out[-1]:
+        out.pop()
+    return "\n".join(out[:STATUS_NOTE_LINES])[:STATUS_NOTE_MAX].rstrip()
 
 
 def _expiry(ts: float) -> str:
@@ -118,7 +136,8 @@ def _work_bits(member: Any) -> list[str]:
     """
     bits: list[str] = []
     if member.status_line:
-        bits.append(f"status_line={sanitize(member.status_line, STATUS_LINE_MAX)}")
+        # only the first line: a note is for the person's page, and an agent's context must not grow (#1168)
+        bits.append(f"status_line={sanitize(first_line(member.status_line), STATUS_LINE_MAX)}")
         if member.status_line_stale:
             bits.append("stale=yes")
     for c in member.claims:
@@ -1415,7 +1434,7 @@ class AgentService:
         raw = params.get("text")
         if not isinstance(raw, str):
             raise ServiceError("bad_request", "status text must be a string")
-        line = " ".join(clean(raw).split())[:STATUS_LINE_MAX] or None
+        line = normalize_note(clean(raw)) or None
         self.store.update_participant(
             p.id, status_line=line, status_line_at=self.store.clock.now() if line else None
         )

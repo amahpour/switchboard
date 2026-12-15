@@ -97,6 +97,14 @@ def clean(text: str) -> str:
     return _strip_controls(unicodedata.normalize("NFKC", text))
 
 
+def first_line(text: str) -> str:
+    """The first non-blank line of a multi-line note, trimmed (#1168): what a one-line place shows."""
+    for line in text.split("\n"):
+        if line.strip():
+            return line.strip()
+    return ""
+
+
 def defang(text: str) -> str:
     """Neutralise ``yk:`` (any case) so peers can't forge batch tokens or nonces."""
     return _YK_RE.sub("yk_:", text)

@@ -1912,17 +1912,56 @@
   // deadline). It runs while Members holds a card, shown or not, so the words are right when the pane is
   // shown again, and stops when none is left.
   const CLAIM_TICK_MS = 60000;
-  let claimLefts = [];  // [node, claim] for each card the last renderBuddies drew
+  let claimLefts = [];  // [node, claim] for each pill the last renderBuddies drew
+  let inspLefts = [];   // the same for each card of the inspector's Claims section (#1168)
   let claimTickTimer = null;
 
   function claimTick() {
     claimTickTimer = null;
     for (const [node, c] of claimLefts) node.textContent = claimLeft(c);
+    for (const [node, c] of inspLefts) {
+      if (claimDeadline(c) > performance.now()) { node.textContent = claimLeft(c); continue; }
+      // a claim past its deadline leaves the inspector as it leaves the row; the section goes with its last card
+      const card = node.closest('.insp-claim');
+      const sec = card && card.closest('.insp-claims');
+      const body = card && card.closest('#insp-body');
+      const lost = !!card && hasFocusIn(card);
+      if (card) card.remove();
+      if (sec && !sec.querySelector('.insp-claim')) sec.remove();
+      if (lost && body && state.insp) focusAfterClaim(body, state.insp.name);
+    }
+    inspLefts = inspLefts.filter(function (x) { return x[0].isConnected; });
     scheduleClaimTick();
   }
 
   function scheduleClaimTick() {
-    if (claimTickTimer === null && claimLefts.length) claimTickTimer = setTimeout(claimTick, CLAIM_TICK_MS);
+    if (!claimLefts.length && !inspLefts.length) {  // nothing on screen needs the tick: stop it (#1168)
+      if (claimTickTimer !== null) { clearTimeout(claimTickTimer); claimTickTimer = null; }
+      return;
+    }
+    if (claimTickTimer === null) claimTickTimer = setTimeout(claimTick, CLAIM_TICK_MS);
+  }
+
+  // The status is a short Markdown note (#1168). A row shows its first line: inline Markdown from md.js
+  // (the one paragraph's children), or its plain text when that line is a list item, a heading or the like.
+  function noteFirstLine(text) {
+    const first = String(text || '').split('\n').find(function (l) { return l.trim() !== ''; }) || '';
+    const md = window.SBMarkdown;
+    if (md && typeof md.render === 'function') {
+      try {
+        const frag = md.render(first.trim(), { mentions: [], localHost: location.hostname || '', files: [] });
+        if (frag.childNodes.length === 1 && frag.firstChild.nodeType === 1 && frag.firstChild.tagName === 'P') {
+          return Array.from(frag.firstChild.childNodes);
+        }
+      } catch (e) { /* the plain text below */ }
+      // only this line: firstLine over the whole note would skip a '---' or a fence and show a later one
+      return [document.createTextNode(md.firstLine(first, 200) || first.trim())];
+    }
+    return [document.createTextNode(first.trim())];
+  }
+
+  function staleTitle(m) {
+    return 'Stale: not updated for a while' + (m.status_line_at ? ', set ' + ago(m.status_line_at) : '');
   }
 
   function claimLeft(c) {
@@ -1959,33 +1998,32 @@
     if (m.listen === true) st += ' · listening';
     // the Kokoro voice its @call lines are spoken in, while the room has a call (#713): shown only as text
     if (typeof m.voice === 'string' && callOf(activeRoom())) st += ' · voice ' + m.voice + (m.voice_pinned === true ? ' (set)' : '');
-    const chips = el('span', 'm-chips');
-    chips.append(tierChip(m));
     const owner = showOwners() ? ownerLine(m, false) : null;
     main.append(nameLine);
     if (owner) main.append(owner);
-    main.append(el('span', 'm-status', st), chips);
+    main.append(el('span', 'm-status', st));
     if (m.status_line) {
-      const work = el('span', 'm-work', m.status_line);
-      if (statusLineStale(m)) work.append(el('span', 'm-work-stale', 'Stale'));
+      // one line, muted, cut with an ellipsis; a stale note fades and says so to a screen reader and in the title
+      const work = el('span', 'm-work');
+      work.append(...noteFirstLine(m.status_line));
+      if (statusLineStale(m)) {
+        work.classList.add('m-work-faded');
+        work.title = staleTitle(m);
+        work.prepend(el('span', 'sr-only', 'Stale: '));
+      }
       main.append(work);
     }
     for (const c of m.claims || []) {
       if (!Number.isFinite(claimDeadline(c)) || claimDeadline(c) <= performance.now()) continue;
       const until = new Date(c.expires_at * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-      // a card under its holder (#1159): the key, the note (peer text, links built by noteNodes), the time left
-      const card = el('span', 'm-claim');
-      card.title = 'Expires ' + until;
-      card.append(el('span', 'm-claim-key', c.key));
-      if (c.note) {
-        const note = el('span', 'm-claim-note');
-        note.append(noteNodes(c.note));
-        card.append(note);
-      }
+      // a one-line pill (#1159, #1168): the key and the time left; the note is in the inspector
+      const pill = el('span', 'm-claim');
+      pill.title = 'Expires ' + until;
+      pill.append(el('span', 'm-claim-key', c.key));
       const left = el('span', 'm-claim-left', claimLeft(c));
       claimLefts.push([left, c]);
-      card.append(left);
-      main.append(card);
+      pill.append(left);
+      main.append(pill);
     }
     if (m.away) main.append(el('span', 'm-away', 'Away: ' + m.away));
     if (m.tier === 'cloud' && m.routine && m.routine.broken) {
@@ -2070,7 +2108,10 @@
         .map(function (d) { return d - performance.now(); });
     });
     if (nextStatus.length || nextClaims.length) {
-      state.statusTimer = setTimeout(renderBuddies, Math.max(1, Math.ceil(Math.min(...nextStatus, ...nextClaims))));
+      state.statusTimer = setTimeout(function () {
+        renderBuddies();
+        if (state.inspect && !state.inspect.call) renderInspector();  // a note going stale, a claim ending
+      }, Math.max(1, Math.ceil(Math.min(...nextStatus, ...nextClaims))));
     }
     scheduleClaimTick();
     refocus(list, focused);
@@ -2911,6 +2952,7 @@
     state.inspSeq += 1;  // a response still in flight is dropped
     clearTimeout(state.inspTimer);
     state.inspTimer = null;
+    inspLefts = [];  // its countdown nodes go with it, so the minute tick stops when no row needs it (#1168)
     setPaneView(false);
     markSel();
     renderBuddies();
@@ -3018,6 +3060,68 @@
     return [String(e.kind || ''), '', 'tl-other'];
   }
 
+  // A redraw (a note going stale, a claim ending) rebuilds the inspector, and refocus() finds a control by its
+  // data-focus key: give each link of a note one, by its place in the note.
+  function keyLinks(root, prefix) {
+    let i = 0;
+    for (const a of root.querySelectorAll('a')) a.dataset.focus = prefix + ':' + (i++);
+  }
+
+  // Working on: the whole note through md.js, as a message body goes (links, code and lists stay safe).
+  function workSection(m) {
+    if (!m.status_line) return null;
+    const stale = statusLineStale(m);
+    const sec = el('section', 'insp-work' + (stale ? ' is-stale' : ''));
+    sec.setAttribute('aria-labelledby', 'insp-work-h');
+    const head = el('div', 'insp-work-head');
+    const h = el('h3', null, 'Working on');
+    h.id = 'insp-work-h';
+    const when = m.status_line_at ? ago(m.status_line_at) : null;
+    head.append(h);
+    if (stale) {
+      const st = el('span', 'insp-work-when');
+      st.append(el('span', 'insp-work-stale', 'Stale'), when ? ' · set ' + when : '');
+      head.append(st);
+    } else if (when) {
+      head.append(el('span', 'insp-work-when', 'updated ' + when));
+    }
+    const card = mdBody(m.status_line, [], []);
+    card.classList.remove('msg-text');
+    card.classList.add('insp-work-card');
+    keyLinks(card, 'work-link');
+    sec.append(head, card);
+    return sec;
+  }
+
+  // Claims: a card each, the key, the note (a link stays a link) and the time left, kept by the minute tick.
+  function claimsSection(m) {
+    inspLefts = [];
+    const live = (m.claims || []).filter(function (c) { return Number.isFinite(claimDeadline(c)) && claimDeadline(c) > performance.now(); });
+    if (!live.length) return null;
+    const sec = el('section', 'insp-claims');
+    sec.setAttribute('aria-labelledby', 'insp-claims-h');
+    const h = el('h3', null, 'Claims');
+    h.id = 'insp-claims-h';
+    sec.append(h);
+    for (const c of live) {
+      const until = new Date(c.expires_at * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+      const card = el('div', 'insp-claim');
+      card.title = 'Expires ' + until;
+      card.append(el('span', 'insp-claim-key', c.key));
+      if (c.note) {
+        const note = el('span', 'insp-claim-note');
+        note.append(noteNodes(c.note));
+        keyLinks(note, 'claim-link:' + c.key);
+        card.append(note);
+      }
+      const left = el('span', 'insp-claim-left', claimLeft(c));
+      inspLefts.push([left, c]);
+      card.append(left);
+      sec.append(card);
+    }
+    return sec;
+  }
+
   function renderInspector() {
     const ins = state.inspect;
     const body = $('insp-body');
@@ -3094,6 +3198,10 @@
     const how = el('p', 'insp-tier-how', tierHow(m));
     how.id = 'insp-tier-how';
     id.append(withDot(avatar(avatarOf(m), 'agent', m.name, 'lg'), m), idText, chips, how);
+
+    // 1b. what it is working on (#1168): its whole status note, and a card for each claim
+    const work = workSection(m);
+    const claimsSec = claimsSection(m);
 
     // 2. needs attention
     const attn = el('section', 'insp-attn');
@@ -3405,11 +3513,20 @@
     }
 
     body.replaceChildren(id);
+    if (work) body.append(work);
+    if (claimsSec) body.append(claimsSec);
     if (notes.length) body.append(attn);
     body.append(details, tl, actions);
     body.scrollTop = scroll;
+    scheduleClaimTick();
     state.insp = refs;
-    refocus(body, focused);
+    if (focused && !refocus(body, focused)) focusAfterClaim(body, refs.name);
+  }
+
+  // The focused control of the inspector went (a claim ended, its card left): focus goes to the first link of
+  // a card that is left, else to the name heading, so the keyboard doesn't fall to the page (#1168).
+  function focusAfterClaim(body, nameH) {
+    if (!tryFocus(body.querySelector('.insp-claim a'))) tryFocus(nameH);
   }
 
   // ---------------------------------------------------- the call's details (#623, §54)

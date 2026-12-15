@@ -207,6 +207,7 @@ def _member_dict(m: Member) -> dict[str, Any]:
         "tier_note": m.tier_note,
         "away": clean(m.away) if m.away else None,
         "status_line": clean(m.status_line) if m.status_line else None,
+        "status_line_at": m.status_line_at,
         "status_line_stale": m.status_line_stale,
         "status_line_remaining_s": m.status_line_remaining_s,
         "approval_mode": m.approval_mode,

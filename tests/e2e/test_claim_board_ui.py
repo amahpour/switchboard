@@ -116,7 +116,13 @@ def test_the_board_shows_a_note_follows_its_link_and_drops_the_claim_when_it_exp
         expect(card.locator(".m-claim-key")).to_have_text("build")
         expect(card).to_have_attribute("title", re.compile(r"^Expires "))
         expect(card.locator(".m-claim-left")).to_contain_text("left")
-        expect(card.locator(".m-claim-note a.md-link")).to_have_attribute("href", "https://example.com/pr/56")
+        expect(card.locator(".m-claim-note")).to_have_count(0)  # the note is in the inspector (#1168)
+        page.click('#buddy-list .member[data-name="claude-1"] .m-open')
+        insp = page.locator("#insp-body .insp-claim")
+        expect(insp.locator(".insp-claim-key")).to_have_text("build")
+        expect(insp.locator(".insp-claim-note a.md-link")).to_have_attribute(
+            "href", "https://example.com/pr/56"
+        )
         no_horizontal_scroll(page)
 
     light.bring_to_front()

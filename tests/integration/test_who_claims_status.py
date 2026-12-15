@@ -131,7 +131,7 @@ async def test_who_cuts_an_overlong_status_line_the_way_away_is_cut(broker: InPr
     """``status()`` already stores at most 160 characters, but the column does not, so ``who()``
     cuts with ``sanitize`` at that cap, the way ``away`` is cut at 80. A raw ``<`` or ``yk:`` in
     the row is quoted, not copied. Fails if the line is pasted whole or left unquoted."""
-    raw = "<see yk:secret>\n" + ("x" * 200)
+    raw = "<see yk:secret> " + ("x" * 200)  # one line: who() prints only the first, #1168
     async with FakeAgent(broker.home, "who-a") as holder, FakeAgent(broker.home, "who-b") as newcomer:
         await holder.join("#build", "claude-1")
         await newcomer.join("#build", "codex-1")
@@ -151,3 +151,21 @@ async def test_who_cuts_an_overlong_status_line_the_way_away_is_cut(broker: InPr
         assert quoted in line
         assert raw not in line and "<" not in line
         assert "more chars)" in line  # the same plain cut note ``away`` uses
+
+
+async def test_who_shows_only_the_first_line_of_a_multi_line_note(broker: InProcBroker) -> None:
+    """The status is a Markdown note (#1168), but ``who()`` prints only its first non-blank line, cut to 160,
+    so an agent's context does not grow with it. Fails if the other lines are printed."""
+    note = "Reviewing pr-56\n- tests pass\n- next: " + "z" * 100
+    long_first = "f" * 200 + "\nsecond line"
+    async with FakeAgent(broker.home, "note-a") as holder, FakeAgent(broker.home, "note-b") as newcomer:
+        await holder.join("#build", "claude-1")
+        await newcomer.join("#build", "codex-1")
+        await holder.call("status", text=note)
+        line = _line((await newcomer.who("#build"))["text"], "claude-1")
+        assert 'status_line="Reviewing pr-56"' in line
+        assert "tests pass" not in line and "next:" not in line
+        await holder.call("status", text=long_first)
+        line = _line((await newcomer.who("#build"))["text"], "claude-1")
+        assert f"status_line={sanitize('f' * 200, STATUS_LINE_MAX)}" in line
+        assert "second line" not in line

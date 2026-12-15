@@ -43,6 +43,7 @@ MEMBER_KEYS = {
     "wakes_at",  # when chatter held for it wakes it, or None (#137): a time, never text
     "claims",
     "status_line",
+    "status_line_at",  # when the note was set, for the Inspector's "updated 4 min ago" (#1168)
     "status_line_stale",
     "status_line_remaining_s",
     "name",

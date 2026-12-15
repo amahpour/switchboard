@@ -199,7 +199,9 @@ def test_live_shows_a_call_and_an_agent_at_work_and_a_private_room_only_to_its_p
                 m = store.find_member(room.id, "claude-1")
                 assert m is not None
                 store.set_status(m.participant_id, "busy", "test")
-                store.update_participant(m.participant_id, status_line="Reviewing the upload fix")
+                store.update_participant(
+                    m.participant_id, status_line="Reviewing the upload fix\n- the test\n- the docs"
+                )
             else:
                 store.insert_meeting(room.id, started_by="alice", platform="zoom")
 
@@ -210,6 +212,7 @@ def test_live_shows_a_call_and_an_agent_at_work_and_a_private_room_only_to_its_p
         ("agent", "#build"),
         ("agent", "#uploads"),  # the same session is in both rooms: busy in each
     ]
+    # the home page's note is one line: the first of a multi-line status note (#1168)
     assert live[1]["note"] == "Reviewing the upload fix" and live[1]["busy"] is True
     assert [x["room"] for x in home(bob)["live"]] == ["#build", "#uploads"]
 
