@@ -1814,7 +1814,7 @@ button.nick:hover { text-decoration: underline; text-underline-offset: 2px; }
   font: calc(12.5px * var(--text-scale)) var(--mono);
   overflow-wrap: anywhere;
 }
-.pal-detail { grid-column: 1 / -1; font-size: calc(12px * var(--text-scale)); color: var(--muted-2); }
+.pal-detail { grid-column: 1 / -1; font-size: var(--fs-sm); color: var(--muted-2); }
 
 /* A mention option: avatar | name, host, status, warning | tier. */
 .pal-item.mention-opt { grid-template-columns: 28px minmax(0, 1fr) auto; column-gap: 10px; row-gap: 2px; align-items: start; }
@@ -1822,8 +1822,7 @@ button.nick:hover { text-decoration: underline; text-underline-offset: 2px; }
 .mention-opt > .avatar.human { border-radius: 50%; }
 .mention-opt > .tier { grid-column: 3; grid-row: 1; }
 .mention-opt > :not(.avatar):not(.tier) { grid-column: 2; min-width: 0; }
-.mention-opt .insp-chips .tier { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
-.m-warn { font-size: calc(12px * var(--text-scale)); }
+.mention-opt .m-warn { font-size: var(--fs-sm); }
 
 /* ==== 10. Right pane and members (spec 1.2, 1.4) ===================================== */
 .pane {
@@ -1880,7 +1879,7 @@ button.nick:hover { text-decoration: underline; text-underline-offset: 2px; }
 .pane-head h2 { font-size: calc(13px * var(--text-scale)); font-weight: 600; }
 /* a focus target only (tabindex=-1: focus lands here when the last agent's row goes away) */
 .pane-head h2:focus { outline: none; }
-.pane-head .muted { font-size: calc(12px * var(--text-scale)); }
+.pane-head .muted { font-size: var(--fs-sm); }
 .insp-head { padding: 0 12px 0 8px; }
 .back-btn {
   display: inline-flex;
@@ -1910,7 +1909,7 @@ button.nick:hover { text-decoration: underline; text-underline-offset: 2px; }
 .p-dot.off { box-shadow: inset 0 0 0 1.5px var(--muted); }
 .p-you { color: var(--muted-2); font-size: calc(11.5px * var(--text-scale)); }
 #room-people-more { align-self: flex-start; margin-left: 6px; }
-.btn-ghost-sm { height: 26px; padding: 0 10px; font-size: calc(12px * var(--text-scale)); }
+.btn-ghost-sm { height: 26px; padding: 0 10px; font-size: var(--fs-sm); }
 .invite-btn { align-self: flex-start; margin: 2px 6px 0; }
 .app-dialog .check-row { display: flex; align-items: center; gap: 8px; font-weight: 500; }
 .group-label { padding: 0 6px; font-size: calc(11.5px * var(--text-scale)); font-weight: 600; color: var(--muted); }
@@ -1931,33 +1930,41 @@ button.nick:hover { text-decoration: underline; text-underline-offset: 2px; }
 }
 .member:not(.me) { cursor: pointer; }
 .member:not(.me):hover, .member[aria-current="true"] { background: var(--row-sel); }
-.m-open { display: inline-flex; align-items: center; gap: var(--sp-1); min-width: 0; max-width: 100%; padding: 0; border: 0; background: none; color: inherit; text-align: left; cursor: pointer; }
+.m-open { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px; padding: 0; border: 0; background: none; color: inherit; text-align: left; cursor: pointer; }
 .m-open:hover .m-name { text-decoration: underline; text-underline-offset: 2px; }
 .member > .avatar { margin-top: 1px; }
 .m-main { display: flex; flex-direction: column; gap: 3px; flex: 1; min-width: 0; }
-.m-name-line { position: relative; display: flex; align-items: center; gap: var(--sp-1) var(--sp-2); min-width: 0; }
-/* a long name is cut, not wrapped (#1168): the row stays two short lines */
-.m-name { min-width: 0; font-size: calc(13.5px * var(--text-scale)); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-name-line { position: relative; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; min-width: 0; }
+.m-name { font-size: calc(13.5px * var(--text-scale)); font-weight: 600; overflow-wrap: anywhere; }
 /* the part of a mention-popover row's name that matched what was typed (issue #112) */
 .m-name-hit { background: var(--mention-bg); color: var(--mention-fg); border-radius: 3px; padding: 0 1px; }
-.m-status { font-size: calc(12px * var(--text-scale)); color: var(--muted-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.m-owner, .insp-owner { font-size: calc(12px * var(--text-scale)); color: var(--muted-2); overflow-wrap: anywhere; }
+.m-status { font-size: var(--fs-sm); color: var(--muted-2); }
+.m-owner, .insp-owner { font-size: var(--fs-sm); color: var(--muted-2); overflow-wrap: anywhere; }
 .m-owner strong, .insp-owner strong { font-weight: 600; color: var(--muted); }
-/* the first line of the status note: one line, muted, an ellipsis; a stale one fades (#1168) */
-.m-work { min-width: 0; font-size: var(--fs-sm); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.m-work-faded { opacity: .55; }
-.m-work .md-code { padding: 0 var(--sp-1); font-size: var(--fs-xs); }
+/* the Members row (#1168): scoped to #buddy-list .member, since the mention picker and the room's people list
+   reuse these classes. A long name is cut, not wrapped: the row stays short. */
+#buddy-list .member .m-open { flex-wrap: nowrap; gap: var(--sp-1); min-width: 0; max-width: 100%; }
+#buddy-list .member .m-name-line { flex-wrap: nowrap; gap: var(--sp-1) var(--sp-2); }
+#buddy-list .member .m-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
+#buddy-list .member .m-status { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* the first line of the status note: one line, muted, an ellipsis; a stale one fades */
+#buddy-list .member .m-work { min-width: 0; font-size: var(--fs-sm); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#buddy-list .member .m-work .md-url { display: inline; margin-left: 4px; }  /* the real URL of a labeled link stays on the line */
+#buddy-list .member .m-work-faded { opacity: .55; }
+#buddy-list .member .m-work .md-code { padding: 0 var(--sp-1); font-size: var(--fs-xs); }
 /* a claim is a one-line pill: the key and the time left (the note is in the inspector) */
-.m-claim {
+#buddy-list .member .m-claim {
   display: flex; align-items: baseline; gap: var(--sp-2); align-self: flex-start; min-width: 0; max-width: 100%;
   padding: 0 var(--sp-2);
   background: var(--bg); border: 1px solid var(--pane-border); border-radius: var(--r-pill);
   font-size: var(--fs-sm); white-space: nowrap;
 }
-.m-claim-key { min-width: 0; font-family: var(--mono); font-weight: 700; color: var(--fg); overflow: hidden; text-overflow: ellipsis; }
-.m-claim-left { flex: none; color: var(--muted-2); }
-.m-warn { font-size: calc(12px * var(--text-scale)); font-weight: 500; color: var(--danger); line-height: 1.35; }
-.m-away { font-size: calc(12px * var(--text-scale)); font-style: italic; color: var(--muted-2); }
+#buddy-list .member .m-claim-key { min-width: 0; font-family: var(--mono); font-weight: 700; color: var(--fg); overflow: hidden; text-overflow: ellipsis; }
+#buddy-list .member .m-claim-left { flex: none; color: var(--muted-2); }
+.m-chips { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; font-size: var(--fs-sm); color: var(--muted-2); }
+.m-chips .tier, .insp-chips .tier { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.m-warn { font-size: var(--fs-sm); font-weight: 500; color: var(--danger); line-height: 1.35; }
+.m-away { font-size: var(--fs-sm); font-style: italic; color: var(--muted-2); }
 .m-parked {
   display: block;
   margin-top: 2px;
@@ -1965,7 +1972,7 @@ button.nick:hover { text-decoration: underline; text-underline-offset: 2px; }
   border-radius: 7px;
   background: var(--amber-bg);
   color: var(--amber-fg);
-  font-size: calc(12px * var(--text-scale));
+  font-size: var(--fs-sm);
   line-height: 1.35;
 }
 .m-parked .ic { width: 13px; height: 13px; margin-right: 5px; vertical-align: -2px; color: inherit; }

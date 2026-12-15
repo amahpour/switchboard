@@ -1932,7 +1932,11 @@
   }
 
   function scheduleClaimTick() {
-    if (claimTickTimer === null && (claimLefts.length || inspLefts.length)) claimTickTimer = setTimeout(claimTick, CLAIM_TICK_MS);
+    if (!claimLefts.length && !inspLefts.length) {  // nothing on screen needs the tick: stop it (#1168)
+      if (claimTickTimer !== null) { clearTimeout(claimTickTimer); claimTickTimer = null; }
+      return;
+    }
+    if (claimTickTimer === null) claimTickTimer = setTimeout(claimTick, CLAIM_TICK_MS);
   }
 
   // The status is a short Markdown note (#1168). A row shows its first line: inline Markdown from md.js
@@ -1947,7 +1951,8 @@
           return Array.from(frag.firstChild.childNodes);
         }
       } catch (e) { /* the plain text below */ }
-      return [document.createTextNode(md.firstLine(text, 200))];
+      // only this line: firstLine over the whole note would skip a '---' or a fence and show a later one
+      return [document.createTextNode(md.firstLine(first, 200) || first.trim())];
     }
     return [document.createTextNode(first.trim())];
   }
@@ -2944,6 +2949,7 @@
     state.inspSeq += 1;  // a response still in flight is dropped
     clearTimeout(state.inspTimer);
     state.inspTimer = null;
+    inspLefts = [];  // its countdown nodes go with it, so the minute tick stops when no row needs it (#1168)
     setPaneView(false);
     markSel();
     renderBuddies();
@@ -3051,6 +3057,13 @@
     return [String(e.kind || ''), '', 'tl-other'];
   }
 
+  // A redraw (a note going stale, a claim ending) rebuilds the inspector, and refocus() finds a control by its
+  // data-focus key: give each link of a note one, by its place in the note.
+  function keyLinks(root, prefix) {
+    let i = 0;
+    for (const a of root.querySelectorAll('a')) a.dataset.focus = prefix + ':' + (i++);
+  }
+
   // Working on: the whole note through md.js, as a message body goes (links, code and lists stay safe).
   function workSection(m) {
     if (!m.status_line) return null;
@@ -3072,6 +3085,7 @@
     const card = mdBody(m.status_line, [], []);
     card.classList.remove('msg-text');
     card.classList.add('insp-work-card');
+    keyLinks(card, 'work-link');
     sec.append(head, card);
     return sec;
   }
@@ -3094,6 +3108,7 @@
       if (c.note) {
         const note = el('span', 'insp-claim-note');
         note.append(noteNodes(c.note));
+        keyLinks(note, 'claim-link:' + c.key);
         card.append(note);
       }
       const left = el('span', 'insp-claim-left', claimLeft(c));

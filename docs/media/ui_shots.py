@@ -3824,7 +3824,7 @@ def shoot_claim_board(browser: Any, out: Path, world: Any) -> None:
                 page.click("#buddy-toggle")  # Members is a sheet on a phone, over the Board
                 expect(page.locator("#app")).to_have_class(re.compile(r"\bsheet-open\b"))
             claim = page.locator('#buddy-list .member[data-name="claude-1"] .m-claim')
-            expect(claim).to_contain_text("build")  # a pill: the key and the time left (#1168)
+            expect(claim).to_contain_text("pr-56")  # a pill: the key and the time left (#1168)
             expect(claim.locator(".m-claim-note")).to_have_count(0)
             page.mouse.move(0, 0)
             settle(page)  # a phone's sheet is still sliding up: measure it where it stops

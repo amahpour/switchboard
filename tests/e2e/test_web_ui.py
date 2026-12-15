@@ -1703,6 +1703,131 @@ def test_inspector_marks_a_stale_note(ui: UI) -> None:
     expect(page.locator("#insp-body .insp-work")).to_have_class(re.compile(r"is-stale"))
 
 
+def test_the_inspector_tier_box_wraps_inside_the_pane(ui: UI) -> None:
+    """#1168 review: the row's tier box left Members, and its wrap rule went with it, so the Inspector's own
+    "claude:https (over HTTPS: woken at stop)" ran off the pane's right edge on a desktop window. Fails when
+    the tier box is wider than the inspector's body."""
+    page = ui.open()
+    page.click('#buddy-list .member[data-name="claude-1"] .m-open')
+    expect(page.locator("#insp-body .insp-chips .tier").first).to_be_visible()
+    # the seeded agent's note is short: give the box the long text a real one has
+    page.evaluate(
+        "() => { document.querySelector('#insp-body .insp-chips .tier').textContent ="
+        " 'claude:https (over HTTPS: woken at stop, with a long note)'; }"
+    )
+    wait_js(
+        page,
+        """() => {
+          const t = document.querySelector('#insp-body .insp-chips .tier').getBoundingClientRect();
+          const body = document.getElementById('insp-body');
+          const b = body.getBoundingClientRect();
+          return t.right <= b.right + 0.5 && b.width > 0 && body.scrollWidth <= body.clientWidth;
+        }""",
+    )
+
+
+def test_a_redraw_of_the_inspector_keeps_focus_on_a_note_and_claim_link(ui: UI) -> None:
+    """#1168 review: the inspector is rebuilt when a note goes stale or a claim ends, and a link in Working on
+    or in a Claims card had no data-focus key, so the keyboard focus dropped to the page. The page's clock is
+    Playwright's, so the deadlines pass when the test says. Fails when the focused link is not the same one
+    after the redraw."""
+    room = "e2e-note-focus"
+    ui.world.create_room("#" + room)
+    ui.world.add_agents("#" + room, ("claude-1",))
+    ui.world.agent_status("#" + room, "claude-1", "Reviewing [the PR](https://example.com/pr/9)")
+    for key, ttl in (("short", 120), ("long", 7200)):
+        note = f"see https://example.com/{key}"
+        assert ui.world.agent_call("#" + room, "claude-1", "claim", key=key, ttl=ttl, note=note)["ok"]
+    page = ui.context().new_page()
+    page.clock.install()
+    page.goto(ui.world.broker.login_url())
+    expect(page.locator("#st-conn")).to_have_text("Connected")
+    open_room(page, room)
+    page.click('#buddy-list .member[data-name="claude-1"] .m-open')
+    work_link = page.locator("#insp-body .insp-work-card a")
+    expect(work_link).to_have_attribute("href", "https://example.com/pr/9")
+    long_link = page.locator("#insp-body .insp-claim", has_text="long").locator("a")
+    expect(page.locator("#insp-body .insp-claim")).to_have_count(2)
+    long_link.focus()
+    expect(long_link).to_be_focused()
+    page.clock.run_for(125_000)  # the short claim ends: the inspector is redrawn
+    expect(page.locator("#insp-body .insp-claim")).to_have_count(1)
+    expect(long_link).to_be_focused()
+    work_link.focus()
+    expect(work_link).to_be_focused()
+    page.clock.run_for(31 * 60_000)  # the note goes stale: redrawn again
+    expect(page.locator("#insp-body .insp-work")).to_have_class(re.compile(r"is-stale"))
+    expect(work_link).to_be_focused()
+
+
+def test_the_members_row_previews_the_notes_first_line_even_when_it_is_a_block(ui: UI) -> None:
+    """#1168 review: a first line that is "---", a fence opener or a list item fell back to md.firstLine over
+    the whole note, which skips a rule or a fence and showed a later line. The row shows the first line.
+    Fails when the row shows "real first line" or "second" instead of the first line."""
+    room = "e2e-note-block"
+    ui.world.create_room("#" + room)
+    ui.world.add_agents("#" + room, ("claude-1", "codex-1", "devin-1"))
+    ui.world.agent_status("#" + room, "claude-1", "---\nreal first line")
+    ui.world.agent_status("#" + room, "codex-1", "```py\nprint(1)\n```")
+    ui.world.agent_status("#" + room, "devin-1", "- item one\n- second")
+    page = ui.open(room=room)
+    for name, text in (("claude-1", "---"), ("codex-1", "```py"), ("devin-1", "item one")):
+        expect(page.locator(f'#buddy-list .member[data-name="{name}"] .m-work')).to_have_text(text)
+
+
+def test_a_labeled_link_in_the_row_note_keeps_the_row_one_line_on_a_phone(ui: UI) -> None:
+    """#1168 review: md.js shows a labeled link's real URL in a span that is a block on a phone, so a first
+    line with [text](url) took several lines of the row. Fails when that row's note is taller than a plain
+    note's, on a 390-wide phone."""
+    room = "e2e-note-link-phone"
+    ui.world.create_room("#" + room)
+    ui.world.add_agents("#" + room, ("claude-1", "codex-1"))
+    ui.world.agent_status("#" + room, "claude-1", "Reviewing [the PR](https://example.com/pr/56) now")
+    ui.world.agent_status("#" + room, "codex-1", "Reviewing the PR now")
+    page = ui.open(room=room, **PHONE)
+    page.click("#buddy-toggle")
+    expect(page.locator('#buddy-list .member[data-name="claude-1"] .m-work a')).to_have_count(1)
+    wait_js(  # one line, not two or three: under 1.5 times a plain note's height
+        page,
+        """() => {
+          const h = n => document.querySelector(`#buddy-list .member[data-name="${n}"] .m-work`)
+            .getBoundingClientRect().height;
+          return h('codex-1') > 0 && h('claude-1') < h('codex-1') * 1.5;
+        }""",
+    )
+    no_horizontal_scroll(page)
+
+
+def test_the_claim_tick_stops_when_no_claim_is_on_screen(ui: UI) -> None:
+    """#1168 review: closing the inspector kept its countdown nodes, so in a next room with no claims the
+    minute timer kept running until the old claims expired. The page's setTimeout is wrapped to count the
+    pending 60 s timers. Fails when one is still pending in the room without claims."""
+    ui.world.create_room("#e2e-tick-a")
+    ui.world.create_room("#e2e-tick-b")
+    ui.world.add_agents("#e2e-tick-a", ("claude-1",))
+    assert ui.world.agent_call("#e2e-tick-a", "claude-1", "claim", key="pr-1", ttl=3600)["ok"]
+    script = """
+      window.__pending = new Set();
+      const st = window.setTimeout.bind(window), ct = window.clearTimeout.bind(window);
+      window.setTimeout = function (fn, ms, ...a) {
+        if (ms !== 60000) return st(fn, ms, ...a);
+        const id = st(function () { window.__pending.delete(id); fn(...a); }, ms);
+        window.__pending.add(id);
+        return id;
+      };
+      window.clearTimeout = function (id) { window.__pending.delete(id); return ct(id); };
+    """
+    page = ui.open(room="e2e-tick-a", init_script=script)
+    expect(page.locator("#buddy-list .m-claim")).to_have_count(1)
+    assert page.evaluate("window.__pending.size") == 1
+    page.click('#buddy-list .member[data-name="claude-1"] .m-open')
+    expect(page.locator("#insp-body .insp-claim")).to_have_count(1)
+    page.keyboard.press("Escape")
+    open_room(page, "e2e-tick-b")
+    expect(page.locator("#buddy-list .m-claim")).to_have_count(0)
+    assert page.evaluate("window.__pending.size") == 0
+
+
 def test_inspector_shows_the_member_detail(ui: UI) -> None:
     page = ui.open()
     with page.expect_response(lambda r: r.url.endswith("/api/rooms/build/members/bench")) as got:
@@ -2869,20 +2994,23 @@ def test_a_catchup_entry_keeps_the_draft_and_esc_brings_it_back(ui: UI) -> None:
 
 
 def test_the_tier_badge_says_how_the_agent_is_woken(ui: UI) -> None:
-    """#211: the Members list has no help paragraph under it. Each tier badge says, on hover,
-    how switchboard wakes that agent, and the Inspector says it under the badge, for a phone."""
+    """#211, #1168: the Members list has no help paragraph, and its row no longer carries the tier box. The
+    Inspector's badge says, on hover, how switchboard wakes the agent, and its text says it below."""
     page = ui.open()
     expect(page.locator("#buddy .pane-foot, #pane .pane-foot")).to_have_count(0)
     expect(page.locator("#buddy-list")).not_to_contain_text("Select an agent to inspect it")
-    badge = page.locator('#buddy-list .member[data-name="claude-1"] code.tier')
+    expect(page.locator('#buddy-list .member[data-name="claude-1"] code.tier')).to_have_count(0)
     how = "Claude Code over HTTPS: its Stop hook waits for messages and wakes it when it is idle"
-    expect(badge).to_have_attribute("title", f"How switchboard wakes it: {how}")
-    devin = page.locator('#buddy-list .member[data-name="devin-1"] code.tier')
-    expect(devin).to_have_attribute(
+    page.click('#buddy-list .member[data-name="claude-1"]')
+    expect(page.locator("#insp-body code.tier")).to_have_attribute(
+        "title", f"How switchboard wakes it: {how}"
+    )
+    expect(page.locator("#insp-tier-how")).to_have_text(how)
+    page.keyboard.press("Escape")
+    page.click('#buddy-list .member[data-name="devin-1"]')
+    expect(page.locator("#insp-body code.tier")).to_have_attribute(
         "title", re.compile(r"only while wait\(\) is open.*capped.*type in Devin")
     )
-    page.click('#buddy-list .member[data-name="claude-1"]')
-    expect(page.locator("#insp-tier-how")).to_have_text(how)
 
 
 def test_empty_room_copy_keeps_its_icon(ui: UI) -> None:

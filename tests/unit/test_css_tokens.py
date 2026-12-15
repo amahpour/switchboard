@@ -27,7 +27,7 @@ COVERED = re.compile(
 PX = re.compile(r"(?<![\w.])(\d*\.?\d+)px\b")
 
 # The raw pixel values left in padding, margin, gap, font size and corner radius. Only goes down (UI.md).
-RAW_PX = 1175
+RAW_PX = 1172
 
 
 def _rules(css: str) -> str:
