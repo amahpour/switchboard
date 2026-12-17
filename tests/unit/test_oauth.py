@@ -193,14 +193,25 @@ def test_a_repeated_or_oversized_parameter_is_refused(state: Any) -> None:
         oauth.parse_authorize(state, query(state="x" * 512, extra="y" * oauth.QUERY_MAX))
 
 
-def test_the_errors_sent_to_a_client_carry_its_state_and_nothing_else_of_ours() -> None:
-    """The redirect back to the agent is its own address with ``error``, a description and its own
-    ``state``. Fails if ``state`` is dropped (the client could not match the answer) or a second ``?``
-    appears."""
+def test_the_errors_sent_to_a_client_carry_its_state_and_the_issuer_and_nothing_else_of_ours() -> None:
+    """The redirect back to the agent is its own address with ``error``, a description, its own ``state``
+    and the issuer (``iss``, RFC 9207). Fails if ``state`` or ``iss`` is dropped (the client could not match
+    the answer, or tell which server sent it) or a second ``?`` appears."""
     err = oauth.OAuthError("invalid_request", "bad thing", redirect_uri=REDIRECT, state="s1")
-    url = oauth.error_redirect(err)
-    assert url == REDIRECT + "?error=invalid_request&error_description=bad+thing&state=s1"
+    url = oauth.error_redirect(err, "https://sb.example.com")
+    assert url == (
+        REDIRECT
+        + "?error=invalid_request&error_description=bad+thing&state=s1&iss=https%3A%2F%2Fsb.example.com"
+    )
     assert oauth.redirect_with(REDIRECT, code="c", state=None) == REDIRECT + "?code=c"
+
+
+def test_the_metadata_says_every_answer_names_the_issuer(state: Any) -> None:
+    """RFC 9207 §3: the authorization server's metadata says it sends ``iss``, and its issuer is the one the
+    protected resource names. Fails if the flag goes, or the two documents name different issuers."""
+    doc = oauth.authorization_server(state)
+    assert doc["authorization_response_iss_parameter_supported"] is True
+    assert oauth.protected_resource(state)["authorization_servers"] == [doc["issuer"]]
 
 
 def test_a_code_works_once_and_only_for_sixty_seconds(state: Any, clock: FakeClock) -> None:

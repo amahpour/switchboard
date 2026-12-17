@@ -1547,7 +1547,9 @@ def install(app: FastAPI, state: "BrokerState") -> None:
             oauth.parse_authorize(state, oauth_items(request))
         except oauth.OAuthError as e:
             if e.redirect_uri is not None:
-                return RedirectResponse(oauth.error_redirect(e), status_code=303, headers=NO_STORE)
+                return RedirectResponse(
+                    oauth.error_redirect(e, oauth.issuer(state)), status_code=303, headers=NO_STORE
+                )
             return FileResponse(oauth_page, status_code=400, media_type="text/html", headers=NO_STORE)
         resp = FileResponse(oauth_page, media_type="text/html", headers=NO_STORE)
         w = who(request)
@@ -1621,7 +1623,7 @@ def install(app: FastAPI, state: "BrokerState") -> None:
         got = await oauth_decision(request)
         if isinstance(got, Response):
             return got
-        return _ok({"redirect": oauth.denied_redirect(got[0])})
+        return _ok({"redirect": oauth.denied_redirect(got[0], oauth.issuer(state))})
 
     # --------------------------------------------------------------- api
     @app.get("/api/me")

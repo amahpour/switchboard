@@ -1,0 +1,3 @@
+### Fixed
+
+- **ChatGPT signs in with the one redirect URI it uses for every server that names its issuer.** Every answer the sign-in sends back to a client (the code, a denial and an error) now carries `iss`, and the server's metadata says so (`authorization_response_iss_parameter_supported`, RFC 9207). Before, ChatGPT used a redirect URI of its own for each connection (`https://chatgpt.com/connector/oauth/<id>`), so its first sign-in was refused until an admin listed that exact address under Connector sign-in; now an admin lists `https://chatgpt.com/connector_platform_oauth_redirect` once. Claude, Claude Code and Codex ignore `iss` and sign in as before.
