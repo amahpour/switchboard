@@ -149,6 +149,8 @@ def test_the_discovery_documents_name_this_server_and_the_one_way_in(
     assert doc["token_endpoint_auth_methods_supported"] == ["none"]
     assert doc["grant_types_supported"] == ["authorization_code"]
     assert doc["response_types_supported"] == ["code"]
+    # RFC 9207: every answer to the client names its issuer, so ChatGPT uses its one stable redirect URI
+    assert doc["authorization_response_iss_parameter_supported"] is True
     r = agent.c.get("/mcp")
     assert r.status_code == 401
     assert r.headers["www-authenticate"] == (
@@ -250,6 +252,24 @@ def test_codex_registers_a_redirect_with_a_random_path_and_it_works(broker: InPr
     c.close()
 
 
+def test_every_answer_to_the_client_names_the_issuer(broker: InProcBroker, agent: Agent) -> None:
+    """RFC 9207: the code, a denial and an error each carry ``iss``, exactly the issuer in the metadata and in
+    the protected resource's ``authorization_servers``. ChatGPT uses its one stable redirect URI only for a
+    server that does this; without it, each connection needs its own redirect URI on the admin's list.
+    Fails if any answer to the client leaves ``iss`` out or names another issuer."""
+    web = broker.web_client()
+    agent.register()
+    issuer = agent.c.get("/.well-known/oauth-authorization-server").json()["issuer"]
+    assert agent.c.get("/.well-known/oauth-protected-resource").json()["authorization_servers"] == [issuer]
+    ok = urllib.parse.urlsplit(approve(broker, web, agent).json()["redirect"])
+    assert urllib.parse.parse_qs(ok.query)["iss"] == [issuer]
+    no = web.post("/api/oauth/deny", json={"query": agent.query()}, headers=broker.write_headers())
+    assert urllib.parse.parse_qs(urllib.parse.urlsplit(no.json()["redirect"]).query)["iss"] == [issuer]
+    err = web.get("/oauth/authorize?" + agent.query(response_type="token"))
+    assert err.status_code == 303
+    assert urllib.parse.parse_qs(urllib.parse.urlsplit(err.headers["location"]).query)["iss"] == [issuer]
+
+
 def test_deny_tells_the_agent_and_makes_nothing(broker: InProcBroker, agent: Agent) -> None:
     """Deny sends the agent ``access_denied`` with its own state, so it stops waiting; no code, no token.
     Fails if Deny leaves the agent hanging or leaves anything behind."""
@@ -257,7 +277,9 @@ def test_deny_tells_the_agent_and_makes_nothing(broker: InProcBroker, agent: Age
     agent.register()
     r = web.post("/api/oauth/deny", json={"query": agent.query()}, headers=broker.write_headers())
     assert r.status_code == 200
-    assert r.json()["redirect"] == f"{REDIRECT}?error=access_denied&state={agent.state}"
+    assert r.json()["redirect"] == (
+        f"{REDIRECT}?error=access_denied&state={agent.state}&iss={urllib.parse.quote(broker.base, safe='')}"
+    )
     assert not broker.state.oauth._live and web.get("/api/agent-tokens").json()["tokens"] == []
 
 
@@ -428,6 +450,7 @@ def test_other_mistakes_in_a_request_from_a_known_client_are_sent_back_to_it(
         assert f"{loc.scheme}://{loc.netloc}{loc.path}" == REDIRECT
         got = urllib.parse.parse_qs(loc.query)
         assert got["error"] == [code] and got["state"] == [agent.state]
+        assert got["iss"] == [broker.base]  # RFC 9207 §2: an error response names the issuer too
 
 
 # ------------------------------------------------------------------ who may approve

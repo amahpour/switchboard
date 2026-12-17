@@ -124,7 +124,9 @@ def protected_resource(state: "BrokerState") -> dict[str, Any]:
 
 
 def authorization_server(state: "BrokerState") -> dict[str, Any]:
-    """RFC 8414: PKCE ``S256`` only, public clients only, one grant, and no refresh token."""
+    """RFC 8414: PKCE ``S256`` only, public clients only, one grant, and no refresh token. RFC 9207: every
+    answer to the client names the issuer (``iss``), which is how ChatGPT knows it may use its one stable
+    redirect URI instead of one for each connection."""
     base = issuer(state)
     return {
         "issuer": base,
@@ -136,6 +138,7 @@ def authorization_server(state: "BrokerState") -> dict[str, Any]:
         "grant_types_supported": ["authorization_code"],
         "code_challenge_methods_supported": ["S256"],
         "token_endpoint_auth_methods_supported": ["none"],
+        "authorization_response_iss_parameter_supported": True,
     }
 
 
@@ -310,14 +313,17 @@ def redirect_with(uri: str, **params: str | None) -> str:
     return uri + "?" + urllib.parse.urlencode({k: v for k, v in params.items() if v is not None})
 
 
-def error_redirect(err: OAuthError) -> str:
+def error_redirect(err: OAuthError, iss: str) -> str:
+    """An error sent back to the client, with its ``state`` and this server's issuer (RFC 9207 §2)."""
     if err.redirect_uri is None:
         raise ValueError("this error is for the person, not for the client")
-    return redirect_with(err.redirect_uri, error=err.code, error_description=err.description, state=err.state)
+    return redirect_with(
+        err.redirect_uri, error=err.code, error_description=err.description, state=err.state, iss=iss
+    )
 
 
-def denied_redirect(req: AuthRequest) -> str:
-    return redirect_with(req.redirect_uri, error="access_denied", state=req.state)
+def denied_redirect(req: AuthRequest, iss: str) -> str:
+    return redirect_with(req.redirect_uri, error="access_denied", state=req.state, iss=iss)
 
 
 def consent_view(state: "BrokerState", req: AuthRequest, who: "Who") -> dict[str, Any]:
@@ -366,7 +372,7 @@ def approve(state: "BrokerState", req: AuthRequest, who: "Who", device: Any) -> 
             "to": connector_redirects.host_of(req.redirect_uri) if req.kind == HTTPS else "loopback",
         },
     )
-    return redirect_with(req.redirect_uri, code=code, state=req.state)
+    return redirect_with(req.redirect_uri, code=code, state=req.state, iss=issuer(state))
 
 
 # ---------------------------------------------------------------- codes, and the token endpoint
