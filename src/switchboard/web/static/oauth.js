@@ -105,6 +105,9 @@
         + ' sign in here, post as you or run a command. Approve only if you just added this switchboard as a'
         + ' connector at ' + site + ' yourself. You can revoke it any time in Settings → Agents.';
     }
+    // only a sign-in from this computer, while cloud agents are on, and never ticked to begin with (#1173)
+    $('consent-as-cloud').checked = false;
+    $('consent-cloud-choice').classList.toggle('hidden', !(v.cloud_choice === true && !site));
     const confirm = $('consent-confirm');
     confirm.classList.toggle('hidden', !needsCheck);
     $('consent-user').value = v.email || v.person;
@@ -159,6 +162,11 @@
     show('step-error');
   }
 
+  // the box counts only while it is shown: the broker refuses as_cloud for anything but the choice it offered
+  function cloudChoice() {
+    return !$('consent-cloud-choice').classList.contains('hidden') && $('consent-as-cloud').checked;
+  }
+
   async function approve(ev) {
     ev.preventDefault();
     consentError(null);
@@ -176,7 +184,7 @@
         await W.post('/api/signin/check', { password: typed });
         needsCheck = false;
       }
-      goBack((await W.post('/api/oauth/approve', { query: QUERY, device: device })).redirect);
+      goBack((await W.post('/api/oauth/approve', { query: QUERY, device: device, as_cloud: cloudChoice() })).redirect);
     } catch (e) {
       busy(false);
       if (e.code === 'reauth') {  // the five minutes ran out in between

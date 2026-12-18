@@ -2524,6 +2524,8 @@ body.login {
 .consent-facts dt { flex: 0 0 9.5em; color: var(--muted); }
 .consent-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; font-weight: 600; color: var(--fg); }
 .consent-confirm { display: flex; flex-direction: column; gap: 8px; }
+.consent-cloud-choice { display: flex; flex-direction: column; gap: var(--sp-1); }
+.consent-cloud-choice .check-row { display: flex; align-items: center; gap: var(--sp-2); font-weight: 500; min-height: var(--target); }
 .consent-confirm .btn { height: 34px; font-size: calc(13.5px * var(--text-scale)); }
 @media (max-width: 480px) {
   .consent-facts > div { flex-direction: column; gap: 0; }

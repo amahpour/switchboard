@@ -21,7 +21,7 @@ from playwright.sync_api import Browser, BrowserContext, Page, Route, expect
 from test_agent_tokens_ui import ADMIN_PW, checked_now, revoke_all
 from test_web_ui import PHASE_REPORTS, PHONE, UI, open_settings
 
-from switchboard.broker import agent_tokens, oauth
+from switchboard.broker import agent_tokens, cloud_agents, oauth
 from switchboard.broker.auth import WebOrigin
 
 pytestmark = pytest.mark.e2e
@@ -360,3 +360,63 @@ def test_the_page_only_opens_the_agents_own_loopback_address(
     page.click("#consent-approve")
     expect(page.locator("#consent-error")).to_contain_text("won’t open")
     assert page.url.startswith(b.state.web_origin.origin + "/oauth/authorize") and got == []
+
+
+def test_the_cloud_box_shows_only_when_offered_and_approving_with_it_makes_a_cloud_token(
+    ui: UI, hosted: tuple[InProcBroker, str]
+) -> None:
+    """A sign-in from this computer shows one unticked box, "Connect as a cloud agent", only while cloud
+    agents are on (the broker's ``cloud_choice``); with them off there is none and the sign-in is a coding
+    agent's token as before. Approving with it ticked sends ``as_cloud: true`` and the token that comes of
+    it is a cloud agent's, signed in from the loopback host. Fails if the box shows without ``cloud_choice``,
+    starts ticked, is not sent, or if an unticked Approve sends it."""
+    b, _ = hosted
+    revoke_all(hosted)
+    checked_now(hosted)
+    box = "#consent-as-cloud"
+    try:
+        # off: no box, and Approve sends no cloud choice
+        agent = Agent(b.state.web_origin.origin)
+        page, got = open_consent(ui, hosted, agent)
+        expect(page.locator("#step-consent")).to_be_visible()
+        expect(page.locator("#consent-cloud-choice")).to_be_hidden()
+        sent: list[Any] = []
+        page.on(
+            "request",
+            lambda r: sent.append(r.post_data_json) if r.url.endswith("/api/oauth/approve") else None,
+        )
+        page.fill("#consent-device", "plain-one")
+        page.click("#consent-approve")
+        expect(page).to_have_url(AT_THE_AGENT)
+        assert sent and sent[0]["as_cloud"] is False, sent
+        assert (
+            agent.exchange(urllib.parse.parse_qs(urllib.parse.urlsplit(got[0]).query)["code"][0]).status_code
+            == 200
+        )
+        revoke_all(hosted)
+
+        # on: the box shows, unticked, with its hint; ticking it and approving sends as_cloud true
+        b.on_loop(cloud_agents.set_enabled, b.state, True, "admin")
+        agent = Agent(b.state.web_origin.origin)
+        page, got = open_consent(ui, hosted, agent)
+        expect(page.locator("#consent-cloud-choice")).to_be_visible()
+        expect(page.locator(box)).not_to_be_checked()
+        expect(page.locator("#consent-cloud-choice")).to_contain_text("Connect as a cloud agent")
+        expect(page.locator("#consent-as-cloud-hint")).to_contain_text("no switchboard plugin")
+        sent = []
+        page.on(
+            "request",
+            lambda r: sent.append(r.post_data_json) if r.url.endswith("/api/oauth/approve") else None,
+        )
+        page.fill("#consent-device", "grok-bot")
+        page.check(box)
+        page.click("#consent-approve")
+        expect(page).to_have_url(AT_THE_AGENT)
+        assert sent and sent[0]["as_cloud"] is True, sent
+        t = agent.exchange(urllib.parse.parse_qs(urllib.parse.urlsplit(got[0]).query)["code"][0])
+        assert t.status_code == 200, t.text
+        row = b.on_loop(lambda: b.state.store.agent_token_for_device("grok-bot"))
+        assert row is not None and row.is_cloud and row.signed_in_from == "localhost"
+    finally:
+        b.on_loop(cloud_agents.set_enabled, b.state, False, "admin")
+        revoke_all(hosted)

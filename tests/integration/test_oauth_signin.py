@@ -187,6 +187,7 @@ def test_an_agent_signs_in_through_the_browser_and_the_token_is_an_agent_token(
         "password": False,
         "passkeys": 0,
         "device_rule": agent_tokens.DEVICE_RULE,
+        "cloud_choice": False,  # cloud agents are off here (#1173)
     }
 
     r = approve(broker, web, agent)
