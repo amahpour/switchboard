@@ -368,8 +368,9 @@ def test_the_cloud_box_shows_only_when_offered_and_approving_with_it_makes_a_clo
     """A sign-in from this computer shows one unticked box, "Connect as a cloud agent", only while cloud
     agents are on (the broker's ``cloud_choice``); with them off there is none and the sign-in is a coding
     agent's token as before. Approving with it ticked sends ``as_cloud: true`` and the token that comes of
-    it is a cloud agent's, signed in from the loopback host. Fails if the box shows without ``cloud_choice``,
-    starts ticked, is not sent, or if an unticked Approve sends it."""
+    it is a cloud agent's, signed in from the loopback host, and while it is ticked the card describes a cloud
+    agent's token, not a coding agent's. Fails if the box shows without ``cloud_choice``, starts ticked, is
+    not sent, if an unticked Approve sends it, or if the card's copy doesn't follow the box."""
     b, _ = hosted
     revoke_all(hosted)
     checked_now(hosted)
@@ -409,6 +410,18 @@ def test_the_cloud_box_shows_only_when_offered_and_approving_with_it_makes_a_clo
             lambda r: sent.append(r.post_data_json) if r.url.endswith("/api/oauth/approve") else None,
         )
         page.fill("#consent-device", "grok-bot")
+        # the card says what the token can do: a coding agent's until the box is ticked, a cloud agent's after
+        expect(page.locator("#consent-grant")).to_be_visible()
+        expect(page.locator("#consent-grant-cloud")).to_be_hidden()
+        page.check(box)
+        expect(page.locator("#consent-grant")).to_be_hidden()
+        expect(page.locator("#consent-grant-cloud")).to_contain_text("your cloud agent")
+        expect(page.locator("#consent-device-rule")).to_be_hidden()
+        expect(page.locator("#consent-device-rule-cloud")).to_be_visible()
+        page.uncheck(box)
+        expect(page.locator("#consent-grant")).to_be_visible()
+        expect(page.locator("#consent-grant-cloud")).to_be_hidden()
+        expect(page.locator("#consent-device-rule")).to_be_visible()
         page.check(box)
         page.click("#consent-approve")
         expect(page).to_have_url(AT_THE_AGENT)

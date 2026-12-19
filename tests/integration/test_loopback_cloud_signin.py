@@ -82,8 +82,10 @@ def test_a_loopback_sign_in_with_the_box_makes_a_cloud_agents_token(
 def test_a_loopback_sign_in_without_the_box_is_a_coding_agents_token_as_before(
     broker: InProcBroker, web: httpx.Client, app: Agent
 ) -> None:
-    """No ``as_cloud``, or ``false``, is today's token even with cloud agents on. Fails if cloud becomes the
-    default for a loopback sign-in (it would end Codex's and Claude Code's plugin hooks)."""
+    """With the box offered (cloud agents on), no ``as_cloud``, or ``false``, is today's token, and the
+    approve event records the choice as ``false`` both times. Fails if cloud becomes the default for a
+    loopback sign-in (it would end Codex's and Claude Code's plugin hooks), or if the choice the person left
+    unticked isn't recorded."""
     admin_switch(broker, True)
     token = token_of(broker, web, app)
     row = row_of(broker, token)
@@ -91,6 +93,7 @@ def test_a_loopback_sign_in_without_the_box_is_a_coding_agents_token_as_before(
     other = Agent(app.c, broker.base, name="Codex")
     other.state = "s" * 16
     assert other.register().status_code == 201
+    assert web.get("/api/oauth/consent?" + other.query()).json()["cloud_choice"] is True
     r = web.post(
         "/api/oauth/approve",
         json={"query": other.query(), "device": "second", "as_cloud": False},
@@ -99,6 +102,11 @@ def test_a_loopback_sign_in_without_the_box_is_a_coding_agents_token_as_before(
     assert r.status_code == 200, r.text
     t = other.exchange(code_of(r.json()["redirect"], other.redirect, other.state))
     assert not row_of(broker, t.json()["access_token"]).is_cloud
+    events = [
+        json.loads(r[0])
+        for r in raw(broker.state.store).execute("SELECT data FROM events WHERE kind='agent_tokens'")
+    ]
+    assert [e.get("as_cloud") for e in events if e["what"] == "approve"] == [False, False]
 
 
 def test_as_cloud_is_refused_while_cloud_agents_are_off(
