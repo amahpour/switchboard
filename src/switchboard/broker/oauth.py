@@ -38,7 +38,7 @@ from collections import OrderedDict, deque
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from switchboard.broker import agent_tokens, connector_redirects
+from switchboard.broker import agent_tokens, cloud_agents, connector_redirects
 from switchboard.broker.auth import sha256_hex
 from switchboard.broker.service import ServiceError
 from switchboard.clock import Clock
@@ -346,16 +346,25 @@ def consent_view(state: "BrokerState", req: AuthRequest, who: "Who") -> dict[str
         ),
         "passkeys": len(state.store.passkeys_of(who.person_id)),
         "device_rule": agent_tokens.DEVICE_RULE,
+        # a sign-in from this computer may ask for a cloud agent's token (#1173): only offered while cloud
+        # agents are on, and never read from what the app says about itself
+        "cloud_choice": req.kind == LOOPBACK and cloud_agents.enabled(state.store),
     }
 
 
-def approve(state: "BrokerState", req: AuthRequest, who: "Who", device: Any) -> str:
+def approve(state: "BrokerState", req: AuthRequest, who: "Who", device: Any, as_cloud: bool = False) -> str:
     """The person said yes: check the device name the way Make a token does, make the one-time code,
     and return the address to send the browser to. The caller checked the session and, on a hosted
-    broker, the fresh check."""
+    broker, the fresh check. ``as_cloud`` (#1173) is the person's box on the consent card: a cloud
+    agent's token for a sign-in from this computer, refused for any other redirect and while cloud
+    agents are off."""
+    if as_cloud and not (req.kind == LOOPBACK and cloud_agents.enabled(state.store)):
+        raise ServiceError(
+            "forbidden", "connecting as a cloud agent needs cloud agents on, and a sign-in from this computer"
+        )
     name = agent_tokens.device_name(device)
     agent_tokens.free(state, who.person_id, name)
-    code = state.oauth.issue(req, who.person_id, name, who.name)
+    code = state.oauth.issue(req, who.person_id, name, who.name, as_cloud)
     state.store.add_event(
         "agent_tokens",
         data={
@@ -364,6 +373,7 @@ def approve(state: "BrokerState", req: AuthRequest, who: "Who", device: Any) -> 
             "by": who.name,
             "client": req.client.client_name,
             "to": connector_redirects.host_of(req.redirect_uri) if req.kind == HTTPS else "loopback",
+            "as_cloud": as_cloud,
         },
     )
     return redirect_with(req.redirect_uri, code=code, state=req.state)
@@ -380,6 +390,9 @@ class CodeRecord:
     device: str
     by: str
     expires: float
+    cloud: bool = (
+        False  # the person ticked "Connect as a cloud agent" on a sign-in from this computer (#1173)
+    )
 
 
 class OAuthState:
@@ -408,7 +421,9 @@ class OAuthState:
         for h in [h for h, (_, until) in self._spent.items() if until <= now]:
             del self._spent[h]
 
-    def issue(self, req: AuthRequest, person_id: int | None, device: str, by: str) -> str:
+    def issue(
+        self, req: AuthRequest, person_id: int | None, device: str, by: str, cloud: bool = False
+    ) -> str:
         """A new code for an approved request: 32 random bytes, kept only as their sha256."""
         self._purge()
         while len(self._live) >= CODES_MAX:
@@ -423,6 +438,7 @@ class OAuthState:
             device,
             by,
             self.clock.now() + CODE_TTL_S,
+            cloud,
         )
         return code
 
@@ -481,6 +497,13 @@ def exchange(state: "BrokerState", form: dict[str, str]) -> dict[str, Any]:
         person = state.store.person(rec.person_id)
         if person is None or not person.active:
             raise OAuthError("invalid_grant", "the person who approved this is no longer here")
+    signed_in_from: str | None = None
+    if (
+        kind == HTTPS
+    ):  # through an https redirect, a cloud agent's token (§49.16), and where it was signed in from
+        signed_in_from = connector_redirects.host_of(rec.redirect_uri)
+    elif rec.cloud:  # the person's own choice on a sign-in from this computer (#1173): the loopback host
+        signed_in_from = urllib.parse.urlsplit(rec.redirect_uri).hostname or "localhost"
     try:
         made = agent_tokens.make_signin(
             state,
@@ -488,8 +511,7 @@ def exchange(state: "BrokerState", form: dict[str, str]) -> dict[str, Any]:
             rec.device,
             rec.by,
             rec.client_name,
-            # through an https redirect, a cloud agent's token (§49.16), and where it was signed in from
-            signed_in_from=connector_redirects.host_of(rec.redirect_uri) if kind == HTTPS else None,
+            signed_in_from=signed_in_from,
         )
     except ServiceError as e:  # the name was taken, or the cap reached, since the approval
         raise OAuthError("invalid_grant", e.message) from None

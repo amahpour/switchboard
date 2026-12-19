@@ -93,18 +93,10 @@
     $('consent-redirect').textContent = site
       ? site + ', a site on the internet, not this computer: the token goes there'
       : 'a program on this computer, at ' + v.redirect_to;
-    $('consent-device-rule').classList.toggle('hidden', !!site);
-    $('consent-device-rule-cloud').classList.toggle('hidden', !site);
-    $('consent-device').setAttribute('aria-describedby', site ? 'consent-device-rule-cloud' : 'consent-device-rule');
-    $('consent-grant').classList.toggle('hidden', !!site);
-    const grant = $('consent-grant-cloud');
-    grant.classList.toggle('hidden', !site);
-    if (site) {
-      grant.textContent = 'Approving sends a token to ' + site + '. Whoever holds it there can act as your cloud agent'
-        + ' on this device: join only the rooms that let cloud agents in, read them and post as an agent. It can’t'
-        + ' sign in here, post as you or run a command. Approve only if you just added this switchboard as a'
-        + ' connector at ' + site + ' yourself. You can revoke it any time in Settings → Agents.';
-    }
+    // only a sign-in from this computer, while cloud agents are on, and never ticked to begin with (#1173)
+    $('consent-as-cloud').checked = false;
+    $('consent-cloud-choice').classList.toggle('hidden', !(v.cloud_choice === true && !site));
+    kindCopy();
     const confirm = $('consent-confirm');
     confirm.classList.toggle('hidden', !needsCheck);
     $('consent-user').value = v.email || v.person;
@@ -159,6 +151,36 @@
     show('step-error');
   }
 
+  // the box counts only while it is shown: the broker refuses as_cloud for anything but the choice it offered
+  // what the card says the token can do follows the token it will make: a coding agent's, or a cloud
+  // agent's for a connector or for a sign-in from this computer with the box ticked (#1173)
+  function kindCopy() {
+    const cloud = !!site || cloudChoice();
+    $('consent-device-rule').classList.toggle('hidden', cloud);
+    $('consent-device-rule-cloud').classList.toggle('hidden', !cloud);
+    $('consent-device').setAttribute('aria-describedby', cloud ? 'consent-device-rule-cloud' : 'consent-device-rule');
+    $('consent-grant').classList.toggle('hidden', cloud);
+    const grant = $('consent-grant-cloud');
+    grant.classList.toggle('hidden', !cloud);
+    if (site) {
+      grant.textContent = 'Approving sends a token to ' + site + '. Whoever holds it there can act as your cloud agent'
+        + ' on this device: join only the rooms that let cloud agents in, read them and post as an agent. It can’t'
+        + ' sign in here, post as you or run a command. Approve only if you just added this switchboard as a'
+        + ' connector at ' + site + ' yourself. You can revoke it any time in Settings → Agents.';
+    } else if (cloud) {
+      grant.textContent = 'Approving lets that program act as your cloud agent on this device: join only the rooms'
+        + ' that let cloud agents in, read them and post as an agent, when it calls. It can’t sign in here, post as'
+        + ' you or run a command. Approve only if you just started this sign-in yourself, from the app. You can'
+        + ' revoke it any time in Settings → Agents.';
+    } else {
+      grant.textContent = '';
+    }
+  }
+
+  function cloudChoice() {
+    return !$('consent-cloud-choice').classList.contains('hidden') && $('consent-as-cloud').checked;
+  }
+
   async function approve(ev) {
     ev.preventDefault();
     consentError(null);
@@ -176,7 +198,7 @@
         await W.post('/api/signin/check', { password: typed });
         needsCheck = false;
       }
-      goBack((await W.post('/api/oauth/approve', { query: QUERY, device: device })).redirect);
+      goBack((await W.post('/api/oauth/approve', { query: QUERY, device: device, as_cloud: cloudChoice() })).redirect);
     } catch (e) {
       busy(false);
       if (e.code === 'reauth') {  // the five minutes ran out in between
@@ -220,6 +242,7 @@
 
   document.addEventListener('DOMContentLoaded', function () {
     $('consent-form').addEventListener('submit', approve);
+    $('consent-as-cloud').addEventListener('change', kindCopy);
     $('consent-deny').addEventListener('click', deny);
     $('consent-passkey').addEventListener('click', withPasskey);
     load();

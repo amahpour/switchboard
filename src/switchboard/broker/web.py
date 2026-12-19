@@ -1611,8 +1611,11 @@ def install(app: FastAPI, state: "BrokerState") -> None:
         req, w, body = got
         if state.hosted and not state.fresh_check(w.h):
             return _err(403, "reauth", "confirm it's you first")
+        as_cloud = body.get("as_cloud", False)  # strict: a JSON true or false, nothing else (#1173)
+        if not isinstance(as_cloud, bool):
+            return _err(400, "bad_request", "as_cloud is true or false")
         try:
-            return _ok({"redirect": oauth.approve(state, req, w, body.get("device"))})
+            return _ok({"redirect": oauth.approve(state, req, w, body.get("device"), as_cloud)})
         except ServiceError as e:
             return _svc_err(e)
 

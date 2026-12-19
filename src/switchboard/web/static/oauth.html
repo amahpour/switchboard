@@ -80,6 +80,14 @@
         Settings &rarr; Agents.</p>
       <p class="fine hidden" id="consent-grant-cloud"></p>
 
+      <!-- a sign-in from this computer may ask for a cloud agent's token (#1173); the broker offers it only
+           while cloud agents are on -->
+      <div class="consent-cloud-choice hidden" id="consent-cloud-choice">
+        <label class="check-row"><input type="checkbox" id="consent-as-cloud"> Connect as a cloud agent</label>
+        <p class="fine" id="consent-as-cloud-hint">For an app with no switchboard plugin, such as Grok Bot. It reads
+          and posts when it calls; nothing wakes it.</p>
+      </div>
+
       <!-- a hosted broker: a password or passkey check in the last five minutes, as Make a token asks -->
       <div class="consent-confirm hidden" id="consent-confirm">
         <label for="consent-password">Confirm it&rsquo;s you</label>
