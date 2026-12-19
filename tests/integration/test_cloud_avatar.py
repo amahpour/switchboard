@@ -7,6 +7,7 @@ agent sends (its client name, its join) picks its avatar.
 
 from __future__ import annotations
 
+import threading
 from typing import Any
 
 import httpx
@@ -154,18 +155,34 @@ def test_a_search_hit_of_a_claude_cloud_agent_carries_the_avatar(
 
 
 def test_the_tokens_of_many_agents_are_looked_up_in_one_query(build: InProcBroker) -> None:
-    """``cloud_signed_in_from`` reads every token with one ``IN`` query, not one query per token."""
+    """``cloud_signed_in_from`` reads every token with one ``IN`` query, not one query per token.
+
+    Only the call's own statements are counted: the recorder goes in and comes out on the loop, around the
+    call, and keeps only the loop thread's statements. Patched from the test's thread, it also counted what
+    the broker ran while the call waited its turn on the loop (the three posts' own follow-up work, slower
+    on Postgres), and saw 5 where the call made 1."""
     for i in range(3):
         post(build, signin_token(build, f"claude-chat-{i}", "claude.ai"), f"claude-{i}")
     store = build.state.store
     ids = [m.membership_id for m in store.members(store.get_room("#build").id)]
     seen: list[str] = []
     original = store.sql.all
-    store.sql.all = lambda stmt, *a, **k: (seen.append(str(stmt)), original(stmt, *a, **k))[1]  # type: ignore[method-assign]
-    try:
-        got = build.on_loop(lambda: store.cloud_signed_in_from(ids))
-    finally:
-        store.sql.all = original  # type: ignore[method-assign]
+
+    def counted() -> dict[int, str]:
+        me = threading.get_ident()
+
+        def recording(stmt: Any, *a: Any, **k: Any) -> Any:
+            if threading.get_ident() == me:
+                seen.append(str(stmt))
+            return original(stmt, *a, **k)
+
+        store.sql.all = recording  # type: ignore[method-assign]
+        try:
+            return store.cloud_signed_in_from(ids)
+        finally:
+            store.sql.all = original  # type: ignore[method-assign]
+
+    got = build.on_loop(counted)
     assert sorted(got.values()) == ["claude.ai"] * 3
     assert sum("FROM agent_tokens" in s for s in seen) == 1
 
