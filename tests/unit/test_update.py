@@ -146,6 +146,16 @@ def test_a_running_broker_is_left_to_the_person() -> None:
     assert "restart it yourself, with the flags you started it with" in out
 
 
+def test_a_broker_it_cannot_ask_about_is_not_called_stopped() -> None:
+    """Native Windows has no Unix socket to ask (#1174), so the CLI plans ``broker_running=None``:
+    update says it can't tell and how to restart a foreground broker. Fails if it says "no broker
+    runs" of a broker that may be running, or starts or stops anything."""
+    rc, rec, out = go(update.Plan(broker_running=None))
+    assert rc == 0 and not any(c[1] in ("start", "stop") for c in rec.calls)
+    assert "can't tell whether a broker runs" in out and "start --foreground --home" in out
+    assert "no broker runs" not in out
+
+
 def test_already_the_newest_changes_nothing_else() -> None:
     rc, rec, out = go(update.Plan(), after="0.23.0")
     assert rc == 0 and len(rec.calls) == 1 and "already the newest" in out

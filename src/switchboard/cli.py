@@ -109,6 +109,9 @@ def cmd_start(args: argparse.Namespace) -> int:
     from switchboard.config import ConfigError, load
 
     paths = _paths(args)
+    if os.name == "nt" and not args.foreground:
+        print("switchboard: on Windows use switchboard start --foreground", file=sys.stderr)
+        return EXIT_USAGE
     if args.test_trust_uds and not args.test_mode:
         print("switchboard: --test-trust-uds needs --test-mode", file=sys.stderr)
         return EXIT_USAGE
@@ -628,6 +631,8 @@ def cmd_update(args: argparse.Namespace) -> int:
         return EXIT_ERR
 
     def state() -> update.Plan:
+        if sys.platform == "win32":
+            return update.plan(broker_running=None)  # no Unix socket to ping (#1174)
         from switchboard.mcp.client import ping
 
         return update.plan(broker_running=ping(paths.sock, timeout=1.0) is not None)
@@ -969,6 +974,26 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("unrecognized arguments: " + " ".join(extra))
     if not getattr(args, "func", None):
         parser.print_help()
+        return EXIT_USAGE
+    if os.name == "nt" and args.cmd in {
+        "stop",
+        "status",
+        "login",
+        "logout",
+        "rooms",
+        "create",
+        "say",
+        "cmd",
+        "who",
+        "tail",
+        "report",
+        "backup",
+        "restore",
+    }:
+        message = "Use the web UI or Ctrl+C to stop. Unix socket commands are unavailable on Windows."
+        if args.cmd in {"backup", "restore"}:
+            message = "Backup and restore are unavailable in the Windows preview."
+        print(f"switchboard: {message}", file=sys.stderr)
         return EXIT_USAGE
     from switchboard.mcp.client import BrokerDown, RpcError
     from switchboard.paths import UnsafePathError

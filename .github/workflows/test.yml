@@ -83,6 +83,18 @@ jobs:
       - run: uv run --frozen --only-group docs zensical build --strict
       - run: uv run --frozen --with pytest pytest -q -p no:cacheprovider tests/unit/test_docs_site.py
 
+  windows:
+    name: Windows foreground broker
+    needs: changes
+    if: needs.changes.outputs.tests == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
+      - uses: ./.github/actions/setup-uv-python
+      # The shared conftest imports Unix-only process and home fixtures.
+      - run: uv run --frozen python -m pytest --confcutdir=tests/windows tests/windows -v
+
   lint:
     name: lint and static analysis
     needs: changes
@@ -545,7 +557,7 @@ jobs:
   # test job passed or (docs only) the tree scan did.
   ci:
     name: CI
-    needs: [changes, docs, lint, test, postgres-suite, frontend, frontend-postgres, screenshots, layout, image, coverage, site]
+    needs: [changes, docs, lint, windows, test, postgres-suite, frontend, frontend-postgres, screenshots, layout, image, coverage, site]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -561,7 +573,7 @@ jobs:
           tests = needs["changes"].get("outputs", {}).get("tests")
           if needs["changes"]["result"] != "success" or tests not in ("true", "false"):
               sys.exit("`what changed` didn't decide whether to run the tests")
-          want = ("lint", "test", "postgres-suite", "frontend", "frontend-postgres", "screenshots", "layout", "image", "coverage", "site") if tests == "true" else ("docs", "site")
+          want = ("lint", "windows", "test", "postgres-suite", "frontend", "frontend-postgres", "screenshots", "layout", "image", "coverage", "site") if tests == "true" else ("docs", "site")
           if failed := [job for job in want if needs[job]["result"] != "success"]:
               sys.exit(f"not passed: {', '.join(failed)}")
           print("tests ran and passed" if tests == "true" else "tests skipped (docs only); tree scan and docs site passed")

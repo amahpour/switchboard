@@ -253,6 +253,30 @@ def test_clients_cannot_choose_a_path_or_request_an_unknown_job(
         admin.close()
 
 
+def test_a_platform_that_cannot_archive_offers_and_starts_no_backup(
+    ticking: tuple[InProcBroker, FakeClock], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Native Windows has no ``O_NOFOLLOW`` (``backup.SUPPORTED`` false, #1174): the page offers no
+    backup and a started one is refused by name before a job, a file or an event. Fails if ``/api/me``
+    still says ``can_backup`` or the job starts and fails later in the archive."""
+    broker, _clock = ticking
+    admin = set_up(broker)
+    monkeypatch.setattr(backup, "SUPPORTED", False)
+    try:
+        assert admin.get("/api/me").json()["can_backup"] is False
+        check(admin)
+        response = admin.post("/api/backups")
+        assert response.status_code == 409, response.text
+        assert response.json() == {
+            "error": "unsupported",
+            "message": "a backup isn't available on native Windows yet",
+        }
+        assert admin.get("/api/backups").json()["job"] is None
+        assert not (broker.paths.home / "backups").exists()
+    finally:
+        admin.close()
+
+
 def test_desktop_login_link_does_not_bypass_the_fresh_check(broker: InProcBroker) -> None:
     """Until desktop reauthentication is decided, a login-link session cannot stand in for a password."""
     client = broker.web_client()
