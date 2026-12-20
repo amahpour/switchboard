@@ -323,6 +323,24 @@ async def up():
     finally:
         await u.close()
 asyncio.run(raw()); asyncio.run(up())
+def show(tag, res):
+    for x in res:
+        if isinstance(x, BaseException):
+            print("DIAG", tag, "exc", repr(x), "ctx", repr(x.__context__), "cause", repr(x.__cause__))
+            traceback.print_exception(x, file=sys.stdout)
+        else:
+            print("DIAG", tag, "ok", len(x))
+async def both(a, b):
+    try:
+        return await asyncio.gather(mod.Bridge._list(a), mod.Bridge._list(b), return_exceptions=True)
+    finally:
+        await a.close(); await b.close()
+a, b = mod.config()
+show("outside", asyncio.run(both(a, b)))
+async def inside():
+    a, b = mod.config()
+    return await both(a, b)
+show("inside", asyncio.run(inside()))
 """
         for label, penv in (("child_env", env), ("full_env", {**os.environ, **env})):
             got = subprocess.run(
