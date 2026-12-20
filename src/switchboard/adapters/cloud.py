@@ -4,8 +4,9 @@ A cloud agent (a chat app's connector, a scheduled cloud task: an MCP client tha
 harnesses) has no hooks, so nothing can wake it and nothing a hook would decide applies to it. It has no
 ``wait()`` either (#1061). A batch reaches it only as the answer to its next ``read()`` or ``say()``.
 Its session is its token and the name it joined with (#1064): ``agent_http`` names it ``token-<id>:<name>``,
-never by its MCP session, whose id changes when it reconnects. One token may be up to ``MAX_AGENTS`` such
-agents; the name is a label its person's own agent picks, and changes nothing it may do.
+never by its MCP session, whose id changes when it reconnects. One token may be any number of such agents,
+as a device token may be any number of sessions (#1193): nothing here counts them. The name is a label its
+person's own agent picks, and changes nothing it may do.
 """
 
 from __future__ import annotations
@@ -20,11 +21,6 @@ from switchboard.models import session_key as make_session_key
 
 # a cloud agent's session (#1064): its token's id and the name it joined with, which ``agent_http`` names it
 TOKEN_SESSION_RE = re.compile(r"token-([1-9][0-9]{0,17}):([a-z][a-z0-9_-]{0,23})")
-MAX_AGENTS = 20  # named agents a cloud token may be at once (#1064; 5 until #1193)
-TOO_MANY = (
-    f"this cloud agent's token is {MAX_AGENTS} agents already, each in a room under its own name: join as one"
-    " of them, or leave() every room as one first"
-)
 
 
 def thread(token_id: int, name: str) -> str:
@@ -65,18 +61,6 @@ class CloudAdapter(Adapter):
         if not isinstance(thread_id, str) or not TOKEN_SESSION_RE.fullmatch(thread_id):
             raise ValueError("a cloud agent's session is its token and its name")
         return make_session_key(self.harness, host, thread_id)
-
-    def join_conflict(self, store: Any, thread_id: str | None, host: str) -> str | None:
-        """A name past the cap on one token is refused (#1064): its agents are the names it is in a room as
-        now. The join runs with no await between this and the membership it makes, so two joins can't both
-        pass."""
-        m = TOKEN_SESSION_RE.fullmatch(thread_id or "")
-        if m is None:
-            return None  # session_key() refuses it
-        names = {a["name"] for a in store.cloud_agents_of(token_prefix(host, int(m.group(1))))}
-        if m.group(2) not in names and len(names) >= MAX_AGENTS:
-            return TOO_MANY
-        return None
 
     def pull_ack(self, p: Participant, mode: str | None) -> str:
         # no hooks ever confirm an answer: its next call does, and one it never read comes back
