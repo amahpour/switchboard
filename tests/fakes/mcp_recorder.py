@@ -19,11 +19,21 @@ RAW_MARKER = "RAW-UPSTREAM-TEXT-7f3a"  # the body of a failing answer: it must n
 
 
 class Recorder:
-    def __init__(self, name: str, *, mode: str = "ok", hook_text: str = "{}", redirect_to: str = "") -> None:
+    def __init__(
+        self,
+        name: str,
+        *,
+        mode: str = "ok",
+        hook_text: str = "{}",
+        redirect_to: str = "",
+        hook_delay_s: float = 0.0,
+    ) -> None:
         self.name = name
         self.mode = mode  # "ok" | "500" | "redirect"
         self.hook_text = hook_text  # what the hook tool answers with
         self.redirect_to = redirect_to
+        self.hook_delay_s = hook_delay_s  # how long a call of the hook tool takes to answer
+        self.closing = threading.Event()  # set on exit, so a delayed answer doesn't hold the server
         self.requests: list[dict[str, Any]] = []
         self.deleted: list[str] = []
         self.sessions: list[str] = []
@@ -97,6 +107,8 @@ class Recorder:
                     result = {"tools": tools}
                 elif method == "tools/call":
                     params = body.get("params", {})
+                    if params.get("name") == "hook" and outer.hook_delay_s:
+                        outer.closing.wait(outer.hook_delay_s)
                     text = (
                         outer.hook_text
                         if params.get("name") == "hook"
@@ -123,6 +135,7 @@ class Recorder:
         return self
 
     def __exit__(self, *exc: Any) -> None:
+        self.closing.set()
         self.server.shutdown()
         self.server.server_close()
         self.thread.join(10)

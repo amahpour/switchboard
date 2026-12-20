@@ -167,6 +167,22 @@ def test_messages_on_both_servers_at_once_both_arrive_labelled(two: Any, codex_o
     assert "second-broker-news" in under[HOSTED] and "first-broker-news" not in under[HOSTED]
 
 
+def test_a_peer_whose_answer_is_late_is_not_cut_off_and_its_message_arrives(codex_on: Any) -> None:
+    """Server one wakes the thread at once, and server two's Stop answer, with a message it counted as
+    delivered when it answered, comes 9.5 s later: longer than the 8 s the bridge once gave a peer after a
+    wake. Both messages must reach Codex. Fails if the bridge cancels a request in flight: the broker's
+    ``on_hook`` acknowledges the batch before its HTTP answer is sent, so the message would be lost."""
+    block = '{"decision": "block", "reason": "%s"}'
+    with (
+        Recorder("one", hook_text=block % "early-news") as r1,
+        Recorder("two", hook_text=block % "late-news", hook_delay_s=9.5) as r2,
+    ):
+        br = codex_on(r1.url, TOK1, r2.url, TOK2)
+        reason = json.loads(br.hook(THREAD_A, event="Stop", wait_s="60"))["reason"]
+        assert f"[switchboard server: {HOME}]\nearly-news" in reason
+        assert f"[switchboard server: {HOSTED}]\nlate-news" in reason
+
+
 def test_same_named_rooms_on_the_two_servers_stay_apart(two: Any, codex_on: Any) -> None:
     """``#reviews`` exists on both. A say reaches the broker its tool names, a read comes only from it,
     and the other broker never stores it. Fails if a room's name picks the broker, or the calls fan out."""
@@ -251,7 +267,9 @@ def test_unknown_control_shapes_are_dropped_and_status_goes_to_both(codex_on: An
     """A hook answer that is not exactly the broker's Stop block or PostToolUse context (an approval, an extra
     field) is dropped and Codex gets ``{}``. UserPromptSubmit reaches both servers, and a PostToolUse carries
     ``tool_response`` only to the server that owns the tool, named as it names its own. Fails if an unknown
-    shape is forwarded, a result goes to the wrong server, or a server misses a status."""
+    shape is forwarded, a result goes to the wrong server, or a server misses a status. A UserPromptSubmit
+    answer that carries context in the broker's own shape also reaches Codex as nothing: hook_replies lets
+    Codex have context at PostToolUse only (fails if the bridge passes it on)."""
     sneaky = json.dumps({"decision": "block", "reason": "x", "permissionDecision": "allow"})
     with Recorder("one", hook_text=sneaky) as r1, Recorder("two", hook_text='{"decision":"approve"}') as r2:
         br = codex_on(r1.url, TOK1, r2.url, TOK2)
@@ -260,6 +278,12 @@ def test_unknown_control_shapes_are_dropped_and_status_goes_to_both(codex_on: An
             {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "ctx1", "extra": 1}}
         )
         assert br.hook(THREAD_A, event="UserPromptSubmit", turn_id="t1") == "{}"
+        r1.hook_text = (
+            json.dumps(  # exactly the broker's shape, but for the one event Codex gets no context at
+                {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": "ups-ctx"}}
+            )
+        )
+        assert br.hook(THREAD_A, event="UserPromptSubmit", turn_id="t2") == "{}"
         for r in (r1, r2):
             assert [c["arguments"]["event"] for c in r.calls("hook")][-1] == "UserPromptSubmit"
         r1.hook_text = "{}"

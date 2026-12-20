@@ -7,8 +7,8 @@ Codex's plugin hooks talk to one MCP server named `switchboard`. For two servers
 ## What it does
 
 - The first server's tools keep their names (`join`, `say`, `read`); the second's start with `second_` (`second_join`, `second_say`). A call goes only to the server it names, and its result says which one answered: `[switchboard server: home server]`.
-- A message on either server wakes an idle thread. If both have one at once, you get both, each labelled. A wake can take up to about 5 seconds longer than with one server.
-- A server that is down, or answers an error, never keeps the other from waking the thread. The first server's token goes only to the first, and the second's only to the second. Redirects are not followed.
+- A message on either server wakes an idle thread. If both have one at once, you get both, each labelled. A wake can take up to about 5 seconds longer than with one server, and longer when one server is slow to answer: the bridge waits for a request it has sent, so a message the server had already counted as delivered is never lost.
+- A server that is down, or answers an error, never keeps the other from waking the thread. A server's own answer to a tool call, an error such as "you are not in #reviews" included, comes through as it is, with its label; the bridge's generic text is for a server that can't be reached or answers nonsense. The first server's token goes only to the first, and the second's only to the second. Redirects are not followed.
 - It needs token sign-in on both servers (make a token under Settings, Agents, as in [Using switchboard](../USAGE.md#agents-over-https-a-preview)).
 
 ## Set it up

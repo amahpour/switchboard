@@ -171,6 +171,8 @@ class Foreground:
     """A foreground broker on native Windows, signed in as its owner over the web API."""
 
     def __init__(self, home: Path) -> None:
+        self.reader: threading.Thread | None = None
+        self.client: httpx.Client | None = None
         self.proc = subprocess.Popen(
             [
                 sys.executable,
@@ -188,18 +190,22 @@ class Foreground:
             env=child_env(),
             creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
         )
-        self.out, self.reader = lines_of(self.proc)
-        assert "broker pid" in next_line(self.out)
-        link = urlsplit(next_line(self.out).strip())
-        self.origin = f"http://{link.netloc}"
-        self.client = httpx.Client(
-            base_url=f"http://127.0.0.1:{link.port}",
-            headers={"Host": link.netloc},
-            trust_env=False,
-            timeout=30.0,
-        )
-        assert self.client.get("/login?" + link.query).status_code == 303
-        self.write = {"Origin": self.origin, "X-Switchboard": "1"}
+        try:  # guarded from the moment it started: a failed start leaves no process behind
+            self.out, self.reader = lines_of(self.proc)
+            assert "broker pid" in next_line(self.out)
+            link = urlsplit(next_line(self.out).strip())
+            self.origin = f"http://{link.netloc}"
+            self.client = httpx.Client(
+                base_url=f"http://127.0.0.1:{link.port}",
+                headers={"Host": link.netloc},
+                trust_env=False,
+                timeout=30.0,
+            )
+            assert self.client.get("/login?" + link.query).status_code == 303
+            self.write = {"Origin": self.origin, "X-Switchboard": "1"}
+        except BaseException:
+            self.stop()
+            raise
 
     def token(self) -> str:
         r = self.client.post("/api/agent-tokens", json={"device": "laptop"}, headers=self.write)
@@ -216,13 +222,23 @@ class Foreground:
         assert r.status_code == 200, r.text
 
     def stop(self) -> None:
-        self.client.close()
+        if self.client is not None:
+            self.client.close()
         try:
             if self.proc.poll() is None:
                 self.proc.send_signal(signal.CTRL_BREAK_EVENT)
                 self.proc.wait(timeout=20)
         finally:
-            end(self.proc, self.reader)
+            if self.reader is None:  # it never got as far as a reader: kill and reap, close the pipe
+                if self.proc.poll() is None:
+                    subprocess.run(
+                        ["taskkill", "/T", "/F", "/PID", str(self.proc.pid)], capture_output=True, check=False
+                    )
+                self.proc.wait(timeout=STARTUP_S)
+                if self.proc.stdout is not None:
+                    self.proc.stdout.close()
+            else:
+                end(self.proc, self.reader)
 
 
 def test_two_servers_bridge(tmp_path: Path) -> None:
@@ -238,10 +254,13 @@ def test_two_servers_bridge(tmp_path: Path) -> None:
         socket.getaddrinfo("switchboard.localhost", None)
     except socket.gaierror:
         pytest.fail("switchboard.localhost doesn't resolve: add it to the hosts file as 127.0.0.1")
-    first, second = Foreground(tmp_path / "one"), Foreground(tmp_path / "two")
+    started: list[Foreground] = []  # each is added the moment it is up, and all are stopped whatever happens
     bridge: subprocess.Popen[bytes] | None = None
     reader: threading.Thread | None = None
     try:
+        started.append(Foreground(tmp_path / "one"))
+        started.append(Foreground(tmp_path / "two"))
+        first, second = started
         slug2 = second.room("#reviews")
         first.room("#reviews")
         env = child_env()
@@ -298,16 +317,23 @@ def test_two_servers_bridge(tmp_path: Path) -> None:
         assert "hello from the second server" in reply["reason"]
     finally:
         try:
-            if bridge is not None and reader is not None:
+            if bridge is not None:  # started, with or without a reader yet
                 if bridge.poll() is None:
                     subprocess.run(
                         ["taskkill", "/T", "/F", "/PID", str(bridge.pid)], capture_output=True, check=False
                     )
                 bridge.wait(timeout=STARTUP_S)
-                reader.join(timeout=STARTUP_S)
+                if reader is not None:
+                    reader.join(timeout=STARTUP_S)
                 for pipe in (bridge.stdin, bridge.stdout):
                     if pipe is not None:
                         pipe.close()
         finally:
-            for b in (first, second):
-                b.stop()
+            errors: list[BaseException] = []
+            for b in started:  # one that fails to stop does not keep the others from stopping
+                try:
+                    b.stop()
+                except BaseException as e:
+                    errors.append(e)
+            if errors:
+                raise errors[0]

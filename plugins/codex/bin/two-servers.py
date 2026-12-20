@@ -12,9 +12,9 @@ HTTPS, one to ``SWITCHBOARD_URL`` with ``SWITCHBOARD_AGENT_TOKEN`` and one to ``
 
 * Tools: the first server's keep their names, the second's get the prefix ``second_``. A call goes to
   the one broker it names and its result comes back from that broker alone, labelled with it.
-* Hooks: ``UserPromptSubmit`` and ``PostToolUse`` go to both; only the broker that owns a tool gets its
-  ``tool_response``. ``Stop`` is paired short requests to both (``STOP_WAIT_S`` each), both drained and
-  their messages combined, labelled, into the one answer; nothing yet asks both again. A broker that is
+* Hooks: ``UserPromptSubmit`` and ``PostToolUse`` go to both (the first only reports status, its answer is
+  never passed on); only the broker that owns a tool gets its ``tool_response``. ``Stop`` is paired short requests to both (``STOP_WAIT_S`` each), both drained and
+  their messages combined, labelled, into the one answer; a request in flight is never cancelled. A broker that is
   down, errors or times out never keeps the other from waking the thread. A tool call is never replayed.
 * Security: a client per origin, no redirects, each token sent only to its own origin, https only (and
   http for loopback names), generic errors, and both upstream sessions deleted on exit.
@@ -42,13 +42,13 @@ SUPPORTED = ("2025-06-18", "2025-03-26", "2024-11-05")
 SECOND = "second_"
 HOOK = "hook"
 STOP_WAIT_S = 10.0  # each Stop request's wait_s: the broker parks that less its 5 s margin (agent_http)
-GRACE_S = 8.0  # how long the other side of a Stop round may take once one has woken the thread
 STOP_READ_S = 25.0  # a Stop request that has not answered by now counts as failed
 STATUS_S = 1.8  # a status hook with no result: Codex gives the second PostToolUse group 2 s
 CONTEXT_S = 8.0  # a hook that may carry context: Codex gives it 10 s
 CONNECT_S = 3.0
 TOOL_READ_S = 86400.0  # Codex's own tool_timeout_sec is the limit of a tool call
 BACKOFF_MAX_S = 10.0
+BACKOFF_MAX_EXP = 10  # 2 ** 10 is past BACKOFF_MAX_S: the exponent is capped before it is computed
 LABEL_MAX = 40
 TEXT_MAX = 200_000
 HOOK_FIELDS = (
@@ -94,8 +94,9 @@ def server_url(raw: str) -> str:
 
     https only; http for ``localhost``, 127.0.0.1 and ``*.localhost`` (tests, a desktop broker).
     No credentials, query or fragment in the address; the path is empty or ``/mcp``."""
-    parts = urlsplit(raw.strip())
     try:
+        # inside the try: a malformed address's ValueError may hold the address itself (Python 3.13)
+        parts = urlsplit(raw.strip())
         host = parts.hostname
         parts.port  # noqa: B018 (a bad port raises here)
     except ValueError:
@@ -257,7 +258,10 @@ def block_reason(text: str | None) -> str | None:
 
 
 def context_of(text: str | None, event: str) -> str | None:
-    """The context of a PostToolUse answer: only exactly the one shape the broker's table has."""
+    """The context of a PostToolUse answer: only exactly the one shape the broker's table has. Only
+    PostToolUse: hook_replies lets Codex have context nowhere else, so no other event's is read."""
+    if event != "PostToolUse":
+        return None
     try:
         out = json.loads(text or "")
     except ValueError:
@@ -391,15 +395,18 @@ class Bridge:
         return t
 
     def owner(self, name: str) -> tuple[Upstream, str] | None:
-        """The broker a tool name belongs to, and its name there. Known by the listed names when there are
-        any; a name the broker never listed is no tool of either."""
-        if name == HOOK:
-            return None
+        """The broker a tool name belongs to, and its name there. The hidden hook tool is nobody's, with
+        either prefix: hooks have their own path and filters. A name must be one the broker listed; while
+        its list is unknown (it was down at the first tools/list) the other's stands in, since the same
+        major version has the same tools. A name neither listed is no tool."""
         if name.startswith(SECOND):
-            up, real = self.second, name[len(SECOND) :]
+            up, other, real = self.second, self.primary, name[len(SECOND) :]
         else:
-            up, real = self.primary, name
-        if not real or (up.tools is not None and real not in {t["name"] for t in up.tools}):
+            up, other, real = self.primary, self.second, name
+        if not real or real == HOOK:
+            return None
+        known = up.tools if up.tools is not None else other.tools
+        if known is None or real not in {t["name"] for t in known}:
             return None
         return up, real
 
@@ -471,7 +478,7 @@ class Bridge:
             *(asyncio.wait_for(self._hook_call(u, fields, meta, read_s), read_s + 1) for u in ups),
             return_exceptions=True,
         )
-        parts = []
+        parts = []  # UserPromptSubmit only reports status: its answer is never passed on (context_of)
         for up, got in zip(ups, res, strict=True):
             ctx = context_of(got, event) if isinstance(got, str) else None
             if ctx:
@@ -483,8 +490,9 @@ class Bridge:
 
     async def stop(self, fields: dict[str, Any], meta: dict[str, Any]) -> str:
         """Paired short Stop requests, both drained. Nothing from either: ask both again, until the hook's
-        own ``wait_s`` has run out. There is no cancel of the peer on a wake: a broker counts a message
-        delivered when it answers, so a request cut off could lose one it had already handed over."""
+        own ``wait_s`` has run out. A request in flight is never cancelled, on a wake or otherwise: a broker
+        counts a message delivered when it answers, so a request cut off could lose one it had already
+        handed over."""
         loop = asyncio.get_running_loop()
         try:
             total = float(fields.get("wait_s") or 0)
@@ -504,24 +512,15 @@ class Bridge:
         woke = asyncio.Event()
         tasks = [asyncio.create_task(self._leg(u, fields, meta, woke)) for u in ups]
         try:
-            # Once one side has woken the thread, the other gets GRACE_S to hand over what it was about to:
-            # a healthy peer parks for less than that. One that hangs is left behind, so it can't keep the
-            # healthy one's message from Codex.
-            waker = asyncio.create_task(woke.wait())
-            await asyncio.wait([*tasks, waker], return_when=asyncio.FIRST_COMPLETED)
-            while not all(t.done() for t in tasks):
-                if woke.is_set():
-                    await asyncio.wait(tasks, timeout=GRACE_S)
-                    break
-                await asyncio.wait(
-                    [t for t in tasks if not t.done()] + [waker], return_when=asyncio.FIRST_COMPLETED
-                )
-            waker.cancel()
+            # A leg whose request is in flight is never cancelled: its broker counts a batch delivered when
+            # it answers, so a cut-off request could lose one. Each ends by itself, bounded by its own read
+            # timeout (STOP_READ_S). Only a leg still in its back-off, with nothing sent, stops early once
+            # the other side has woken the thread (see _leg).
+            results = await asyncio.gather(*tasks)
         finally:
-            for t in tasks:
+            for t in tasks:  # only when this round itself is cancelled (Codex went away)
                 if not t.done():
                     t.cancel()
-        results = [t.result() if t.done() and not t.cancelled() else None for t in tasks]
         return [f"[switchboard server: {u.label}]\n{r}" for u, r in zip(ups, results, strict=True) if r]
 
     async def _leg(
@@ -530,7 +529,7 @@ class Bridge:
         """One broker's side of a round. A failing broker waits out its back-off before its next try, and
         only that: the wait ends the moment the other side has woken the thread, with nothing in flight."""
         if up.failures:
-            delay = min(2.0 ** (up.failures - 1), BACKOFF_MAX_S)
+            delay = min(2.0 ** min(up.failures - 1, BACKOFF_MAX_EXP), BACKOFF_MAX_S)
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(woke.wait(), delay)
             if woke.is_set():
