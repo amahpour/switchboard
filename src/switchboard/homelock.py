@@ -12,7 +12,6 @@ which reports a queued archive in ``PreparedHome.pending`` and leaves it where i
 from __future__ import annotations
 
 import asyncio
-import fcntl
 import logging
 import os
 from collections.abc import Callable
@@ -37,6 +36,15 @@ class HomeLock:
 
     @classmethod
     def acquire(cls, paths: Paths) -> "HomeLock":
+        if os.name == "nt":
+            from switchboard.win_home import lock
+
+            try:
+                return cls(lock(paths.lockfile))
+            except BlockingIOError:
+                raise HomeBusy(str(paths.home)) from None
+        import fcntl
+
         fd = os.open(paths.lockfile, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)

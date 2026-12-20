@@ -109,6 +109,9 @@ def cmd_start(args: argparse.Namespace) -> int:
     from switchboard.config import ConfigError, load
 
     paths = _paths(args)
+    if os.name == "nt" and not args.foreground:
+        print("switchboard: on Windows use switchboard start --foreground", file=sys.stderr)
+        return EXIT_USAGE
     if args.test_trust_uds and not args.test_mode:
         print("switchboard: --test-trust-uds needs --test-mode", file=sys.stderr)
         return EXIT_USAGE
@@ -969,6 +972,12 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("unrecognized arguments: " + " ".join(extra))
     if not getattr(args, "func", None):
         parser.print_help()
+        return EXIT_USAGE
+    if os.name == "nt" and args.cmd in {
+        "stop", "status", "login", "logout", "rooms", "create", "say", "cmd", "who", "tail", "report",
+        "backup", "restore",
+    }:
+        print("switchboard: Windows has no Unix socket CLI. Use the web UI or Ctrl+C to stop.", file=sys.stderr)
         return EXIT_USAGE
     from switchboard.mcp.client import BrokerDown, RpcError
     from switchboard.paths import UnsafePathError

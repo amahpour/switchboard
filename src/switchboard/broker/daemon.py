@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import fcntl
 import ipaddress
 import logging
 import logging.handlers
@@ -125,7 +124,8 @@ def tcp_listener(host: str, port: int) -> socket.socket:
     """The broker's TCP socket on ``host`` (``--listen``; see ``loopback_listener``)."""
     tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP)
     try:
-        tcp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        option = socket.SO_EXCLUSIVEADDRUSE if os.name == "nt" else socket.SO_REUSEADDR
+        tcp.setsockopt(socket.SOL_SOCKET, option, 1)
         tcp.bind((host, port))
     except OSError:
         tcp.close()
@@ -146,12 +146,20 @@ def loopback_listener(port: int) -> socket.socket:
     """
     tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP)
     try:
-        tcp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        option = socket.SO_EXCLUSIVEADDRUSE if os.name == "nt" else socket.SO_REUSEADDR
+        tcp.setsockopt(socket.SOL_SOCKET, option, 1)
         tcp.bind((LOOPBACK, port))
     except OSError:
         tcp.close()
         raise
     return tcp
+
+
+class _WindowsServer(BrokerServer):
+    async def startup(self, sockets: list[socket.socket] | None = None) -> None:
+        await super().startup(sockets)
+        if self.started and not self.broker.web_origin.public:
+            print(self.broker.login_link().url, flush=True)
 
 
 def run_foreground(
@@ -183,7 +191,8 @@ def run_foreground(
     from switchboard.broker import proc
 
     def pin_btime() -> None:
-        proc.pin_home_btime(paths)  # before the pidfile records this process's start
+        if os.name != "nt":
+            proc.pin_home_btime(paths)
 
     def restored_note(restored: backup.Restored) -> None:
         log.warning("restored archive; previous data kept in %s", restored.previous.name)
@@ -230,7 +239,8 @@ def run_foreground(
             return 1
         actual = tcp.getsockname()[1]
         origin = public or WebOrigin.local(actual)
-        _write_pidfile(paths)
+        if os.name != "nt":
+            _write_pidfile(paths)
         # what the app may not read itself (#1019): the environment, and where the admin's one-time
         # password goes. Both are read here, once, for the one broker this process runs.
         oidc_config = None
@@ -250,8 +260,9 @@ def run_foreground(
             oidc_config=oidc_config,
             claim_out=lambda line: print(line, flush=True),
             claim_where="on stdout",
+            rpc=os.name != "nt",
         )
-        server = BrokerServer(
+        server = (_WindowsServer if os.name == "nt" else BrokerServer)(
             uvicorn.Config(
                 app,
                 access_log=False,
@@ -338,6 +349,8 @@ def start(
         # home; nothing a user sees reads it. A failed flock never stops a start: the broker runs
         # without it, and only that sweep could miss it before it takes run/broker.lock.
         try:
+            import fcntl
+
             fcntl.flock(fd, fcntl.LOCK_SH)
         except OSError:
             pass

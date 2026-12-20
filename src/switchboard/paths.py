@@ -37,7 +37,7 @@ def sock_path(home: str | os.PathLike) -> str:
     bytes, otherwise ``/tmp/switchboard-<uid>/<sha256(realpath(home))[:12]>.sock``."""
     home = os.path.realpath(os.path.expanduser(str(home)))
     primary = os.path.join(home, "run", "broker.sock")
-    if len(primary.encode("utf-8", "surrogateescape")) <= SOCK_MAX_BYTES:
+    if os.name == "nt" or len(primary.encode("utf-8", "surrogateescape")) <= SOCK_MAX_BYTES:
         return primary
     digest = hashlib.sha256(home.encode("utf-8", "surrogateescape")).hexdigest()[:12]
     return os.path.join("/tmp", "switchboard-%d" % os.getuid(), digest + ".sock")
@@ -141,6 +141,11 @@ def ensure_private_dir(d: str | os.PathLike) -> Path:
     st = os.lstat(p)
     if not stat.S_ISDIR(st.st_mode):
         raise UnsafePathError(f"{p} is not a directory (symlinks are refused)")
+    if os.name == "nt":
+        from switchboard.win_home import check_private
+
+        check_private(p)
+        return p
     if st.st_uid != os.getuid():
         raise UnsafePathError(f"{p} is owned by uid {st.st_uid}, not {os.getuid()}")
     if st.st_mode & 0o077:
