@@ -789,7 +789,7 @@ class HostedCalls:
         finally:
             st.polling -= 1
             st.last_seen = self.state.clock.now()
-        line = st.turns.take(self.state.clock.now()) if st.seq == mine and st.voice else None
+        line = st.turns.take(self.state.clock.now()) if st.seq == mine and st.voice and not st.ended else None
         if line is not None and not turns:
             # an older relay never says a line ended; it speaks one at a time and polls again after
             st.turns.finish(line.id)

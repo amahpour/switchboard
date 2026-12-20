@@ -4,6 +4,7 @@ the leave line, and nothing but an admin's POST can do it, once, and never back.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterator
 from typing import Any
 
@@ -253,6 +254,29 @@ def test_a_person_leaving_a_private_room_ends_their_own_hosted_call_there(hosted
     mine = hosted_call_of(hosted, "#priv", bob_id, "bob-laptop", "c")
     assert bob.post("/api/rooms/priv/people", {"action": "remove", "name": "bob"}).status_code == 200
     assert call_ended(hosted, mine)
+
+
+async def test_a_dropped_hosts_waiting_poll_is_answered_ended_and_names_nobody(hosted: InProcBroker) -> None:
+    """The host's long poll, waiting when the room is made private, is answered ``ended`` with no names, no
+    line and no snapshot, so a host who has just lost the room can't learn who stays in it. Fails if the
+    ended answer still carries the room's names as hints (codex-1190 on #1190)."""
+    admin = set_up(hosted)
+    join_as_bob(hosted, admin)
+    bob_id = hosted.state.store.person_named("bob").id
+    assert admin.post("/api/rooms", {"name": "#open"}).status_code == 200
+    hosted.state.test_mode = True
+    async with FakeAgent(hosted.home, "k2") as agent:
+        assert (await agent.join("#open", "claude-1"))["ok"]  # the owner's agent: she keeps the room
+        mid = hosted_call_of(hosted, "#open", bob_id, "bob-laptop", "d")  # bob's call: he is dropped
+        calls = hosted.state.hosted_calls
+        row = hosted.state.store.meeting_by_id(mid)
+        assert row is not None and hosted.loop is not None
+        poll = asyncio.run_coroutine_threadsafe(calls.speech(row, 25), hosted.loop)
+        assert hosted.on_loop(lambda: any(c.polling for c in calls._calls.values()))  # it is waiting
+        assert admin.post("/api/rooms/open/private").status_code == 200
+        got = await asyncio.wrap_future(poll)
+        assert got["ended"] is True
+        assert got["hints"] == [] and got["lines"] == [] and got["snapshot"] is None
 
 
 async def test_no_non_keepers_page_gets_a_leave_line_or_the_notice(hosted: InProcBroker) -> None:
