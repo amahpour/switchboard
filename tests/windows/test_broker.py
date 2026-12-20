@@ -229,9 +229,13 @@ def test_two_servers_bridge(tmp_path: Path) -> None:
     """Two foreground brokers and the bridge on native Windows: ``initialize`` and ``tools/list`` give both
     sets of tool names, and a message waiting on the second server comes back from the Stop, labelled.
     Fails if the bridge needs a POSIX module (``select`` on a pipe), can't start there, or can't reach a
-    broker on Windows. It reads the child's pipe through a thread, as ``lines_of`` does."""
+    broker on Windows. It reads the child's pipe through a thread, as ``lines_of`` does.
+
+    The bridge reaches each broker at ``switchboard.localhost:<port>``, the one Host a broker answers, and
+    Windows doesn't resolve that name by itself: the CI job adds it to the hosts file, as a person running
+    this file must."""
     try:
-        socket.getaddrinfo("switchboard.localhost", None)  # the one Host a broker answers
+        socket.getaddrinfo("switchboard.localhost", None)
     except socket.gaierror:
         pytest.fail("switchboard.localhost doesn't resolve: add it to the hosts file as 127.0.0.1")
     first, second = Foreground(tmp_path / "one"), Foreground(tmp_path / "two")
