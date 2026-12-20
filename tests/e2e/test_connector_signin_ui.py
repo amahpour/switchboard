@@ -149,7 +149,8 @@ def test_a_connectors_card_names_its_site_and_approve_hands_the_code_there(
     expect(page).to_have_url(AT_THE_SITE)
     assert len(got) == 1 and got[0].startswith(CALLBACK + "?"), got
     q = urllib.parse.parse_qs(urllib.parse.urlsplit(got[0]).query)
-    assert q["state"] == [agent.state] and set(q) == {"code", "state"}
+    assert q["state"] == [agent.state] and set(q) == {"code", "state", "iss"}
+    assert q["iss"] == [agent.issuer()]
     t = agent.exchange(q["code"][0])
     assert t.status_code == 200, t.text
     row = b.on_loop(lambda: b.state.store.agent_token_for_device("phone-chat"))
