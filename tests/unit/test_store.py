@@ -181,10 +181,10 @@ def test_members_view_hold_and_end(store_on: Store) -> None:
     assert store_on.members(r.id)[0].held
     store_on.set_held(mid, False)
     assert not store_on.members(r.id)[0].held
-    store_on.end_membership(mid, "kick", kicked=True)
+    store_on.end_membership(mid, "removed")
     assert store_on.members(r.id) == []
     row = store_on.sql.one(text("SELECT * FROM memberships WHERE id=:id"), {"id": mid})
-    assert row["kicked"] == 1 and row["left_reason"] == "kick"
+    assert row["kicked"] == 0 and row["left_reason"] == "removed"  # nothing bars it (#1181)
     assert {x[0] for x in store_on.sql.all(text("SELECT state FROM deliveries"))} == {"revoked"}
     # the name is free again for a new active membership
     add_agent(store_on, r.id, "claude-1")

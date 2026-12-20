@@ -98,7 +98,7 @@ _MEETING_SECRET = re.compile(r"https?://\S+|pwd=\S+", re.IGNORECASE)
 
 
 # the endings of a session, not of a person's choice: a restart that resumes the session takes the role back
-# (#304, #974, #976). Every other end (leave, kick, a person leaving, a closed room, a removed device)
+# (#304, #974, #976). Every other end (leave, removal, a person leaving, a closed room, a removed device)
 # ends it.
 ROLE_KEPT_ON_END = frozenset({"resumed", "session_end", "not_connected"})
 
@@ -777,10 +777,9 @@ COORDINATOR_USES = text(
     "SELECT ts FROM events WHERE kind='coordinator_command' AND membership_id=:membership AND ts>:since"
     " ORDER BY ts"
 )
-# a kick sticks: kicked only rises (SQLite's two-argument MAX is a CASE on both)
+# nothing sets ``kicked`` any more (#1181): the column stays for old rows and is never read
 MEMBERSHIP_END = text(
-    "UPDATE memberships SET left_at=:now, left_reason=:reason,"
-    " kicked=CASE WHEN :kicked>kicked THEN :kicked ELSE kicked END WHERE id=:id AND left_at IS NULL"
+    "UPDATE memberships SET left_at=:now, left_reason=:reason WHERE id=:id AND left_at IS NULL"
 )
 DELIVERIES_REVOKE_OF = text(
     "UPDATE deliveries SET state='revoked' WHERE membership_id=:membership"
@@ -953,9 +952,6 @@ NAME_LAST_HOLDER = text(
 NAME_USED_BY_OTHER = text(
     "SELECT 1 FROM memberships WHERE room_id=:room AND screen_name=:name AND participant_id<>:participant"
     " AND (left_at IS NULL OR left_at>=:since) LIMIT 1"
-)
-MEMBERSHIP_KICKED = text(
-    "SELECT 1 FROM memberships WHERE room_id=:room AND participant_id=:participant AND kicked=1 LIMIT 1"
 )
 
 
@@ -3229,8 +3225,8 @@ class Store:
         """When this coordinator ran a command since ``since``, oldest first: what its rate limit counts."""
         return [r[0] for r in self.sql.all(COORDINATOR_USES, {"membership": membership_id, "since": since})]
 
-    def end_membership(self, membership_id: int, reason: str, *, kicked: bool = False) -> None:
-        """Leave, kick or session end: revoke the open deliveries and the claims. The room's coordinator role
+    def end_membership(self, membership_id: int, reason: str) -> None:
+        """Leave, removal or session end: revoke the open deliveries and the claims. The coordinator role
         goes with the membership, except for the endings a resumed join can take back (``ROLE_KEPT_ON_END``),
         where it stays until that join moves it (#976)."""
         now = self.clock.now()
@@ -3238,9 +3234,7 @@ class Store:
             self.sql.run(CLAIMS_DELETE_OF, {"membership": membership_id})
             if reason not in ROLE_KEPT_ON_END:
                 self.sql.run(COORDINATOR_DELETE_OF, {"membership": membership_id})
-            self.sql.run(
-                MEMBERSHIP_END, {"now": now, "reason": reason, "kicked": int(kicked), "id": membership_id}
-            )
+            self.sql.run(MEMBERSHIP_END, {"now": now, "reason": reason, "id": membership_id})
             self.sql.run(DELIVERIES_REVOKE_OF, {"membership": membership_id})
             self.sql.run(BATCHES_CANCEL_OF, {"now": now, "reason": reason, "membership": membership_id})
 
@@ -4257,7 +4251,7 @@ class Store:
         """Restart semantics (§4): expire open offers and mark everyone offline. A session over HTTPS
         is not tied to a process the broker could probe (§49.3), so none ends here: each comes back
         with its next hook or call, and one that never does is ended by its device (the token's
-        revocation, a kick, a closed room). Remember the last idle state so a returning listener can
+        revocation, a removal, a closed room). Remember the last idle state so a returning listener can
         repark without overriding a busy or approval-blocked session."""
         now = self.clock.now()
         with self.sql.tx():
@@ -4565,10 +4559,6 @@ class Store:
         r = self.sql.one(
             NAME_USED_BY_OTHER, {"room": room_id, "name": name, "participant": participant_id, "since": since}
         )
-        return r is not None
-
-    def was_kicked(self, room_id: int, participant_id: int) -> bool:
-        r = self.sql.one(MEMBERSHIP_KICKED, {"room": room_id, "participant": participant_id})
         return r is not None
 
     # ------------------------------------------------------------- deliveries

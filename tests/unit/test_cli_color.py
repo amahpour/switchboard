@@ -351,11 +351,11 @@ def test_status_lines_colour_state_words_only() -> None:
 def test_report_headings_and_fired_rules(tmp_path: Path, clock: FakeClock) -> None:
     w = World(tmp_path, clock)
     rep = report.build(w.store.con, "#build", now=clock.now())
-    rep["rules"]["kick"] = 2
+    rep["rules"]["kick"] = 2  # the report keeps the key: /remove and the old /kick count together
     md = report.render_markdown(rep, paint=Paint(True))
     assert md.startswith("\x1b[1m# switchboard report: #build\x1b[0m")
     assert "\x1b[1m## Rules that fired\x1b[0m" in md
-    assert "| \x1b[33m/kick\x1b[0m | 2 |" in md and "| /pause | 0 |" in md
+    assert "| \x1b[33m/remove (/kick before #1181)\x1b[0m | 2 |" in md and "| /pause | 0 |" in md
     assert SGR.sub("", md) == report.render_markdown(rep)
 
 

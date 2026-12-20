@@ -88,7 +88,7 @@ async def test_close_reuse_and_reopen(broker: InProcBroker) -> None:
             assert (await beta.join("#build", "beta"))["ok"]
             assert (await delta.join("#build", "delta"))["ok"]
             assert (await gamma.join("#build", "gamma"))["ok"]
-            assert command(b, "/kick gamma")["ok"]
+            assert command(b, "/remove gamma")["ok"]
             t = alpha.wait_task("#build", 30)
             await until(lambda: open_sinks(b) == 1, what="alpha's wait")
 
@@ -168,11 +168,10 @@ async def test_close_reuse_and_reopen(broker: InProcBroker) -> None:
             r = b.web.post("/api/closed-rooms/1/reopen", json={}, headers=h)
             assert r.status_code == 404 and "no closed room with id 1" in r.text
 
-            # nobody was re-added: alpha joins again, the kicked gamma is still refused,
+            # nobody was re-added: alpha joins again, the removed gamma may too (nothing bars a removal),
             # and delta, who didn't, is in no room
             assert (await alpha.join("#build", "alpha"))["ok"]
-            r = await gamma.join("#build", "gamma")
-            assert r["ok"] is False and r["code"] == "kicked"
+            assert (await gamma.join("#build", "gamma"))["ok"]
             r = await delta.say("#build", "hello?")
             assert r["ok"] is False and r["code"] == "not_member"
     finally:

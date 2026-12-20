@@ -248,7 +248,7 @@ def test_rest_history_and_members(broker: InProcBroker, web: httpx.Client, room:
     assert web.post("/api/rooms/build/say", json={"text": "x" * 4001}, headers=h).status_code == 400
     assert web.post("/api/rooms/build/say", content="nope", headers=h).status_code == 400
     assert web.post("/api/rooms/build/command", json={"text": "/nope"}, headers=h).status_code == 400
-    assert web.post("/api/rooms/build/command", json={"text": "/kick x"}, headers=h).status_code == 404
+    assert web.post("/api/rooms/build/command", json={"text": "/remove x"}, headers=h).status_code == 404
 
 
 def test_long_absence_replays_the_newest_lines_without_a_hole(

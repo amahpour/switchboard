@@ -664,7 +664,7 @@ def test_catchup_from_the_cli_is_audited(svc: RoomService) -> None:
 
 def test_members_must_be_in_the_room(svc: RoomService) -> None:
     agent(svc, "codex-1", "codex", TID)
-    kicked = agent(svc, "claude-1", "claude", SID)
+    gone = agent(svc, "claude-1", "claude", SID)
     for text, who in (
         ("/catchup codex-9 on claude-1", "codex-9"),
         ("/catchup alice on claude-1", "alice"),
@@ -673,7 +673,7 @@ def test_members_must_be_in_the_room(svc: RoomService) -> None:
     ):
         e = refused(svc, text)
         assert (e.code, e.message) == ("not_found", f"no such member in #build: {who}")
-    svc.store.end_membership(kicked, "kick", kicked=True)
+    svc.store.end_membership(gone, "removed")
     e = refused(svc, "/catchup codex-1 on claude-1")
     assert (e.code, e.message) == ("not_found", "no such member in #build: claude-1")
 

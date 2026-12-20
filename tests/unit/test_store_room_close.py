@@ -113,7 +113,7 @@ def test_end_membership_closed(store: Store) -> None:
     b = store.get_batch(offered.id)
     assert b is not None and b.state == "cancelled" and b.expire_reason == "closed"
     # ending twice changes nothing
-    store.end_membership(keep, "kick", kicked=True)
+    store.end_membership(keep, "removed")
     assert membership(store, keep) == m
 
 
@@ -139,7 +139,7 @@ def test_reopen_room(store: Store, clock: FakeClock) -> None:
     r = store.set_paused(room(store, "#build").id, True, "paused by alice")
     alpha = agent(store, r.id, "alpha")
     beta = agent(store, r.id, "beta")
-    store.end_membership(beta, "kick", kicked=True)
+    store.end_membership(beta, "removed")
     store.insert_message(r.id, sender_name="alice", sender_kind="human", via="web", text="kept")
     c = close(store, r)
     with pytest.raises(NotFound, match="no closed room with id"):
@@ -157,8 +157,6 @@ def test_reopen_room(store: Store, clock: FakeClock) -> None:
     assert got.paused and got.paused_reason == "paused by alice"  # settings kept
     assert [m.text for m in store.history(r.id)] == ["kept"]
     assert store.members(r.id) == []  # nobody is re-added
-    assert store.was_kicked(r.id, store.get_membership(beta).participant_id)  # a kick still holds
-    assert not store.was_kicked(r.id, store.get_membership(alpha).participant_id)
     assert store.count_closed_rooms() == 1  # the other #build
 
 

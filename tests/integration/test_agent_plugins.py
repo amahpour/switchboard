@@ -1352,13 +1352,13 @@ def test_a_listener_held_at_a_subagents_prompt_waits_on_past_its_round(broker: I
 
 
 @pytest.mark.usefixtures("impl")
-def test_a_kick_while_held_at_a_subagents_prompt_wakes_nothing_until_it_is_over(
+def test_a_removal_while_held_at_a_subagents_prompt_wakes_nothing_until_it_is_over(
     broker: InProcBroker, tmp_path: Path
 ) -> None:
     """A session held at a subagent's prompt, its listener kept, is removed from its last room. The line
     that says so wakes a session, and nothing reaches one while it waits on an approval (§11), so the kept
     listener ends without a word (exit 0); once the prompt is answered, the session's next listener says it
-    was removed. Fails if the kick's line wakes the session during the prompt (Codex's review of #1153: the
+    was removed. Fails if the removal's line wakes the session during the prompt (Codex's review of #1153: the
     kept park ended in the 410 the listener prints and exits 2 on), or the line is lost."""
     broker.call("room.create", {"name": "#build"})
     token = make_token(broker, "laptop")
@@ -1372,12 +1372,12 @@ def test_a_kick_while_held_at_a_subagents_prompt_wakes_nothing_until_it_is_over(
         until(lambda: parked(broker, pid), timeout=30)
         claude_hook(claude, event="Notification", notification_type="permission_prompt", agent_id="")
         assert row(broker, "claude-1")["status"] == "waiting-approval"
-        broker.call("human.command", {"room": "#build", "text": "/kick claude-1"})
+        broker.call("human.command", {"room": "#build", "text": "/remove claude-1"})
         held = listening.result(60)
-    assert held.returncode == 0 and "no longer in" not in held.stderr, held
+    assert held.returncode == 0 and "removed from" not in held.stderr, held
     claude_hook(claude, event="PostToolUse", tool_name="Bash", tool_use_id="toolu_03z", agent_id=SUBAGENT_ID)
     after = run_listen(broker, token, SESSION_1, data=tmp_path)
-    assert after.returncode == 2 and "claude-1 is no longer in #build" in after.stderr, after
+    assert after.returncode == 2 and "removed from #build by alice" in after.stderr, after
 
 
 @pytest.mark.usefixtures("impl")
@@ -1953,7 +1953,7 @@ def test_the_session_script_keeps_the_token_off_its_command_line() -> None:
 
 @pytest.mark.usefixtures("impl")
 def test_the_listener_says_once_that_someone_else_ended_the_session(tmp_path: Path) -> None:
-    """A 410 means someone else ended the session (a kick, a closed room): the listener wakes it with
+    """A 410 means someone else ended the session (a removal, a closed room): the listener wakes it with
     the server's line, once, and stays quiet when the same line comes back at later Stops, so it
     can't loop a session awake. A different line (ended again, later) is said again. Fails if the
     listener exits 0 on a 410 (the session goes deaf) or repeats the same line."""

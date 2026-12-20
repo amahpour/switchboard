@@ -146,7 +146,7 @@ def test_only_a_chat_message_of_this_room_can_be_pinned(broker: InProcBroker, wh
 
 def test_pin_and_unpin_need_the_right_session(broker: InProcBroker) -> None:
     """A pin raises what agents are shown, so it needs a person's web session (like /resume);
-    taking one away reduces it, so the CLI may (like /kick). Fails if the CLI can pin."""
+    taking one away reduces it, so the CLI may (like /remove). Fails if the CLI can pin."""
     mid = say(broker, "decided")
     svc = broker.state.service
     cli = Actor(role="human_cli", via="cli", chain="test")

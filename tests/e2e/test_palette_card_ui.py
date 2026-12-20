@@ -54,7 +54,7 @@ def test_typing_filters_across_groups_and_an_empty_group_has_no_heading(
     assert {g["name"]: g["options"] for g in groups} == {
         "Wake-ups": ["pal-resume"],
         "Room": ["pal-rename"],
-        "Delivery": ["pal-release"],
+        "Delivery": ["pal-release", "pal-remove"],
         "Work": ["pal-review"],
     }
     page.keyboard.press("Backspace")

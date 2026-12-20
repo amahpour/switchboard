@@ -883,6 +883,12 @@ class RoomService:
             )
         return out
 
+    def member_row(self, room_id: int, name: str) -> Member | None:
+        """One member of a room as ``member_rows`` gives it, with ``not_connected_since`` derived (the
+        store's raw row never has it): the one place Remove asks whether a member is connected."""
+        n = name.strip().lower().lstrip("@")
+        return next((x for x in self.member_rows(room_id) if x.name.lower() == n), None)
+
     def member_detail(self, room_name: str, name: str) -> dict[str, Any]:
         """One member for the web UI's Inspector (DESIGN.md §29): its ``member_dict`` plus
         times, its session id (human-only), its queued message ids, its delivery counts and
@@ -1150,7 +1156,7 @@ class RoomService:
         self.hub.rooms_changed([r.name for r in self.store.list_rooms() if not r.private])
 
     def close_room(self, room: Room, actor: Actor) -> str:
-        """``/close`` (DESIGN.md §28.3): every member leaves (reason ``closed``, not kicked, the
+        """``/close`` (DESIGN.md §28.3): every member leaves (reason ``closed``, the
         credential kept only to name the room in its error), the leave lines and a notice are
         stored, and the room is renamed ``#name~closed-<id>``, all in one transaction. The
         lines are published after COMMIT under the old name, which subscribers follow;
@@ -1226,7 +1232,7 @@ class RoomService:
 
     def reopen_room(self, room_id: int, via: str = "web") -> Room:
         """A closed room gets its name back (DESIGN.md §28.4). Nobody is re-added: former
-        members join() again, and kicked ones are still refused."""
+        members join() again."""
         human = self.cfg.human_name
         with self.store.tx():
             before = self.store.room_by_id(room_id)
@@ -1732,10 +1738,13 @@ class RoomService:
             level=level,
         )
 
-    def kick(self, room: Room, member: Member) -> None:
-        self.store.end_membership(member.membership_id, "kick", kicked=True)
+    def remove(self, room: Room, member: Member, by: str) -> None:
+        """Remove a connected member from this room (``/remove``, DESIGN.md §28, §49.14): it leaves with
+        reason ``removed``, its deliveries are revoked, its open wait ends and its claims go, and a line
+        says who did it. Nothing bars it: the same session may join again."""
+        self.store.end_membership(member.membership_id, "removed")
         if self.delivery is not None:
-            self.delivery.on_membership_ended(member.membership_id, "kick")
+            self.delivery.on_membership_ended(member.membership_id, "removed")
         self._post(
             room,
             sender_name=member.name,
@@ -1744,13 +1753,13 @@ class RoomService:
             sender_membership_id=member.membership_id,
             via="system",
             kind="leave",
-            text=f"was kicked by {self.cfg.human_name}",
+            text=f"was removed by {by}",
             sender_host=member.host or None,
         )
 
     def end_cloud(self, room_id: int | None, reason: str) -> int:
         """End the cloud agents' memberships (§49.16) of one room, or of every room for None: a switch said
-        no. Each leaves with a line in its room, as a kick does, and may join again once both switches are on.
+        no. Each leaves with a line in its room, as a removal does, and may join again once both are on.
         How many ended."""
         rooms = [r for r in self.store.list_rooms() if room_id is None or r.id == room_id]
         n = 0
@@ -1780,14 +1789,15 @@ class RoomService:
         self, room: Room, name: str, person_id: int | None, is_admin: bool, by: str
     ) -> str:
         """Remove a member that is not connected (#814, §49.14): its session leaves every room it is in and
-        its claims are released, as a kick does, but it may join again. A person may on their own agents,
-        an admin on anyone's; a member that is connected is refused (use /kick). Returns its screen name."""
+        its claims are released, as a removal does. A person may on their own agents, an admin on anyone's;
+        a member that is connected is refused (use /remove, which takes it out of this room only). Returns
+        its screen name."""
         n = name.strip().lower().lstrip("@")
-        m = next((x for x in self.member_rows(room.id) if x.name.lower() == n), None)
+        m = self.member_row(room.id, n)
         if m is None:
             raise ServiceError("not_found", f"{n} is not in {room.name}")
         if m.not_connected_since is None:
-            raise ServiceError("conflict", f"{m.name} is connected: Remove is for agents that are not")
+            raise ServiceError("conflict", f"{m.name} is connected: use /remove")
         if not is_admin and self.host_person(m.host) != self.person_key(person_id):
             raise ServiceError(
                 "forbidden", f"{m.name} is not your agent: only its person or an admin removes it"
@@ -2017,6 +2027,7 @@ class RoomService:
             "hold",
             "release",
             "kick",
+            "remove",
             "watchdog_remind",
             "watchdog_escalate",
             "expire",

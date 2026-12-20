@@ -49,7 +49,6 @@ ERROR_CODES = frozenset(
         "not_member",
         "name_taken",
         "name_reserved",
-        "kicked",
         "paused",
         "internal",
         "conflict",

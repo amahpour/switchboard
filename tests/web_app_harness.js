@@ -1079,7 +1079,7 @@ const SCENARIOS = {
     return seen;
   },
 
-  // The Inspector's Hold and Kick run the same command path as the composer.
+  // The Inspector's Hold and Remove run the same command path as the composer.
   async inspector_actions() {
     const { w, ws } = await buildRoom(MEMBERS);
     w.server.details['build/claude-1'] = { room: '#build', member: MEMBERS[0], session: { id: null, why: 'x' }, queued: [], timeline: [] };
@@ -1089,12 +1089,12 @@ const SCENARIOS = {
     const byId = function (id) { return btns.find(function (b) { return b.id === id; }); };
     click(byId('insp-hold'));
     await settle();
-    click(byId('insp-kick'));
+    click(byId('insp-remove'));
     await settle();
     const confirm = w.$('app-dialog');
-    const confirmShown = confirm.open && confirm.textContent.includes('Kick claude-1 from #build?');
-    const kick = findAll(confirm, function (n) { return n.id === 'app-dialog-action'; })[0];
-    click(kick);
+    const confirmShown = confirm.open && confirm.textContent.includes('Remove claude-1 from #build?');
+    const remove = findAll(confirm, function (n) { return n.id === 'app-dialog-action'; })[0];
+    click(remove);
     await settle();
     return report(w, ws, { commands: w.server.commands, confirmShown: confirmShown,
                            inspecting: w.$('pane').classList.contains('inspecting') });
@@ -1127,10 +1127,10 @@ const SCENARIOS = {
                            commands: w.server.commands, said: w.server.said });
   },
 
-  // /kick typed in the composer asks first; declining gives the text back.
-  async kick_typed_declined() {
+  // /remove typed in the composer asks first; declining gives the text back.
+  async remove_typed_declined() {
     const { w, ws } = await buildRoom(MEMBERS);
-    await send(w, '/kick codex-1');
+    await send(w, '/remove codex-1');
     await settle();
     const dialog = w.$('app-dialog');
     const title = findAll(dialog, function (n) { return n.id === 'app-dialog-title'; })[0].textContent;
@@ -1138,6 +1138,26 @@ const SCENARIOS = {
     click(findAll(dialog, function (n) { return n.id === 'app-dialog-cancel'; })[0]);
     await settle();
     return report(w, ws, { commands: w.server.commands, title: title, action: action, input: w.$('input').value });
+  },
+
+  // A typed /remove of an agent that is not connected says it leaves every room (#1181 F4), as the
+  // Inspector's button does; one of a connected agent says this room.
+  async remove_typed_not_connected() {
+    const gone = MEMBERS.map(function (m) { return m.name === 'codex-1' ? { ...m, not_connected_since: TS - 60 } : m; });
+    const { w, ws } = await buildRoom(gone);
+    const dialog = w.$('app-dialog');
+    const shown = async function (text) {
+      await send(w, text);
+      await settle();
+      const out = { title: findAll(dialog, function (n) { return n.id === 'app-dialog-title'; })[0].textContent,
+                    body: dialog.textContent };
+      click(findAll(dialog, function (n) { return n.id === 'app-dialog-cancel'; })[0]);
+      await settle();
+      return out;
+    };
+    const notConnected = await shown('/remove @Codex-1');
+    const connected = await shown('/remove claude-1');
+    return report(w, ws, { notConnected: notConnected, connected: connected, commands: w.server.commands });
   },
 
   // The slash palette and @mention autocomplete complete without sending anything.

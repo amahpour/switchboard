@@ -116,7 +116,7 @@ class Sim:
             self.rooms.append(self.store.create_room("#side", "alice", d.budget_per_hour, d.hop_limit))
         self.notices: list[Notice] = []
         self.trace: list[str] = []
-        self.kicked = False
+        self.removed = False
         self.just_paused: set[int] = set()
         # room id -> the last batch id when it was paused (by /pause or the loop guard)
         self.paused_after: dict[int, int] = {}
@@ -228,7 +228,7 @@ class Sim:
         self.run(self.engine.before_call(self.p(mem)))
         # an agent call confirms the session's acked stop continuations (§24): none is left
         # offered, so a stub it carried is pending for this call's read()/pass(). One whose
-        # batch a kick or leave already cancelled stays in ``continues`` on purpose, until its
+        # batch a removal or leave already cancelled stays in ``continues`` on purpose, until its
         # expiry undoes the busy it set (test_a_followup_cancelled_by_a_kick_still_undoes_its_busy),
         # so it isn't "left offered": counting it failed seed 531 once #137 changed the order of
         # events there.
@@ -549,7 +549,7 @@ class Sim:
     def command(self) -> None:
         r = self.rng
         room = r.choice(self.rooms)
-        what = r.choices(["pause", "resume", "budget", "hold", "release", "kick"], [3, 4, 3, 1, 2, 0.2])[0]
+        what = r.choices(["pause", "resume", "budget", "hold", "release", "remove"], [3, 4, 3, 1, 2, 0.2])[0]
         self.trace.append(f"cmd:{what}:{room.name}")
         if what == "pause":
             self.store.set_paused(room.id, True, "paused by alice")
@@ -569,13 +569,13 @@ class Sim:
                 m = r.choice(ms)
                 self.store.set_held(m.id, what == "hold")
                 self.run(self.engine.on_command(room.id, what, m.id))
-        elif what == "kick" and not self.kicked and len(self.active()) > 2:
+        elif what == "remove" and not self.removed and len(self.active()) > 2:
             ms = self.store.room_memberships(room.id)
             if ms:
-                self.kicked = True
+                self.removed = True
                 m = r.choice(ms)
-                self.store.end_membership(m.id, "kick", kicked=True)
-                self.run(self.engine.on_membership_ended(m.id, "kick"))
+                self.store.end_membership(m.id, "removed")
+                self.run(self.engine.on_membership_ended(m.id, "removed"))
         if self.quiet.random() < 0.35:
             # /quiet and /unquiet from their own stream (#548): the main seed is unchanged
             ms = self.store.room_memberships(room.id)

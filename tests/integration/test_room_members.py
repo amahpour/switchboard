@@ -490,7 +490,7 @@ def test_a_room_with_members_can_still_be_deleted(team: tuple[InProcBroker, Brow
     def delete() -> tuple[dict[str, int], dict[str, int]]:
         store = b.state.store
         for m in store.room_memberships(room.id):
-            store.end_membership(m.id, "kick")
+            store.end_membership(m.id, "removed")
         plan = store.room_delete_counts(room.id)
         return plan, store.delete_room(
             room.id,

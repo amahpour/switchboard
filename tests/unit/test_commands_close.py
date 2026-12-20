@@ -176,8 +176,8 @@ def test_after_a_close_the_name_is_free(svc: RoomService, rec: Rec) -> None:  # 
 
 def test_closed_room_dicts_and_reopen(svc: RoomService, rec: Rec, clock: Any) -> None:  # noqa: F811
     room = svc.room("#build")
-    pk, mk = add_agent(svc.store, room.id, "kicked-1")
-    svc.command("#build", "/kick kicked-1", WEB)
+    pk, mk = add_agent(svc.store, room.id, "removed-1")
+    svc.command("#build", "/remove removed-1", WEB)
     pc, mc = add_agent(svc.store, room.id, "claude-1")
     svc.human_say("#build", "keep me", via="web")
     svc.command("#build", "/close", WEB)
@@ -221,9 +221,8 @@ def test_closed_room_dicts_and_reopen(svc: RoomService, rec: Rec, clock: Any) ->
     kinds = [k for k, _r, _d in rec.items]
     assert kinds.index("msg") < kinds.index("rooms")
     assert [d for k, _r, d in rec.items if k == "rooms"][-1] == {"rooms": ["#build"]}
-    # nobody is re-added; the kick still holds, the closed member may join again
+    # nobody is re-added, and neither the removed member nor the closed one is barred
     assert svc.store.members(room.id) == []
-    assert svc.store.was_kicked(room.id, pk) and not svc.store.was_kicked(room.id, pc)
     assert mk and mc
 
 

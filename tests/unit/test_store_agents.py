@@ -31,12 +31,11 @@ def test_participant_upsert_and_reactivate(store_on: Store) -> None:
 
 
 @pytest.mark.postgres
-def test_name_reuse_and_kick_memory(store_on: Store, clock: FakeClock) -> None:
+def test_name_reuse_after_a_removal(store_on: Store, clock: FakeClock) -> None:
     room, p, m = setup(store_on)
     q = store_on.upsert_participant("test", "test:b", status="busy")
     assert store_on.name_used_by_other(room.id, "ALPHA", q.id, clock.now() - 86400)
-    store_on.end_membership(m.id, "kick", kicked=True)
-    assert store_on.was_kicked(room.id, p.id)
+    store_on.end_membership(m.id, "removed")
     clock.advance(86401)
     assert not store_on.name_used_by_other(room.id, "alpha", q.id, clock.now() - 86400)
 

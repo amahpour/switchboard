@@ -172,7 +172,7 @@ def test_pausing_one_room_leaves_the_members_other_rooms_alone(w: World) -> None
 
 
 def test_leaving_the_only_live_room_releases_a_park_whose_other_rooms_are_paused(w: World) -> None:
-    """Found by the property test: the park served #other only; after a kick from
+    """Found by the property test: the park served #other only; after a removal from
     #other, every room it serves is paused, so it ends like a /pause would end it."""
     d = w.cfg.delivery
     other = w.store.create_room("#other", "alice", d.budget_per_hour, d.hop_limit)
@@ -181,8 +181,8 @@ def test_leaving_the_only_live_room_releases_a_park_whose_other_rooms_are_paused
     out = stop(w, p)
     pause(w)
     assert result(w, out) is None  # #other still live
-    w.store.end_membership(m2.id, "kick", kicked=True)
-    w.actions += w.engine.on_membership_ended(m2.id, "kick")
+    w.store.end_membership(m2.id, "removed")
+    w.actions += w.engine.on_membership_ended(m2.id, "removed")
     assert result(w, out) == {}  # no continuation
     assert w.engine.sinks.parks() == []
 

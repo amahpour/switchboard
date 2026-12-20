@@ -49,7 +49,7 @@ A hint as far from its label as from the next field belongs to neither. The Coor
 
 ## Buttons
 
-- **One primary action** per dialog or panel. It is the rightmost button of the footer, with Cancel to its left. A destructive action (Remove, Kick, Delete) sits apart on the left, in the danger style. Then the same place always means the same thing.
+- **One primary action** per dialog or panel. It is the rightmost button of the footer, with Cancel to its left. A destructive action (Remove, Delete) sits apart on the left, in the danger style. Then the same place always means the same thing.
 - **A label is a verb, or what the button opens:** "Save", "Create room", "Coordinator…". "…" means the button opens a dialog that asks for more before anything happens. A button that opens a menu has a chevron and no "…", since two cues for one thing read as a cut label.
 - **Full-width buttons only in a phone sheet's footer.** On a desktop form they read as a banner.
 - **A field and its button share columns.** Where a card has several field-and-button pairs (the review card's Owner, ticket and reason), the fields share one left edge and width and the buttons one width: one grid, not one flex row each.

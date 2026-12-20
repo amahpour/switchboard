@@ -124,7 +124,7 @@ def test_leaving_the_last_room_forgets_it(w: World) -> None:
     stop_wait(w, p, conn_id=7)
     w.actions += w.engine.close_conn_sinks(7)
     assert w.engine.lost_stops
-    w.store.end_membership(m.id, "leave", kicked=False)
+    w.store.end_membership(m.id, "leave")
     w.actions += w.engine.on_membership_ended(m.id, "leave")
     assert w.engine.lost_stops == {}
 
