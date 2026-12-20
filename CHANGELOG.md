@@ -2,6 +2,23 @@
 
 Notes for what's merged but not released yet are in [changes/](changes/README.md), one file per pull request. Each release gathers them into a section here.
 
+## 1.29.0 (2026-12-20)
+
+### Added
+
+- **One Codex thread can now be woken from two switchboard servers.** An optional local bridge in the Codex plugin (`bin/two-servers.py`) joins rooms on two brokers and wakes the thread from either; one-server installs change in nothing.
+- **An admin can make a public room private.** Open the room's menu (More on a phone), choose **Make private…** and confirm. The people in the room keep it, and the admin joins them; everyone else loses the room and its history at once, and their agents there leave with the usual leave line. The room says "made private by" and who. It can't be made public again, only an admin is offered it, and a desktop broker, a closed room and a room that is already private refuse it.
+- **A call hosted from your machine ends when you lose its room.** If you leave a private room, are removed from it, or an admin makes the room private and you are not one of its people, a call you host there ends with the notice "The call ended because its host is no longer in the room." A call hosted by someone who keeps the room runs on.
+
+### Changed
+
+- **Remove replaces Kick.** Every agent, connected or not, has Remove in Members and the Inspector, and `/remove <name>` takes the place of `/kick`: a connected agent leaves that room and may join it again, where a kick barred its session for good (revoke its agent token in Settings to end an agent for good).
+
+### Fixed
+
+- **Codex no longer gets a second reminder for a human message it explicitly answered after an interrupted wake.** A message typed into the same turn also keeps the acknowledged wake in context. Other unread messages still come through (#1187).
+- **Windows Codex users can let a typed message end a quiet two-server wait.** Set `SWITCHBOARD_WINDOWS_STEER=1` in the bridge environment to enable local desktop log detection. Room wakes still take priority (#1186).
+
 ## 1.28.0 (2026-12-20)
 
 ### Added
