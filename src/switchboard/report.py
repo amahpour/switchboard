@@ -661,7 +661,8 @@ def build(
         "hops_set": kinds.get("hop_limit_set", 0),
         "hold": kinds.get("hold", 0),
         "release": kinds.get("release", 0),
-        "kick": kinds.get("kick", 0),
+        # /remove, and /kick before it was one (#1181): old events stay counted
+        "kick": kinds.get("kick", 0) + kinds.get("remove", 0),
         # /catchup requests; 0.2.0's /review events count here too (§26). Those carry the
         # reviewer; a review board's moves (§37) are ``review`` events too, and aren't requests (#259)
         "catchup": kinds.get("catchup", 0)
@@ -1101,7 +1102,7 @@ def render_markdown(rep: dict[str, Any], *, title: str | None = None, paint: Any
     rule("/budget n", r["budget_set"])
     rule("/hops n (hop limit changed)", r.get("hops_set", 0))
     rule("/hold, /release", f"{r['hold']}, {r['release']}")
-    rule("/kick", r["kick"])
+    rule("/remove (/kick before #1181)", r["kick"])
     rule("/catchup (catch-up requests posted, /review included)", r.get("catchup", 0))
     rule("approval holds (a prompt was open)", r["approval_holds"])
     rule("Codex holds (a TUI left the daemon)", r["codex_holds"])

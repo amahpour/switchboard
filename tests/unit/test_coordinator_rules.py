@@ -76,7 +76,7 @@ def test_each_command_maps_to_the_one_action_that_allows_it(text: str, action: s
         "/coordinator lead-1 quiet",
         "/coordinator off",
         "/coordinator",
-        "/kick bob-1",
+        "/remove bob-1",
         "/close",
         "/pause",
         "/resume",
@@ -208,14 +208,14 @@ def test_a_ticked_command_runs_for_the_person_and_the_notice_names_both(svc: Roo
 
 def test_an_action_that_is_not_ticked_and_a_command_outside_the_table_are_refused(svc: RoomService) -> None:
     """With only ``pins`` ticked, ``/room quiet on`` changes nothing and the refusal lists what is allowed;
-    ``/kick`` and ``/coordinator`` are refused with all boxes ticked. Fails if the setting changes."""
+    ``/remove`` and ``/coordinator`` are refused with all boxes ticked. Fails if the setting changes."""
     rid, mid = named(svc, "pins")
     with pytest.raises(ServiceError) as e:
         svc.coordinator_command("#build", mid, "/room quiet on")
     assert e.value.code == "forbidden" and "/pin <id>" in e.value.message
     assert not svc.store.room_by_id(rid).quiet  # type: ignore[union-attr]
     svc.command("#build", "/coordinator lead-1 quiet,boards,pins,calls,budget", WEB)
-    for text in ("/kick lead-1", "/coordinator lead-1 quiet", "/coordinator off", "/close", "/wake lead-1"):
+    for text in ("/remove lead-1", "/coordinator lead-1 quiet", "/coordinator off", "/close", "/wake lead-1"):
         with pytest.raises(ServiceError) as e:
             svc.coordinator_command("#build", mid, text)
         assert e.value.code == "forbidden", text
@@ -250,7 +250,7 @@ def test_it_acts_as_a_person_never_as_an_admin(svc: RoomService) -> None:
     actor = Actor(role="human", via="coordinator", name="alice", coordinator="lead-1", allowed=("quiet",))
     assert not actor.admin
     with pytest.raises(CommandError):
-        cmds.apply(parse_command("/kick lead-1"), svc.room("#build"), actor, svc)
+        cmds.apply(parse_command("/remove lead-1"), svc.room("#build"), actor, svc)
     with pytest.raises(CommandError):
         cmds.apply(parse_command("/coordinator lead-1 boards"), svc.room("#build"), actor, svc)
     assert svc.store.coordinator(rid).actions == ("quiet",)  # type: ignore[union-attr]
@@ -287,7 +287,7 @@ def test_a_refused_command_does_not_spend_the_limit(svc: RoomService) -> None:
 
 
 def test_leaving_ends_the_role_and_a_session_end_keeps_it_for_a_resume(svc: RoomService) -> None:
-    """The row goes with a leave or a kick (a person's choice), stays across a session's end so a resumed
+    """The row goes with a leave or a removal (a person's choice), stays across a session's end so a resumed
     join can take it (``create_membership(takes_role_of=...)`` moves it in the same transaction), and a
     newcomer that merely has the same name does not get it. Fails if a leave leaves the role for the next
     holder of the name, or a resume loses it."""

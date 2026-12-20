@@ -2732,13 +2732,13 @@ def test_settings_phone_list_shows_summaries_and_back_returns_focus(ui: UI) -> N
     expect(phone.locator("#settings-rules-status")).to_have_text("Saved")
 
 
-def test_typed_and_inspector_kick_use_the_same_dialog(ui: UI) -> None:
-    """Typed /kick and the Inspector button share the title, body, and safe Cancel focus."""
-    ui.world.create_room("#e2e-dialog-kick")
-    ui.world.add_agents("#e2e-dialog-kick", ("dialog-agent",))
-    page = ui.open(room="e2e-dialog-kick")
+def test_typed_and_inspector_remove_use_the_same_dialog(ui: UI) -> None:
+    """Typed /remove and the Inspector button share the title, body, and safe Cancel focus."""
+    ui.world.create_room("#e2e-dialog-remove")
+    ui.world.add_agents("#e2e-dialog-remove", ("dialog-agent",))
+    page = ui.open(room="e2e-dialog-remove")
     box = page.locator("#input")
-    box.fill("/kick dialog-agent")
+    box.fill("/remove dialog-agent")
     page.keyboard.press("Enter")
     dialog = page.locator("#app-dialog")
     expect(dialog).to_be_visible()
@@ -2746,14 +2746,14 @@ def test_typed_and_inspector_kick_use_the_same_dialog(ui: UI) -> None:
     body = page.locator("#app-dialog-body").inner_text()
     expect(page.locator("#app-dialog-cancel")).to_be_focused()
     page.keyboard.press("Escape")
-    expect(box).to_have_value("/kick dialog-agent")
+    expect(box).to_have_value("/remove dialog-agent")
     expect(page.locator('#buddy-list .member[data-name="dialog-agent"]')).to_be_visible()
     page.locator('#buddy-list .member[data-name="dialog-agent"]').click()
-    page.click("#insp-kick")
+    page.click("#insp-remove")
     expect(dialog).to_be_visible()
     expect(page.locator("#app-dialog-title")).to_have_text(title)
     expect(page.locator("#app-dialog-body")).to_have_text(body)
-    expect(page.locator("#app-dialog-action")).to_have_text("Kick")
+    expect(page.locator("#app-dialog-action")).to_have_text("Remove")
     page.locator("#app-dialog-action").click()
     expect(page.locator('#buddy-list .member[data-name="dialog-agent"]')).to_have_count(0)
 
@@ -2886,7 +2886,7 @@ def member_name_button(page: Page, name: str) -> Any:
 
 def test_inspector_re_renders_keep_focus(ui: UI) -> None:
     """A members frame (here: another tab holding codex-1) re-renders the Inspector. Focus stays
-    on the heading after the detail fetch, on a catch-up menu item and on the red Kick button,
+    on the heading after the detail fetch, on a catch-up menu item and on the red Remove button,
     and the menu's arrow keys still work afterwards (they went dead with focus on <body>)."""
     page = ui.open()
     held = member_row(page, "codex-1")
@@ -2918,24 +2918,24 @@ def test_inspector_re_renders_keep_focus(ui: UI) -> None:
         page.keyboard.press("Escape")
         expect(page.locator("#insp-catchup")).to_be_focused()
 
-        # the shared kick dialog: Tab to Kick, re-render, focus stays in the modal; Esc backs out
-        page.click("#insp-kick")
+        # the shared remove dialog: Tab to Remove, re-render, focus stays in the modal; Esc backs out
+        page.click("#insp-remove")
         expect(page.locator("#app-dialog")).to_be_visible()
         page.keyboard.press("Tab")
-        do_kick = page.locator("#app-dialog-action")
-        expect(do_kick).to_be_focused()
+        do_remove = page.locator("#app-dialog-action")
+        expect(do_remove).to_be_focused()
         members_frame("/release codex-1")
-        expect(do_kick).to_be_focused()
+        expect(do_remove).to_be_focused()
         page.keyboard.press("Escape")
         expect(page.locator("#app-dialog")).to_be_hidden()
-        expect(page.locator("#insp-kick")).to_be_focused()
-        expect(member_row(page, "claude-1")).to_have_count(1)  # nothing was kicked
+        expect(page.locator("#insp-remove")).to_be_focused()
+        expect(member_row(page, "claude-1")).to_have_count(1)  # nothing was removed
     finally:
         ui.world.command("build", "/release codex-1")
 
 
 def test_focus_moves_to_a_neighbour_when_the_inspected_agent_goes(ui: UI) -> None:
-    """A kick from the Inspector focuses the row that takes the kicked one's place; a kick from
+    """A removal from the Inspector focuses the row that takes the removed one's place; a removal from
     elsewhere while the Inspector has focus does the same; with no agent left, the Members
     heading gets it. Focus never drops to <body>."""
     ui.world.create_room("#e2e-focus")
@@ -2943,10 +2943,10 @@ def test_focus_moves_to_a_neighbour_when_the_inspected_agent_goes(ui: UI) -> Non
     page = ui.open(room="e2e-focus")
     expect(page.locator("#buddy-list .member")).to_have_count(3)
 
-    # 1. Kick from the Inspector's dialog (by keyboard): ag-3 takes ag-2's place
+    # 1. Remove from the Inspector's dialog (by keyboard): ag-3 takes ag-2's place
     member_row(page, "ag-2").click()
     expect(page.locator("#insp-name")).to_contain_text("ag-2")
-    page.click("#insp-kick")
+    page.click("#insp-remove")
     page.keyboard.press("Tab")
     expect(page.locator("#app-dialog-action")).to_be_focused()
     page.keyboard.press("Enter")
@@ -2954,18 +2954,18 @@ def test_focus_moves_to_a_neighbour_when_the_inspected_agent_goes(ui: UI) -> Non
     expect(page.locator("#pane")).not_to_have_class(cls("inspecting"))
     expect(member_name_button(page, "ag-3")).to_be_focused()
 
-    # 2. ag-3 (last in the list) is kicked from elsewhere while focus is on its Hold button
+    # 2. ag-3 (last in the list) is removed from elsewhere while focus is on its Hold button
     member_row(page, "ag-3").click()
     expect(page.locator("#insp-name")).to_contain_text("ag-3")
     page.locator("#insp-hold").focus()
-    ui.world.command("e2e-focus", "/kick ag-3")
+    ui.world.command("e2e-focus", "/remove ag-3")
     expect(page.locator("#pane")).not_to_have_class(cls("inspecting"))
     expect(member_name_button(page, "ag-1")).to_be_focused()
 
     # 3. the last agent goes: the Members heading
     member_row(page, "ag-1").click()
     page.locator("#insp-hold").focus()
-    ui.world.command("e2e-focus", "/kick ag-1")
+    ui.world.command("e2e-focus", "/remove ag-1")
     expect(page.locator("#buddy-list .member")).to_have_count(0)
     expect(page.locator("#members-title")).to_be_focused()
 
@@ -3417,7 +3417,7 @@ def test_ask_to_fix_is_offered_only_while_sender_is_a_member(ui: UI) -> None:
     ui.world.add_agents(f"#{room}", ("former-agent",))
     source = f"{FENCE}mermaid\nflowchart LR\n  A -->\n{FENCE}"
     ui.world.agent_say(f"#{room}", "former-agent", source)
-    assert ui.world.command(room, "/kick former-agent")["ok"]
+    assert ui.world.command(room, "/remove former-agent")["ok"]
     page = ui.open(room=room)
     show(page)
     expect(page.get_by_role("button", name="Ask former-agent to fix it")).to_have_count(0)

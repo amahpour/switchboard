@@ -6,7 +6,7 @@
 # makes Claude Code start a turn with it. Exit 0 wakes nothing: when another listener or a hook of
 # the session takes over, the session is busy or gone, or Claude Code quits. Any other reason the
 # listener stops (a refused token, a server that answers something unexpected) is written to
-# listen.log, and the session is woken once with it, as it is when someone else ended it (a kick,
+# listen.log, and the session is woken once with it, as it is when someone else ended it (a removal,
 # a closed room): a listener that stops without a word leaves the session deaf (#436).
 # A round that runs out starts the next; a server that can't be reached (restarting, or a proxy
 # that cut the wait) is tried again, a little later each time. The token reaches curl on its stdin,

@@ -295,14 +295,14 @@ async def test_a_codex_subject_through_the_uds(broker: InProcBroker) -> None:
 
 
 # ---------------------------------------------------------------- refusals
-async def test_kicked_and_departed_members_fail(broker: InProcBroker, claude: Claude) -> None:
+async def test_removed_and_departed_members_fail(broker: InProcBroker, claude: Claude) -> None:
     async with FakeAgent(broker.home, "ag") as ag, FakeAgent(broker.home, "gone") as gone:
         await ag.join("#build", "catcher")
         await gone.join("#build", "leaver")
         await gone.leave("#build")
         r = web_cmd(broker, "/catchup catcher on leaver")
         assert r.status_code == 404 and "no such member in #build: leaver" in r.text
-        assert web_cmd(broker, "/kick claude-1").status_code == 200
+        assert web_cmd(broker, "/remove claude-1").status_code == 200
         r = web_cmd(broker, "/catchup catcher on claude-1")
         assert r.status_code == 404 and "no such member in #build: claude-1" in r.text
         r = web_cmd(broker, "/catchup leaver")

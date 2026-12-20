@@ -42,7 +42,7 @@ def rows_of(con: sqlite3.Connection, room_id: int) -> dict[str, set[tuple]]:
 
 
 def seed_room(store: Store, name: str, tag: str) -> tuple[Room, list[int], list[int]]:
-    """A room with three members (one leaves, one is kicked, one stays), messages with
+    """A room with three members (one leaves, one is removed, one stays), messages with
     deliveries, an offered and a confirmed batch, room events and a membership-only event.
     Returns (room, membership ids, message ids)."""
     r = store.create_room(name, "alice", 60, 6)
@@ -64,7 +64,7 @@ def seed_room(store: Store, name: str, tag: str) -> tuple[Room, list[int], list[
     store.add_event("note", membership_id=m1)  # no room_id: found through the membership
     store.add_event("bind", participant_id=p1)  # a participant's own: never the room's
     store.end_membership(m1, "leave")
-    store.end_membership(m2, "kick", kicked=True)
+    store.end_membership(m2, "removed")
     return r, [m1, m2, m3], [h.id, a.id, n.id]
 
 

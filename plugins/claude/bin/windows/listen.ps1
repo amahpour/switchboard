@@ -6,7 +6,7 @@
 # code is 2, which makes Claude Code start a turn with it. Exit 0 wakes nothing: when another
 # listener or a hook of the session takes over, the session is busy or gone, or Claude Code quits.
 # Any other reason the listener stops (a refused token, an unexpected answer) goes to listen.log,
-# and the session is woken once with it, as it is when someone else ended it (a kick, a closed
+# and the session is woken once with it, as it is when someone else ended it (a removal, a closed
 # room). A round that runs out starts the next; a server that can't be reached is tried again, a
 # little later each time. The token goes to the server in a request header built here, never on a
 # command line, where other processes could read it.

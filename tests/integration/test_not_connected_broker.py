@@ -143,7 +143,8 @@ def test_remove_ends_a_member_that_is_not_connected_but_refuses_one_that_is(
 ) -> None:
     """Remove is for the gone only: a connected claude-2 is refused with 409, the gone claude-1 is removed
     from its rooms, and its listener's next call is told why, in words that say it may join again. Fails if
-    Remove becomes a second kick that works on a live agent, or the removed session is left without a word."""
+    Remove on this route starts working on a live agent (/remove is its door), or the removed session is
+    left without a word."""
     _one, _two, token = two_sessions(build)
     clock.advance(rules.NOT_CONNECTED_IDLE_S + 1)
     _two.call("read", room="#build")  # claude-2 is back; claude-1 is not

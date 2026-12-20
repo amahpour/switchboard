@@ -1,6 +1,6 @@
 """Engine edge cases with a FakeClock (DESIGN.md §8.2, §8.5, §8.7, §9.4, §9.5):
 stale or unknown ids handed back to the engine (a late unwait or wait timer, an
-ack after a leave, a call after a kick, a second expiry), pull answers and their
+ack after a leave, a call after a removal, a second expiry), pull answers and their
 confirmation rules, a dropped connection, /hold, one live Stop-hook park per
 session, the Devin taint memory, and the guards that keep an ended session,
 a paused room or a held member out of delivery and the watchdog."""
@@ -32,8 +32,8 @@ def cursor_stop() -> HookEvent:
 
 
 def leave(w: World, membership_id: int, reason: str = "leave") -> None:
-    """What the broker does on leave/kick: the store first, then the engine."""
-    w.store.end_membership(membership_id, reason, kicked=reason == "kick")
+    """What the broker does on leave/removal: the store first, then the engine."""
+    w.store.end_membership(membership_id, reason)
     w.actions += w.engine.on_membership_ended(membership_id, reason)
 
 
@@ -185,7 +185,7 @@ def test_a_park_filled_while_the_session_already_shows_busy_leaves_its_status(w:
     assert (w.p(p).status, w.p(p).status_src, w.store.count_events("status")) == before
 
 
-def test_a_call_after_a_kick_does_not_confirm_the_cancelled_followup(w: World) -> None:
+def test_a_call_after_a_removal_does_not_confirm_the_cancelled_followup(w: World) -> None:
     d = w.cfg.delivery
     other = w.store.create_room("#other", "alice", d.budget_per_hour, d.hop_limit)
     p, m = session(w, "cursor-1", "cursor", status="busy")
@@ -193,7 +193,7 @@ def test_a_call_after_a_kick_does_not_confirm_the_cancelled_followup(w: World) -
     w.human("x")
     res = result(w, stop(w, p))
     w.engine.on_hook_ack(res["batch_id"], res["ack"])  # printed by the stop hook
-    leave(w, m.id, "kick")  # kicked from #build; still in #other
+    leave(w, m.id, "removed")  # removed from #build; still in #other
     confirms = w.store.count_events("confirm")
     # the session's next tool call (in #other) is not the cancelled follow-up's turn
     assert w.engine.before_call(w.p(p)) == []

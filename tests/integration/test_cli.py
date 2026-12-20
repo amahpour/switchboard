@@ -69,8 +69,10 @@ def test_say_tail_who_cmd_stop(subproc_broker: SubprocBroker) -> None:
     assert r.returncode == 0 and "budget set to 7" in r.stdout
     r = b.cli("cmd", "#build", "/resume")  # test trust grants 'human'
     assert r.returncode == 0 and "resumed" in r.stdout
-    r = b.cli("cmd", "#build", "/kick", "nobody")
+    r = b.cli("cmd", "#build", "/remove", "nobody")
     assert r.returncode == 1 and "no such member" in r.stderr
+    r = b.cli("cmd", "#build", "/kick", "nobody")  # gone in #1181: the answer any unknown command gets
+    assert r.returncode == 1 and "unknown command" in r.stderr
     r = b.cli("cmd", "#build", "/bogus")
     assert r.returncode == 1 and "unknown command" in r.stderr
 

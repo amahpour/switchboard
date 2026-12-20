@@ -59,8 +59,9 @@ def test_a_participant_is_made_found_updated_and_ended(store_on: Store, clock: F
 
 def test_memberships_are_read_by_room_name_and_participant(store_on: Store, clock: FakeClock) -> None:
     """Every read of a membership, active or ended, and the name rules a join code leans on (#304): a name
-    held since a moment, its last holder, and a kick that is remembered. Fails if a read loses a row, a name
-    compares with case on Postgres, or ``kicked`` can go back down."""
+    held since a moment, its last holder, and an ending that stays the first one. Fails if a read loses a
+    row, a name compares with case on Postgres, or a later end rewrites the reason, or a removal sets
+    ``kicked``."""
     room = store_on.create_room("#b", "alice", 60, 6)
     say(store_on, room.id, "alice", "before")
     p, m = agent(store_on, room.id, "alpha")
@@ -82,11 +83,10 @@ def test_memberships_are_read_by_room_name_and_participant(store_on: Store, cloc
     assert store_on.name_used_by_other(room.id, "Alpha", q.id, since)
     assert store_on.last_holder_of(room.id, "alpha", q.id, since).id == m.id
     clock.advance(10)
-    store_on.end_membership(m.id, "kick", kicked=True)
-    store_on.end_membership(m.id, "leave")  # ended already: the kick stays
+    store_on.end_membership(m.id, "removed")
+    store_on.end_membership(m.id, "leave")  # ended already: the first reason stays
     ended = store_on.get_membership(m.id)
-    assert (ended.left_at, ended.left_reason, ended.kicked) == (clock.now(), "kick", True)
-    assert store_on.was_kicked(room.id, p.id) and not store_on.was_kicked(room.id, q.id)
+    assert (ended.left_at, ended.left_reason, ended.kicked) == (clock.now(), "removed", False)
     assert store_on.last_ended_membership(p.id).id == m.id and store_on.last_ended_membership(q.id) is None
     assert store_on.active_membership(room.id, p.id) is None
     assert store_on.room_agent_names_ever(room.id) == {"alpha", "beta"}
@@ -176,7 +176,7 @@ def test_the_coordinator_is_named_moved_and_goes_with_its_membership(
     assert store_on.coordinator_uses(n.id, clock.now() - 1) == [clock.now()]
     assert store_on.clear_coordinator(room.id) and not store_on.clear_coordinator(room.id)
     store_on.set_coordinator(room.id, n.id, ["pause"], "alice", None)
-    store_on.end_membership(n.id, "kick", kicked=True)
+    store_on.end_membership(n.id, "removed")
     assert store_on.coordinator(room.id) is None
 
 

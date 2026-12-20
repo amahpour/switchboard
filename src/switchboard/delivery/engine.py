@@ -762,7 +762,7 @@ class Engine:
         cur = self.store.get_batch(batch_id)
         if cur is None or cur.state != "offered":
             if cont is not None and reason in TIMER_EXPIRIES:
-                # cancelled meanwhile (a kick or leave of that room): the busy it set still goes
+                # cancelled meanwhile (a removal or leave of that room): the busy it set still goes
                 return self._undo_stop_busy(cont.participant_id, cont.created_at, f"expired:{reason}")
             return []
         b = self.store.expire_batch(batch_id, reason)
@@ -1232,7 +1232,7 @@ class Engine:
     def not_connected_sweep(self, now: float) -> list[Action]:
         """Every ``NC_SWEEP_S``: show who just became not connected or connected again (Members changes
         by time, not by a message), and end a session that has been not connected for the admin's days,
-        the way a kick ends it but without blocking its return: it joins again (#814)."""
+        the way a removal ends it: it joins again (#814)."""
         if now - self.nc_swept_at < NC_SWEEP_S:
             return []
         self.nc_swept_at = now
@@ -1403,17 +1403,17 @@ class Engine:
         return [Snapshot(room_id)]
 
     def on_membership_ended(self, membership_id: int, reason: str) -> list[Action]:
-        """Leave, kick or session end: open waits get told, nothing more is offered."""
+        """Leave, removal or session end: open waits get told, nothing more is offered."""
         self.wake_now.pop(membership_id, None)
         m = self.store.get_membership(membership_id)
         if m is not None and not self.store.participant_memberships(m.participant_id):
             self.lost_stops.pop(m.participant_id, None)
             self.idle_holds.discard(m.participant_id)  # no room left: nothing waits for the hold's end
         out: list[Action] = []
-        status = "kicked" if reason == "kick" else "left"
+        status = "removed" if reason == "removed" else "left"
         text = (
-            "[switchboard] you were removed from the room by your user."
-            if reason == "kick"
+            "[switchboard] you were removed from the room by your user; you can join again."
+            if reason == "removed"
             else "[switchboard] you are no longer in this room."
         )
         if reason == "closed":

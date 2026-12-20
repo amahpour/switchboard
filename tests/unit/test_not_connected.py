@@ -163,11 +163,11 @@ def test_any_call_from_the_session_counts_as_being_there(w: World, clock: FakeCl
     assert w.p(p).last_seen == clock.now()
 
 
-def test_a_session_not_connected_for_the_days_is_ended_like_a_kick_but_may_join_again(
+def test_a_session_not_connected_for_the_days_is_ended_like_a_removal_and_may_join_again(
     w: World, clock: FakeClock
 ) -> None:
     """After 3 days it leaves its rooms and its claims go (a Notice says so), with a left_reason of its
-    own so its 410 can say why, and it is not 'kicked' (a kicked name can't be reclaimed). Fails if it
+    own so its 410 can say why, and it is never 'kicked'. Fails if it
     were kicked, kept its claims, or went a second early."""
     p, m = session(w, status="idle")
     w.store.move_claim(w.room.id, m.id, "deploy", 10 * DAY)

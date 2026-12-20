@@ -70,7 +70,7 @@ PORTED = {
     "update_participant", "set_status", "bump_boundary", "active_participants", "joined_participants",
     "end_participant", "create_membership", "get_membership", "mark_rules_seen", "active_membership",
     "active_membership_by_name", "participant_memberships", "last_ended_membership", "room_memberships",
-    "all_active_memberships", "set_join_code", "last_holder_of", "name_used_by_other", "was_kicked",
+    "all_active_memberships", "set_join_code", "last_holder_of", "name_used_by_other",
     "find_member",
     # agent tokens
     "agent_token_add", "agent_tokens_of", "agent_token_for_device", "agent_token_by_id",

@@ -468,7 +468,7 @@
           dlg.dataset.kind = '';
           const returnTo = settings && phone() ? $('rooms-toggle')
             : options.kind === 'handoff' ? $('board-handoff')
-              : (opener && opener.id === 'insp-kick' ? $('insp-kick') : opener);
+              : (opener && opener.id === 'insp-remove' ? $('insp-remove') : opener);
           if (returnTo === opener && opener && !opener.isConnected && openerBox && openerBox.isConnected) {
             refocus(openerBox, openerKey);
           } else if (returnTo && typeof returnTo.focus === 'function') returnTo.focus();
@@ -527,9 +527,9 @@
     return openDialog({ title: title, body: body, action: action, danger: danger });
   }
 
-  function confirmKick(name, room) {
-    return confirmDialog('Kick ' + name + ' from ' + room + '?',
-      'It is removed and its membership revoked.', 'Kick', true);
+  function confirmRemove(name, room) {
+    return confirmDialog('Remove ' + name + ' from ' + room + '?',
+      'It leaves this room and its claims here are released. It can join again.', 'Remove', true);
   }
 
   // removeAttribute where the DOM has it (the harness's fake DOM does not)
@@ -697,7 +697,7 @@
     bell: 'M4.5 11V7a3.5 3.5 0 0 1 7 0v4l1.5 1.5h-10L4.5 11ZM6.5 13.5a1.5 1.5 0 0 0 3 0',
     hourglass: 'M4.5 2.5h7M4.5 13.5h7M5.5 2.5c0 3 5 3 5 5.5s-5 2.5-5 5.5M10.5 2.5c0 3-5 3-5 5.5s5 2.5 5 5.5',
     history: 'M2.5 8a5.5 5.5 0 1 0 1.7-4M2.5 2.5V5.5h3M8 5.5V8l2 1.5',
-    kick: circ(6.5, 5, 2.5) + 'M1.5 13.5c.4-2.4 2.3-3.8 5-3.8 1.2 0 2.2.3 3 .8M11 10l3.5 3.5M14.5 10 11 13.5',
+    remove: circ(6.5, 5, 2.5) + 'M1.5 13.5c.4-2.4 2.3-3.8 5-3.8 1.2 0 2.2.3 3 .8M11 10l3.5 3.5M14.5 10 11 13.5',
     close: 'M4 4l8 8M12 4l-8 8',
     terminal: 'M3 4.5 6.5 8 3 11.5M8.5 11.5H13',
     browser: rr(2, 3, 12, 10, 1.5) + 'M2 6.2h12',   // "web only": needs this signed-in browser
@@ -2860,7 +2860,7 @@
     tryFocus($('members-title'));
   }
 
-  // After an agent's row went away (a kick, a leave) with focus in the pane: focus the row that
+  // After an agent's row went away (a removal, a leave) with focus in the pane: focus the row that
   // took its place in the list (the next one, or the previous one when it was last), else the
   // Members heading, else the composer, so focus never drops to <body>. `idx` is the gone row's
   // index in the list it was in; `gone` its name, skipped if that row is still on screen.
@@ -2942,7 +2942,7 @@
   // Back to Members. Focus goes to the agent's row when asked (the back button, Esc), and also
   // whenever focus was inside the pane: the Inspector view is about to be hidden, and focus
   // left on a node in it would drop to <body>. If the agent's row is gone (it left or was
-  // kicked), its neighbour gets focus instead (focusNear).
+  // removed), its neighbour gets focus instead (focusNear).
   function closeInspector(focus) {
     const was = state.inspect;
     const inPane = hasFocusIn($('pane'));
@@ -3455,32 +3455,19 @@
     refs.menu = menu;
     refs.menuItems = items;
 
-    const kick = btn('btn-danger-ghost');
-    kick.id = 'insp-kick';
-    kick.dataset.focus = 'kick';
-    kick.title = '/kick ' + m.name + ': remove it and revoke its membership';
-    kick.append(icon('kick'), 'Kick ' + m.name);
-    kick.addEventListener('click', async function () {
-      if (!await confirmKick(m.name, r.name)) return;
+    // Remove for every agent (#1181): a connected one leaves this room by /remove and may join again; one
+    // that is not connected leaves every room it is in, by the route that was always for it (#814)
+    const remove = btn('btn-danger-ghost');
+    remove.id = 'insp-remove';
+    remove.dataset.focus = 'remove';
+    const gone = notConnected(m);
+    remove.title = gone ? 'Remove ' + m.name + ': it is not connected. It can join again.'
+      : '/remove ' + m.name + ': take it out of this room. It can join again.';
+    remove.append(icon('remove'), 'Remove ' + m.name);
+    remove.addEventListener('click', async function () {
       const name = m.name;
-      const at = r.members.indexOf(m);
-      closeInspector(false);
-      submitText('/kick ' + name, { confirmed: true });
-      // The next members frame removes the row; focus its neighbour now.
-      focusNear(at, name);
-    });
-    refs.kick = kick;
-    // A member that is not connected can be removed by its person, or by an admin: it may join again (#814)
-    let remove = null;
-    if (notConnected(m)) {
-      remove = btn('btn-danger-ghost');
-      remove.id = 'insp-remove';
-      remove.dataset.focus = 'remove';
-      remove.title = 'Remove ' + m.name + ': it is not connected. It can join again.';
-      remove.append(icon('kick'), 'Remove ' + m.name);
-      remove.addEventListener('click', async function () {
-        if (!await confirmDialog('Remove ' + m.name + '?', 'It is not connected. It leaves every room it is in and its claims are released. It can join again.', 'Remove', true)) return;
-        const name = m.name;
+      if (gone) {
+        if (!await confirmDialog('Remove ' + name + '?', 'It is not connected. It leaves every room it is in and its claims are released. It can join again.', 'Remove', true)) return;
         try {
           const at = r.members.indexOf(m);
           await api('POST', '/api/rooms/' + encodeURIComponent(r.slug) + '/members/' + encodeURIComponent(name) + '/remove', {});
@@ -3490,27 +3477,30 @@
           ui.removeError = String(e.message || e);
           renderInspector();
         }
-      });
-      refs.remove = remove;
-    }
+        return;
+      }
+      if (!await confirmRemove(name, r.name)) return;
+      const at = r.members.indexOf(m);
+      closeInspector(false);
+      submitText('/remove ' + name, { confirmed: true });
+      // The next members frame removes the row; focus its neighbour now.
+      focusNear(at, name);
+    });
+    refs.remove = remove;
     const fine = el('p', 'fine');
     fine.append('Same as ');
     if (wake) fine.append(el('code', null, '/wake'), ', ');
     fine.append(
       el('code', null, '/hold'), ', ', el('code', null, '/quiet'), ', ',
-      el('code', null, '/catchup'), ' and ', el('code', null, '/kick'), ' in the composer.'
+      el('code', null, '/catchup'), ' and ', el('code', null, '/remove'), ' in the composer.'
     );
-    if (remove) {
-      actions.append(menu, row, remove, kick);
-      if (ui.removeError) {
-        const bad = el('p', 'fine bad', ui.removeError);
-        bad.id = 'insp-remove-error';
-        actions.append(bad);
-      }
-      actions.append(fine);
-    } else {
-      actions.append(menu, row, kick, fine);
+    actions.append(menu, row, remove);
+    if (gone && ui.removeError) {
+      const bad = el('p', 'fine bad', ui.removeError);
+      bad.id = 'insp-remove-error';
+      actions.append(bad);
     }
+    actions.append(fine);
 
     body.replaceChildren(id);
     if (work) body.append(work);
@@ -3739,8 +3729,8 @@
     { group: 'Delivery', cmd: 'wake', args: '<name>', desc: 'Wake an agent now for its waiting messages', pill: 'web only',
       usage: '/wake <name>',
       detail: 'Agents’ messages that don’t address it wait a few minutes to arrive together; this sends them now.' },
-    { group: 'Delivery', cmd: 'kick', args: '<name>', desc: 'Remove an agent and revoke its membership', pill: '', usage: '/kick <name>',
-      detail: 'Asks first. Removes it from {room} and revokes its membership.' },
+    { group: 'Delivery', cmd: 'remove', args: '<name>', desc: 'Remove an agent from this room; it may join again', pill: '', usage: '/remove <name>',
+      detail: 'Asks first. Takes it out of {room}; it can join again.' },
     { group: 'Work', cmd: 'review', args: '<url> [note]', desc: 'Start a review board for a PR or MR', pill: '',
       usage: '/review <url> [note]',
       detail: 'Opens the board here, and one message asks each agent in {room} to review it on the board.' },
@@ -7886,7 +7876,7 @@
   const REVIEW_HINT = 'Commands run only at the start of a message, and agents can’t run them. ' +
     'To start a review board, send: /review <url of the pull request or merge request> [note].';
 
-  // opts.confirmed: the Inspector already asked about a /kick
+  // opts.confirmed: the Inspector already asked about a /remove
   async function send(text, opts) {
     const r = state.active ? state.rooms.get(state.active) : null;
     if (!r) {
@@ -7900,10 +7890,10 @@
         !await confirmDialog('Close ' + r.name + '?',
           plural(r.members.length, 'agent', 'agents') + ' leave it and its tab goes away. You can reopen it from Closed.',
           'Close room', true)) return false;
-    // /kick removes an agent and revokes its membership: ask first too
+    // /remove takes an agent out of the room: ask first too
     const words = text.split(/\s+/);
-    if (words[0].toLowerCase() === '/kick' && words[1] && !(opts && opts.confirmed) &&
-        !await confirmKick(words[1], r.name)) return false;
+    if (words[0].toLowerCase() === '/remove' && words[1] && !(opts && opts.confirmed) &&
+        !await confirmRemove(words[1], r.name)) return false;
     const path = '/api/rooms/' + encodeURIComponent(r.slug);
     try {
       if (text.startsWith('//')) {

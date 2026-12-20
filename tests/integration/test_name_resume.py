@@ -1,6 +1,6 @@
 """#304 (DESIGN.md §6.1): an agent restarted into a new session takes its name back with the join
 code its earlier join answered with, in each room it was in; without that code, or with any other,
-the name stays reserved; and a code never moves a name to another machine, harness or a kicked
+the name stays reserved; and a code never moves a name to another machine or harness (an old kicked
 agent. Codex sessions over HTTPS (§49) against an in-process broker."""
 
 from __future__ import annotations
@@ -126,11 +126,12 @@ def test_without_the_code_or_with_another_the_name_stays_reserved(broker: InProc
     assert q(broker, "SELECT COUNT(*) FROM memberships WHERE left_at IS NULL")[0][0] == 0
 
 
-def test_a_code_never_moves_a_name_to_another_machine_harness_or_a_kicked_agent(
+def test_a_code_never_moves_a_name_to_another_machine_or_harness_and_an_old_kicked_row_blocks_nothing(
     broker: InProcBroker, tmp_home: Path
 ) -> None:
     """The join code is bound to who it was given to: on another machine (another person's), from
-    another harness, or once the agent was kicked, the right code still doesn't reclaim the name."""
+    another harness, the right code still doesn't reclaim the name. An old row of an agent kicked before
+    #1181 bars nothing: its right code reclaims the name (fails if ``kicked`` is read again)."""
     codes = first_session_ends(broker)
     [(old_id,)] = q(broker, "SELECT DISTINCT participant_id FROM memberships WHERE screen_name='planner'")
     st = broker.state.store
@@ -151,6 +152,9 @@ def test_a_code_never_moves_a_name_to_another_machine_harness_or_a_kicked_agent(
 
     r = asyncio.run(other_harness())
     assert r["code"] == "name_reserved" and "another harness" in r["error"], r
+    # a wrong code learns nothing about the holder (#370)
+    r = new.call("join", RESTARTED, room="#docs", screen_name="planner", resume="yk:j" + "0" * 16)
+    assert r["code"] == "name_reserved" and "current one" in r["error"], r
     raw(st).execute(
         "UPDATE memberships SET kicked=1 WHERE participant_id=? AND room_id="
         "(SELECT id FROM rooms WHERE name='#docs')",
@@ -158,11 +162,7 @@ def test_a_code_never_moves_a_name_to_another_machine_harness_or_a_kicked_agent(
     )
     raw(st).commit()
     r = new.call("join", RESTARTED, room="#docs", screen_name="planner", resume=codes["#docs"])
-    assert r["code"] == "name_reserved" and "was kicked" in r["error"], r
-    # a wrong code learns nothing about the holder: not that it was kicked (#370)
-    r = new.call("join", RESTARTED, room="#docs", screen_name="planner", resume="yk:j" + "0" * 16)
-    assert r["code"] == "name_reserved" and "current one" in r["error"], r
-    assert "kicked" not in r["error"], r
+    assert r["ok"], r  # the old kicked row does not block it
     r = new.call("join", RESTARTED, room="#build", screen_name="planner", resume=codes["#build"])
     assert r["ok"], r  # the right code, same machine and harness, not kicked here
 

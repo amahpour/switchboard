@@ -56,7 +56,7 @@ commands (type them in the web UI; the CLI runs them with `switchboard cmd '#roo
   /quiet <name>       wake this agent only for messages addressed to it
   /unquiet <name>     wake it for every message again (web only)
   /wake <name>        wake an agent now for the messages waiting for it (web only)
-  /kick <name>        remove an agent and revoke its membership
+  /remove <name>      remove an agent from this room; it may join again
   /close              close this room: every agent leaves, the history is kept;
                       reopen it from Closed rooms in the web UI
   /catchup <agent> [on <member> | on "<topic>"] [note]
@@ -124,7 +124,7 @@ def help_text(talker: bool, hosted: bool = True) -> str:
 
 
 _NO_ARGS = frozenset({"pause", "resume", "who", "status", "help", "close"})
-_ONE_NAME = frozenset({"kick", "hold", "release", "wake", "quiet", "unquiet"})
+_ONE_NAME = frozenset({"remove", "hold", "release", "wake", "quiet", "unquiet"})
 _ONE_NUMBER = {"budget": MAX_BUDGET, "hops": MAX_HOPS}  # /name [n], 0 <= n <= max
 _ONE_MESSAGE = frozenset({"pin", "unpin"})  # /name <message id>
 KNOWN = (
@@ -139,8 +139,8 @@ _STATIC_ROLES = {
     "pause": "human_cli",
     "resume": "human",
     "rename": "human",
-    "kick": "human_cli",
-    "close": "human_cli",  # every agent leaves: it reduces activity, like /kick (§28.3)
+    "remove": "human_cli",
+    "close": "human_cli",  # every agent leaves: it reduces activity, like /remove (§28.3)
     "hold": "human_cli",
     "release": "human",
     "wake": "human",  # raises activity: a wake now, past the hold and the budget (#137)
@@ -152,7 +152,7 @@ _STATIC_ROLES = {
     "catchup": "human_cli",  # posts a human chat message, like `switchboard say`
     "review": "human_cli",  # the same: one chat message, and a board (§37.8)
     # a pin puts a message in front of every agent that joins, which raises what agents act on:
-    # a person's web session (#292). Taking one away reduces it, as /kick and /hold do.
+    # a person's web session (#292). Taking one away reduces it, as /remove and /hold do.
     "pin": "human",
     "unpin": "human_cli",
     "room": "human",  # hands-free calls: what every call here starts with (§52.3); /room alone is read-only
@@ -388,7 +388,7 @@ def _parse_coordinator(args: tuple[str, ...], raw: str) -> Command:
 
 def coordinator_action(cmd: Command) -> str | None:
     """The action a coordinator needs ticked to run ``cmd``, or None when no action allows it: the pure table
-    of what the role can ever do. Anything not named here (``/coordinator`` itself, ``/kick``, ``/close``,
+    of what the role can ever do. Anything not named here (``/coordinator`` itself, ``/remove``, ``/close``,
     ``/wake``, ``/catchup``, ``/review``, ``/meeting <link> mine`` and every other ``/meeting`` word) is None,
     so an unknown command fails closed."""
     name, args = cmd.name, cmd.args
@@ -1564,13 +1564,20 @@ def apply(cmd: Command, room: Room, actor: Actor, svc: "RoomService") -> Result:
             event="unquiet",
             event_data={"membership_id": member.membership_id},
         )
-    if name == "kick":
-        svc.kick(room, member)
+    if name == "remove":
+        by = actor.who(svc.cfg.human_name)
+        if member.not_connected_since is not None:
+            # not connected: the Remove button's own rule and scope (§49.14), the whole session
+            gone = svc.remove_not_connected(
+                room, member.name, actor.person_id, actor.admin or actor.via == "cli", by
+            )
+            return Result(True, f"removed {gone}", members_changed=True)
+        svc.remove(room, member, by)
         return Result(
             True,
-            f"kicked {member.name}; its membership is revoked",
+            f"removed {member.name}; it may join again",
             members_changed=True,
-            event="kick",
-            event_data={"membership_id": member.membership_id},
+            event="remove",
+            event_data={"membership_id": member.membership_id, "by": by},
         )
     raise CommandError("bad_request", f"unknown command /{name}")  # pragma: no cover

@@ -427,16 +427,16 @@ def test_the_sessions_own_hook_ends_an_idle_hold_as_any_hold(w: World, event: st
 
 
 def test_an_idle_hold_ends_with_the_sessions_last_room(w: World) -> None:
-    """A session held at a subagent's prompt that loses its last room (a kick, a revoked token, the sweep of
-    sessions not connected) is held for nothing: no room waits for the hold's end. The engine forgets it,
-    as it forgets the session's lost Stop. Fails if the id stays in ``idle_holds`` for the broker's life
-    (Codex's review of #1153)."""
+    """A session held at a subagent's prompt that loses its last room (a removal, a revoked token, the
+    sweep of sessions not connected) is held for nothing: no room waits for the hold's end. The engine
+    forgets it, as it forgets the session's lost Stop. Fails if the id stays in ``idle_holds`` for the
+    broker's life (Codex's review of #1153)."""
     p, m = w.agent("bot", harness="claude", status="busy", hooks=True)
     listening(w, p)
     prompt(w, p)
     assert w.engine.holds_idle(p.id)
-    w.store.end_membership(m.id, "kick", kicked=True)
-    w.actions += w.engine.on_membership_ended(m.id, "kick")
+    w.store.end_membership(m.id, "removed")
+    w.actions += w.engine.on_membership_ended(m.id, "removed")
     assert not w.engine.holds_idle(p.id) and p.id not in w.engine.idle_holds
 
 
@@ -642,9 +642,9 @@ def test_membership_end_answers_waits(w: World) -> None:
     p, m = w.agent("bot")
     sink, acts = w.engine.open_wait(w.p(p), w.m(m), "w", 50)
     w.actions += acts
-    w.store.end_membership(m.id, "kick", kicked=True)
-    w.actions += w.engine.on_membership_ended(m.id, "kick")
-    assert w.resolved(sink.id)[0]["status"] == "kicked"
+    w.store.end_membership(m.id, "removed")
+    w.actions += w.engine.on_membership_ended(m.id, "removed")
+    assert w.resolved(sink.id)[0]["status"] == "removed"
 
 
 def test_quiet_period_holds_chatter_for_a_waiting_agent(tmp_path: Path, clock: FakeClock) -> None:

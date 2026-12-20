@@ -89,7 +89,7 @@ def notices(svc: RoomService) -> list[str]:
         ("/quiet claude-1", "quiet", ("claude-1",)),
         ("/unquiet @Claude-1", "unquiet", ("claude-1",)),
         ("/release @Claude-1", "release", ("claude-1",)),
-        ("/kick codex_2", "kick", ("codex_2",)),
+        ("/remove codex_2", "remove", ("codex_2",)),
         ("/who", "who", ()),
         ("/status", "status", ()),
         ("/help", "help", ()),
@@ -123,8 +123,10 @@ def test_parse_ok(text: str, name: str, args: tuple[str, ...]) -> None:
         "/budget x",
         "/budget 1 2",
         "/budget 99999999",
-        "/kick",
-        "/kick a b",
+        "/remove",
+        "/remove a b",
+        "/kick",  # gone in #1181: any unknown command is refused
+        "/kick a",
         "/hold 1abc",
         "/who me",
         "/meeting voice",
@@ -159,7 +161,7 @@ def test_required_roles(svc: RoomService) -> None:
         for t in [
             "/pause",
             "/resume",
-            "/kick a",
+            "/remove a",
             "/budget",
             "/budget 10",
             "/budget 60",
@@ -187,7 +189,7 @@ def test_required_roles(svc: RoomService) -> None:
     assert need == {
         "/pause": "human_cli",
         "/resume": "human",
-        "/kick a": "human_cli",
+        "/remove a": "human_cli",
         "/budget": "human_cli",
         "/budget 10": "human_cli",
         "/budget 60": "human_cli",
@@ -304,7 +306,7 @@ def test_a_room_with_no_budget_says_so_and_a_number_only_tightens_it(free: RoomS
 
 def test_member_commands_on_agent_less_room(svc: RoomService) -> None:
     for t in [
-        "/kick claude-1",
+        "/remove claude-1",
         "/hold claude-1",
         "/release claude-1",
         "/wake claude-1",
@@ -352,7 +354,7 @@ def test_quiet_and_unquiet_with_a_member(svc: RoomService) -> None:
     assert kinds == ["unquiet", "quiet"]
 
 
-def test_hold_release_kick_with_a_member(svc: RoomService, rec: Rec) -> None:
+def test_hold_release_remove_with_a_member(svc: RoomService, rec: Rec) -> None:
     room = svc.room("#build")
     _, mid = add_agent(svc.store, room.id, "claude-1", harness="claude")
     assert "holding" in svc.command("#build", "/hold claude-1", CLI)["text"]
@@ -361,13 +363,31 @@ def test_hold_release_kick_with_a_member(svc: RoomService, rec: Rec) -> None:
     assert svc.command("#build", "/release claude-1", WEB)["ok"]
     assert not svc.store.members(room.id)[0].held
     assert any(k == "members" for k, _, _ in rec.items)
-    svc.command("#build", "/kick claude-1", CLI)
+    svc.command("#build", "/remove claude-1", CLI)
     assert svc.store.members(room.id) == []
     *_, leave, audit = svc.store.history(room.id)
-    assert (leave.kind, leave.sender_name, leave.text) == ("leave", "claude-1", "was kicked by alice")
-    assert (audit.kind, audit.text) == ("notice", "/kick by alice (via cli: zsh ← Terminal)")
-    kinds = [e.kind for e in svc.store.recent_events(room_id=room.id, kinds=["hold", "release", "kick"])]
-    assert kinds == ["kick", "release", "hold"]
+    assert (leave.kind, leave.sender_name, leave.text) == ("leave", "claude-1", "was removed by alice")
+    assert (audit.kind, audit.text) == ("notice", "/remove by alice (via cli: zsh ← Terminal)")
+    kinds = [e.kind for e in svc.store.recent_events(room_id=room.id, kinds=["hold", "release", "remove"])]
+    assert kinds == ["remove", "release", "hold"]
+    ended = svc.store.get_membership(mid)
+    assert ended.left_reason == "removed" and not ended.kicked  # nothing bars it (#1181)
+    [ev] = svc.store.recent_events(room_id=room.id, kinds=["remove"])
+    assert ev.data["by"] == "alice" and ev.data["membership_id"] == mid
+
+
+def test_kick_is_no_longer_a_command(svc: RoomService) -> None:
+    """/kick (removed in #1181) gets the answer any unknown command gets, even for a member that is there.
+    Fails if /kick still removes the member or answers differently from /nope."""
+    room = svc.room("#build")
+    add_agent(svc.store, room.id, "claude-1", harness="claude")
+    with pytest.raises(ServiceError) as kick:
+        svc.command("#build", "/kick claude-1", CLI)
+    with pytest.raises(ServiceError) as nope:
+        svc.command("#build", "/nope claude-1", CLI)
+    assert kick.value.code == nope.value.code == "bad_request"
+    assert kick.value.message == nope.value.message.replace("nope", "kick")
+    assert [m.name for m in svc.store.members(room.id)] == ["claude-1"]
 
 
 class _Talker:

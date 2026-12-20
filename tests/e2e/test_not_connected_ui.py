@@ -2,7 +2,8 @@
 
 A session that went quiet with no wait open shows a hollow grey dot and "not connected since <time>", folds
 into a "Not connected (n)" group at the bottom of Members (newest first, closed until opened), and its
-Inspector offers Remove. Desktop and phone, light and dark. Marker ``e2e``.
+Inspector offers Remove (a connected agent's does too, #1181). Desktop and phone, light and
+dark. Marker ``e2e``.
 """
 
 from __future__ import annotations
@@ -111,15 +112,15 @@ def test_the_inspector_says_it_is_not_connected_shows_the_date_and_removes_it(ui
     expect(page.locator("#nc-group")).to_contain_text("Not connected (1)")
 
 
-def test_a_connected_agent_has_no_remove_button_and_the_admin_sets_the_days(ui: UI) -> None:
-    """Remove is only for the agents that are not connected (a live one has Kick alone). The admin's setting
+def test_a_connected_agent_has_remove_too_and_the_admin_sets_the_days(ui: UI) -> None:
+    """Every agent has Remove, a live one included (#1181), and nobody has Kick. The admin's setting
     is in Settings, Agents: it loads 3 days, saves 5, and an out-of-range number is refused in the page. Fails
-    if a live agent can be 'removed', or the setting doesn't round-trip."""
+    if a live agent has no Remove, Kick is back, or the setting doesn't round-trip."""
     page = ui.open()
     with page.expect_response(lambda r: "/members/claude-1" in r.url and r.request.method == "GET"):
         page.click('#buddy-list .member[data-name="claude-1"]')
-    expect(page.locator("#insp-kick")).to_be_visible()
-    expect(page.locator("#insp-remove")).to_have_count(0)
+    expect(page.locator("#insp-remove")).to_be_visible()
+    expect(page.locator("#insp-kick")).to_have_count(0)
     page.click("#insp-back")
     page.click("#me-settings")
     tab = page.locator("#settings-tab-agents")

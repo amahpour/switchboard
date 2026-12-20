@@ -467,7 +467,7 @@ class MeetingBridge:
         return member.screen_name if member is not None and member.active else None
 
     def member_left(self, membership_id: int) -> None:
-        """A membership ended (leave, kick, a session gone): if its line is with the call, the bar is sent
+        """A membership ended (leave, removal, a session gone): if its line is with the call, the bar is sent
         again, now naming nobody (§52.13). The line itself goes on; only the name goes."""
         for room_id, live in list(self._live.items()):
             if live.speaker == membership_id:

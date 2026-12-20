@@ -69,13 +69,11 @@ log = logging.getLogger("switchboard.agents")
 # how a session over HTTPS learns why it is in no room (§49.4): the ends it didn't choose
 ENDED_BY_ITSELF = frozenset({"leave", "session_end"})
 ENDED_WHY = {
-    "kick": "your user removed it",
     "closed": "the room was closed",
     "person_left": "your user's account was removed",
     "not_allowed": "it is no longer allowed in that room",
     "resumed": "a new session took its name back",
     "unreachable": "the server took its machine for unreachable",
-    "removed": "its machine was removed",
     "token revoked": "its agent token was revoked",
     # a person removed it, or the cleanup did; ``http_ended`` says how long when it knows (#814, §49.14)
     "not_connected": "it was not connected, so it was removed: join again",
@@ -250,7 +248,6 @@ RECLAIM_WHY = {
         " reminder gives each room a fresh code and the earlier one stops working, so use the newest"
         " code you were given"
     ),
-    "kicked": "that agent was kicked from this room, so its name can't be taken back",
     "harness": (
         "that code is from another harness's session: a code brings a name back only to the same harness"
     ),
@@ -404,7 +401,7 @@ class AgentService:
         Only with the code that membership's own join answer ended with (or the newest a reminder
         gave it), which only the session that read it has, and only for the same harness on the
         same device (so the same person): never a name another session or device used. Not
-        from a kicked agent. A membership still in the room gives its name up only when its session is
+        A membership still in the room gives its name up only when its session is
         offline, and not for ``RESTART_GRACE_S`` after a restart took it offline. The code is
         checked before anything about the holder is said, so a wrong one learns only that."""
         if code is None:
@@ -413,8 +410,6 @@ class AgentService:
             return None, "no_code"
         if not hmac.compare_digest(holder.join_code_hash, join_code_hash(code)):
             return None, "mismatch"
-        if holder.kicked:
-            return None, "kicked"
         old = self.store.get_participant(holder.participant_id)
         if old is None:
             return None, "gone"
@@ -434,8 +429,6 @@ class AgentService:
             return None, "harness"
         if (old.host or "") != (host or ""):
             return None, "host"
-        if self.store.was_kicked(holder.room_id, old.id):
-            return None, "kicked"
         return holder, None
 
     def _member(
@@ -473,7 +466,7 @@ class AgentService:
     # ======================================================= the caller's session (§49.3)
     def http_ended(self, conn: "HttpConn", thread_id: str | None) -> str | None:
         """Why the caller's session is in no room now, when something other than the session
-        itself ended it (a kick, a closed room, a removed person): the line its listener wakes it
+        itself ended it (a removal, a closed room, a removed person): the line its listener wakes it
         with, once (§49.4), since nothing else reaches an idle session over HTTPS. None while it is
         in a room, before it ever joined, or after it left or quit on its own; and while it waits on an
         approval, which nothing is delivered to (§11): a listener kept through a subagent's prompt (#1150)
@@ -493,6 +486,21 @@ class AgentService:
             days = self.engine.not_connected_end_days()
             why = f"it was not connected for {days} day{'s' if days != 1 else ''}: join again"
         when = time.strftime("%H:%M UTC", time.gmtime(m.left_at))
+        if m.left_reason == "removed":
+            # /remove (§49.14): says who, and that the way back is open. The time is in the line so a
+            # second removal reads differently from the first, which a listener says only once (§49.4)
+            by = next(
+                (
+                    e.data.get("by")
+                    for e in self.store.recent_events(room_id=m.room_id, kinds=("remove",), limit=50)
+                    if e.data.get("membership_id") == m.id
+                ),
+                None,
+            )
+            where = room.name if room else "its room"
+            return (
+                f"[switchboard] removed from {where} by {by or 'your user'}; you can join again, at {when}."
+            )
         return (
             f"[switchboard] {m.screen_name} is no longer in {room.name if room else 'its room'}: {why},"
             f" at {when}. switchboard can't reach this session until it joins a room again."
@@ -599,8 +607,6 @@ class AgentService:
         if conflict is not None:
             raise ServiceError("conflict", conflict)
         existing = self.store.find_participant(h, key)
-        if existing is not None and self.store.was_kicked(room.id, existing.id):
-            raise ServiceError("kicked", f"you were kicked from {room.name}; ask your user")
         now = self.state.clock.now()
         tier, note = adapter.tier(existing)
         fields: dict[str, Any] = dict(tier=tier, tier_note=note, session_id=tid, host=host)

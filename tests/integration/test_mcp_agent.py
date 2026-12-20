@@ -758,18 +758,22 @@ async def test_a_wait_returns_an_unread_stub_at_once(broker: InProcBroker) -> No
 
 
 # ------------------------------------------------------- membership edges
-async def test_kick_ends_waits_and_blocks_rejoin(broker: InProcBroker) -> None:
+async def test_remove_ends_waits_and_the_same_session_may_join_again(broker: InProcBroker) -> None:
+    """/remove ends the open wait (status "removed"), takes the agent out of that room only, and bars nothing:
+    the same session joins again (#1181). Fails if a removal sets ``kicked``, refuses the join, or leaves
+    the wait open."""
     async with FakeAgent(broker.home, "k1") as a:
         await a.join("#build", "tester")
         t = a.wait_task("#build", 20)
         await asyncio.sleep(0.4)
-        assert command(broker, "/kick tester")["ok"]
+        assert command(broker, "/remove tester")["ok"]
         r = await asyncio.wait_for(t, 5)
-        assert r["status"] == "kicked"
-        r = await a.join("#build", "tester")
-        assert r["ok"] is False and r["code"] == "kicked"
+        assert r["status"] == "removed"
         r = await a.read("#build")
         assert r["ok"] is False
+        r = await a.join("#build", "tester")
+        assert r["ok"] is True, r
+        assert q(broker, "SELECT COUNT(*) FROM memberships WHERE kicked=1")[0][0] == 0
 
 
 async def test_leave_and_who_and_away(broker: InProcBroker) -> None:

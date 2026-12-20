@@ -1079,7 +1079,7 @@ const SCENARIOS = {
     return seen;
   },
 
-  // The Inspector's Hold and Kick run the same command path as the composer.
+  // The Inspector's Hold and Remove run the same command path as the composer.
   async inspector_actions() {
     const { w, ws } = await buildRoom(MEMBERS);
     w.server.details['build/claude-1'] = { room: '#build', member: MEMBERS[0], session: { id: null, why: 'x' }, queued: [], timeline: [] };
@@ -1089,12 +1089,12 @@ const SCENARIOS = {
     const byId = function (id) { return btns.find(function (b) { return b.id === id; }); };
     click(byId('insp-hold'));
     await settle();
-    click(byId('insp-kick'));
+    click(byId('insp-remove'));
     await settle();
     const confirm = w.$('app-dialog');
-    const confirmShown = confirm.open && confirm.textContent.includes('Kick claude-1 from #build?');
-    const kick = findAll(confirm, function (n) { return n.id === 'app-dialog-action'; })[0];
-    click(kick);
+    const confirmShown = confirm.open && confirm.textContent.includes('Remove claude-1 from #build?');
+    const remove = findAll(confirm, function (n) { return n.id === 'app-dialog-action'; })[0];
+    click(remove);
     await settle();
     return report(w, ws, { commands: w.server.commands, confirmShown: confirmShown,
                            inspecting: w.$('pane').classList.contains('inspecting') });
@@ -1127,10 +1127,10 @@ const SCENARIOS = {
                            commands: w.server.commands, said: w.server.said });
   },
 
-  // /kick typed in the composer asks first; declining gives the text back.
-  async kick_typed_declined() {
+  // /remove typed in the composer asks first; declining gives the text back.
+  async remove_typed_declined() {
     const { w, ws } = await buildRoom(MEMBERS);
-    await send(w, '/kick codex-1');
+    await send(w, '/remove codex-1');
     await settle();
     const dialog = w.$('app-dialog');
     const title = findAll(dialog, function (n) { return n.id === 'app-dialog-title'; })[0].textContent;
