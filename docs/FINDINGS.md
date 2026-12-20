@@ -283,7 +283,7 @@ Docs: [app-server](https://learn.chatgpt.com/docs/app-server.md); [hooks](https:
 - The hash covers the handler config (event, matcher, command, timeout, async), **not the script contents**.
 - Inserting a group shifts the indices and un-trusts the groups after it; appending does not (verified).
 - `codex exec` skips untrusted hooks silently. The **TUI** shows a "Hooks need review — N hooks are new or changed" dialog (Review / Trust all / Continue without trusting) and a persistent status-bar warning.
-- The **desktop app** (Windows, 26.1215.5372.0 with Codex 0.179.0-alpha.5.1, 2026-12-20) shows no such dialog: it skips untrusted plugin hooks silently, as `codex exec` does (each finished in 6 to 13 ms and reached no server). It reads trust only at start: hooks trusted in `config.toml` while it ran stayed skipped until the app was quit and reopened, and then the Stop hook parked and a mention woke the thread.
+- The **desktop app** (Windows, 26.1215.5372.0 with Codex 0.179.0-alpha.5.1, 2026-12-20) showed no such dialog: it skipped untrusted plugin hooks silently, as `codex exec` does (each finished in 6 to 13 ms and reached no server). The hooks were then trusted through Codex's app-server while the app ran (a fresh app-server listed all five as trusted), and the running app still sent none. After it was quit and reopened, the Stop hook parked and a mention woke the thread. Whether the app reads trust only at start was not tested further.
 
 **3.8 Coverage.** PostToolUse fires for:
 - Bash, including non-zero exits and sandbox denials;
