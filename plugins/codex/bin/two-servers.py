@@ -327,6 +327,7 @@ class Bridge:
             keep = {
                 k: str(info[k])[:64] for k in ("name", "title", "version") if isinstance(info.get(k), str)
             }
+            keep.setdefault("version", "0")  # a broker refuses an initialize whose clientInfo has no version
             for up in (self.primary, self.second):
                 up.client_info = keep
         want = params.get("protocolVersion")

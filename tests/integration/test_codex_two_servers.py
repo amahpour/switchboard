@@ -108,6 +108,23 @@ def test_tools_of_both_servers_are_listed_and_labelled(two: Any, codex_on: Any) 
     assert HOME in listed["say"]["description"] and HOSTED in listed["second_say"]["description"]
 
 
+def test_a_client_that_sends_no_version_still_reaches_both_servers(two: Any, tmp_path: Path) -> None:
+    """A client whose ``clientInfo`` has no ``version`` still gets both servers' tools: the bridge opens each
+    upstream session with a version of its own. Fails if the bridge passes the clientInfo on as it came, which
+    a broker refuses, so both servers read as unreachable (found by the Windows test, #1182)."""
+    a, b = two
+    br = Bridge(bridge_env(tmp_path, a.base, make_token(a), b.base, make_token(b)), tmp_path / "bridge.err")
+    try:
+        info = {"name": "codex-mcp-client"}
+        init = {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": info}
+        assert "result" in br.request("initialize", init)
+        br.send("notifications/initialized", notify=True)
+        names = br.tools()
+        assert "join" in names and "second_join" in names
+    finally:
+        br.close()
+
+
 @pytest.mark.parametrize("which", [0, 1])
 def test_a_message_on_either_server_wakes_the_stop_hook(two: Any, codex_on: Any, which: int) -> None:
     """A message on the first server wakes the thread, and so does one on the second, each labelled with its

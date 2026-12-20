@@ -229,13 +229,9 @@ def test_two_servers_bridge(tmp_path: Path) -> None:
     """Two foreground brokers and the bridge on native Windows: ``initialize`` and ``tools/list`` give both
     sets of tool names, and a message waiting on the second server comes back from the Stop, labelled.
     Fails if the bridge needs a POSIX module (``select`` on a pipe), can't start there, or can't reach a
-    broker on Windows. It reads the child's pipe through a thread, as ``lines_of`` does.
-
-    The bridge reaches each broker at ``switchboard.localhost:<port>``, the one Host a broker answers, and
-    Windows doesn't resolve that name by itself: the CI job adds it to the hosts file, as a person running
-    this file must."""
+    broker on Windows. It reads the child's pipe through a thread, as ``lines_of`` does."""
     try:
-        socket.getaddrinfo("switchboard.localhost", None)
+        socket.getaddrinfo("switchboard.localhost", None)  # the one Host a broker answers
     except socket.gaierror:
         pytest.fail("switchboard.localhost doesn't resolve: add it to the hosts file as 127.0.0.1")
     first, second = Foreground(tmp_path / "one"), Foreground(tmp_path / "two")
@@ -254,35 +250,9 @@ def test_two_servers_bridge(tmp_path: Path) -> None:
             SWITCHBOARD_LABEL_2="second",
             NO_PROXY="127.0.0.1,localhost,switchboard.localhost",
         )
-        wrap = r"""
-import importlib.util, sys, traceback
-spec = importlib.util.spec_from_file_location("two_servers", sys.argv[1])
-mod = importlib.util.module_from_spec(spec); sys.modules["two_servers"] = mod; spec.loader.exec_module(mod)
-orig = mod.Bridge._list
-async def _list(up):
-    try:
-        return await orig(up)
-    except BaseException as e:
-        print("DIAG bridge _list", up.name, repr(e), "ctx", repr(e.__context__), file=sys.stderr, flush=True)
-        if e.__context__ is not None:
-            traceback.print_exception(e.__context__, file=sys.stderr)
-        raise
-mod.Bridge._list = staticmethod(_list)
-orig_post = mod.Upstream._post
-async def _post(self, body, read_s):
-    try:
-        return await orig_post(self, body, read_s)
-    except BaseException as e:
-        print("DIAG bridge _post", self.name, body.get("method"), repr(e), "ctx", repr(e.__context__), file=sys.stderr, flush=True)
-        raise
-mod.Upstream._post = _post
-mod.main()
-"""
-        errlog = open(tmp_path / "bridge.err", "wb")  # noqa: SIM115
         bridge = subprocess.Popen(
-            [sys.executable, "-c", wrap, str(BRIDGE)],
+            [sys.executable, str(BRIDGE)],
             stdin=subprocess.PIPE,
-            stderr=errlog,
             stdout=subprocess.PIPE,
             bufsize=0,
             env=env,
@@ -291,24 +261,6 @@ mod.main()
         lines, reader = lines_of(bridge)
         assert bridge.stdin is not None
         ids = iter(range(1, 100))
-        # DIAGNOSTIC (temporary, #1182): why tools/list fails on windows-latest
-        import urllib.request
-
-        print("DIAG getaddrinfo", socket.getaddrinfo("switchboard.localhost", None))
-        print("DIAG proxies", urllib.request.getproxies())
-        probe = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-            "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "probe"}}}
-        for trust in (True, False):
-            try:
-                r = httpx.post(
-                    first.origin + "/mcp", json=probe, trust_env=trust, timeout=10,
-                    headers={"Authorization": "Bearer " + env["SWITCHBOARD_AGENT_TOKEN"],
-                             "Accept": "application/json, text/event-stream",
-                             "MCP-Protocol-Version": "2025-06-18"},
-                )
-                print("DIAG direct", trust, r.status_code, r.headers.get("content-type"), r.text[:300])
-            except Exception as e:  # noqa: BLE001
-                print("DIAG direct", trust, type(e).__name__, str(e)[:300])
 
         def ask(method: str, params: dict[str, object]) -> dict[str, object]:
             rid = next(ids)
@@ -322,63 +274,10 @@ mod.main()
         init = {
             "protocolVersion": "2025-06-18",
             "capabilities": {},
-            "clientInfo": {"name": "codex-mcp-client"},
+            "clientInfo": {"name": "codex-mcp-client", "version": "0.179.0"},  # what Codex sends
         }
         assert "result" in ask("initialize", init)
-        probe_code = r"""
-import asyncio, importlib.util, os, sys, traceback, httpx
-spec = importlib.util.spec_from_file_location("two_servers", sys.argv[1])
-mod = importlib.util.module_from_spec(spec); sys.modules["two_servers"] = mod; spec.loader.exec_module(mod)
-url = mod.server_url(os.environ["SWITCHBOARD_URL"]); tok = os.environ["SWITCHBOARD_AGENT_TOKEN"]
-async def raw():
-    try:
-        async with httpx.AsyncClient(follow_redirects=False, timeout=httpx.Timeout(30.0, connect=mod.CONNECT_S)) as c:
-            r = await c.post(url, json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-                "protocolVersion": mod.PROTOCOL, "capabilities": {}, "clientInfo": {"name": "probe"}}},
-                headers={"Authorization": "Bearer " + tok, "Accept": "application/json, text/event-stream",
-                         "Content-Type": "application/json", "MCP-Protocol-Version": mod.PROTOCOL})
-            print("DIAG raw", r.status_code, r.headers.get("content-type"), bool(r.headers.get("mcp-session-id")))
-    except BaseException as e:
-        print("DIAG raw exc", repr(e)); traceback.print_exc(file=sys.stdout)
-async def up():
-    u = mod.Upstream("primary", url, tok, "first")
-    try:
-        r = await u.request("tools/list", {}, 15.0); print("DIAG up ok", len(r.get("tools", [])))
-    except BaseException as e:
-        print("DIAG up exc", repr(e), repr(e.__context__)); traceback.print_exc(file=sys.stdout)
-    finally:
-        await u.close()
-asyncio.run(raw()); asyncio.run(up())
-def show(tag, res):
-    for x in res:
-        if isinstance(x, BaseException):
-            print("DIAG", tag, "exc", repr(x), "ctx", repr(x.__context__), "cause", repr(x.__cause__))
-            traceback.print_exception(x, file=sys.stdout)
-        else:
-            print("DIAG", tag, "ok", len(x))
-async def both(a, b):
-    try:
-        return await asyncio.gather(mod.Bridge._list(a), mod.Bridge._list(b), return_exceptions=True)
-    finally:
-        await a.close(); await b.close()
-a, b = mod.config()
-show("outside", asyncio.run(both(a, b)))
-async def inside():
-    a, b = mod.config()
-    return await both(a, b)
-show("inside", asyncio.run(inside()))
-"""
-        for label, penv in (("child_env", env), ("full_env", {**os.environ, **env})):
-            got = subprocess.run(
-                [sys.executable, "-c", probe_code, str(BRIDGE)], env=penv, capture_output=True, timeout=60
-            )
-            out = (got.stdout + got.stderr).decode("utf-8", "replace").replace(env["SWITCHBOARD_AGENT_TOKEN"], "T")
-            print("DIAG probe", label, got.returncode, out[:3000])
-        listed = ask("tools/list", {})
-        print("DIAG tools/list", json.dumps(listed)[:600])
-        errlog.flush()
-        print("DIAG bridge stderr", (tmp_path / "bridge.err").read_text("utf-8", "replace")[:4000])
-        names = {t["name"] for t in listed["result"]["tools"]}  # type: ignore[index]
+        names = {t["name"] for t in ask("tools/list", {})["result"]["tools"]}  # type: ignore[index]
         assert {"join", "say", "second_join", "second_say"} <= names
 
         def call(tool: str, **arguments: object) -> str:

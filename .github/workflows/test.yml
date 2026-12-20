@@ -92,9 +92,6 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
       - uses: ./.github/actions/setup-uv-python
-      # Windows resolves localhost but not switchboard.localhost, the only Host the broker answers: a browser
-      # resolves it by itself, the two-servers bridge in test_two_servers_bridge doesn't (#1182)
-      - run: Add-Content -Path "$env:SystemRoot\System32\drivers\etc\hosts" -Value "127.0.0.1 switchboard.localhost"
       # The shared conftest imports Unix-only process and home fixtures.
       - run: uv run --frozen python -m pytest --confcutdir=tests/windows tests/windows -v
 
