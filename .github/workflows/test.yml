@@ -97,6 +97,7 @@ jobs:
       - run: Add-Content -Path "$env:SystemRoot\System32\drivers\etc\hosts" -Value "127.0.0.1 switchboard.localhost"
       # The shared conftest imports Unix-only process and home fixtures.
       - run: uv run --frozen python -m pytest --confcutdir=tests/windows tests/windows -v
+      - run: uv run --frozen python -m pytest --noconftest tests/unit/test_two_servers_bridge.py -v
 
   lint:
     name: lint and static analysis

@@ -115,3 +115,58 @@ def test_a_stop_request_that_never_ends_is_given_up_at_the_deadline(monkeypatch:
     parts = asyncio.run(asyncio.wait_for(br.stop_round({}, {}), 5))
     assert parts == ["[switchboard server: one]\nnews"]
     assert br.second.failures == 1
+
+
+def test_desktop_steer_is_local_and_scoped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only a fresh, successful steer of this exact thread may release Stop (#1186)."""
+    import datetime as dt
+
+    start = dt.datetime.now(dt.timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    folder = tmp_path / (start - dt.timedelta(days=1)).strftime("%Y/%m/%d")
+    folder.mkdir(parents=True)
+    log = folder / "codex-desktop-test.log"
+    sid = "00000000-0000-0000-0000-000000000001"
+    line = (
+        f"{start.date()}T00:00:01.000Z info [AppServerConnection] response_routed conversationId={sid} "
+        "durationMs=1 errorCode=null method=turn/steer requestId=test\n"
+    )
+    for bad in (
+        line.replace(sid, sid[:-1] + "2"),
+        line.replace("null", "500"),
+        line.replace("steer", "start"),
+        line.replace("00:00:01", "00:00:00"),
+        line.rstrip(),
+        "untrusted text " + line,
+    ):
+        log.write_text(bad)
+        assert not ts.desktop_steered(tmp_path, sid, start, {})
+    log.write_text(line)
+    assert ts.desktop_steered(tmp_path, sid, start, {})
+    assert not ts.desktop_steered(tmp_path, "", start, {})
+    assert not ts.desktop_steered(tmp_path / "missing", sid, start, {})
+    monkeypatch.delenv("SWITCHBOARD_WINDOWS_STEER", raising=False)
+    assert ts.desktop_logs() is None
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setenv("SWITCHBOARD_WINDOWS_STEER", "1")
+    assert (ts.desktop_logs() is not None) == (sys.platform == "win32")
+
+
+@pytest.mark.parametrize("parts", [[], ["room delivery"]])
+def test_steer_drains_both_and_preserves_room_reply(
+    monkeypatch: pytest.MonkeyPatch, parts: list[str]
+) -> None:
+    """A pending steer releases a quiet round, without swallowing a simultaneous room wake."""
+    br = bridge(["say"], ["say"])
+    calls: list[tuple[Any, ...]] = []
+
+    async def one_round(*args: Any) -> list[str]:
+        calls.append(args)
+        assert len(calls) == 1
+        return parts
+
+    monkeypatch.setattr(ts, "desktop_logs", lambda: Path("."))
+    monkeypatch.setattr(ts, "desktop_steered", lambda *_: True)
+    monkeypatch.setattr(br, "stop_round", one_round)
+    result = asyncio.run(br.stop({"session_id": "thread", "wait_s": "86390"}, {}))
+    assert len(calls) == 1
+    assert result == ('{"decision": "block", "reason": "room delivery"}' if parts else "{}")

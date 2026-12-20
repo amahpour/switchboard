@@ -13,9 +13,10 @@ HTTPS, one to ``SWITCHBOARD_URL`` with ``SWITCHBOARD_AGENT_TOKEN`` and one to ``
 * Tools: the first server's keep their names, the second's get the prefix ``second_``. A call goes to
   the one broker it names and its result comes back from that broker alone, labelled with it.
 * Hooks: ``UserPromptSubmit`` and ``PostToolUse`` go to both (the first only reports status, its answer is
-  never passed on); only the broker that owns a tool gets its ``tool_response``. ``Stop`` is paired short requests to both (``STOP_WAIT_S`` each), both drained and
-  their messages combined, labelled, into the one answer; a wake never cancels a request in flight. A broker that is
-  down, errors or times out never keeps the other from waking the thread. A tool call is never replayed.
+  never passed on). Only the broker that owns a tool gets its ``tool_response``. ``Stop`` sends paired
+  requests (``STOP_WAIT_S`` each), drains both and combines their labelled messages. A wake never cancels
+  a request in flight. A broker that is down, errors or times out never keeps the other from waking the
+  thread. A tool call is never replayed.
 * Security: a client per origin, no redirects, each token sent only to its own origin, https only (and
   http for loopback names), generic errors, and both upstream sessions deleted on exit.
 
@@ -26,12 +27,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import datetime as dt
 import json
 import os
 import re
 import sys
 import threading
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -277,6 +280,53 @@ def context_of(text: str | None, event: str) -> str | None:
     return None
 
 
+def desktop_logs() -> Path | None:
+    """Opt in only on the Windows desktop. Never take a path from a tool or server."""
+    local = os.environ.get("LOCALAPPDATA")
+    if sys.platform != "win32" or not local or os.environ.get("SWITCHBOARD_WINDOWS_STEER") != "1":
+        return None
+    return Path(local) / "Packages/OpenAI.Codex_2p2nqsd0c76g0/LocalCache/Local/Codex/Logs"
+
+
+def desktop_steered(root: Path, sid: str, start: dt.datetime, seen: dict[Path, tuple[int, int]]) -> bool:
+    """Look for an accepted same-thread steer during this Stop (#1186, DESIGN.md §49.19).
+
+    The desktop logs UTC milliseconds. A rotated or missing trace is not evidence of a steer.
+    Inspect only the tail of recent local files. Nothing read here leaves this function.
+    """
+    if not re.fullmatch(r"[0-9a-fA-F-]{36}", sid):
+        return False
+    cutoff = start.isoformat(timespec="milliseconds")[:23].encode()
+    marker = f" conversationId={sid} ".encode()
+    today = dt.datetime.now(dt.timezone.utc).date()
+    for day in (today, today - dt.timedelta(days=1)):
+        folder = root / day.strftime("%Y/%m/%d")
+        for path in folder.glob("codex-desktop-*.log"):
+            try:
+                stat = path.stat()
+                stamp = (stat.st_size, stat.st_mtime_ns)
+                if path.is_symlink() or seen.get(path) == stamp:
+                    continue
+                with path.open("rb") as stream:
+                    stream.seek(max(0, stream.seek(0, 2) - 262144))
+                    tail = stream.read(262144)
+                seen[path] = stamp
+            except OSError:
+                continue
+            for line in tail.splitlines(keepends=True):
+                if (
+                    line.endswith(b"\n")
+                    and line[23:].startswith(b"Z info [AppServerConnection] response_routed ")
+                    and re.fullmatch(rb"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}", line[:23])
+                    and line[:23] > cutoff
+                    and marker in line
+                    and b" errorCode=null " in line
+                    and b" method=turn/steer " in line
+                ):
+                    return True
+    return False
+
+
 @dataclass
 class Bridge:
     primary: Upstream
@@ -500,11 +550,21 @@ class Bridge:
         except (TypeError, ValueError):
             total = 0.0
         deadline = loop.time() + min(max(total, 0.0), 86400.0)
+        logs = desktop_logs()
+        seen: dict[Path, tuple[int, int]] = {}
+        started = dt.datetime.now(dt.timezone.utc)
+        sid = fields.get("session_id")
         short = dict(fields, wait_s=str(int(STOP_WAIT_S)))
         while True:
             parts = await self.stop_round(short, meta)
             if parts:
                 return json.dumps({"decision": "block", "reason": "\n\n".join(parts)})
+            if (
+                logs
+                and isinstance(sid, str)
+                and await asyncio.to_thread(desktop_steered, logs, sid, started, seen)
+            ):
+                return "{}"
             if loop.time() >= deadline - STOP_WAIT_S:
                 return "{}"
 

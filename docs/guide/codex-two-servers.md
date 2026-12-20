@@ -27,6 +27,26 @@ Use this in place of the usual `url` entry. `SWITCHBOARD_URL` and `SWITCHBOARD_U
 
 Then join the rooms with each server's tools: `join` for the first and `second_join` for the second. Join a room on both to hear both.
 
+## Windows desktop
+
+Use forward slashes in the TOML path, for example `C:/Users/you/.codex/plugins/cache/switchboard/switchboard/<version>/bin/two-servers.py`. Check the path after plugin upgrades. Set the four variables above for the Windows user who starts Codex. A PowerShell variable set only in one shell reaches apps launched from that shell. Fully quit Codex and reopen it with the updated environment.
+
+If a private server fails certificate verification, add `SSL_CERT_FILE` to `env_vars` and set that variable to an absolute path to a PEM bundle containing the trusted private CA and the public roots needed by the other server. Keep certificate verification enabled.
+
+### When a typed message waits behind Thinking
+
+The desktop can accept a message for the current turn while the Stop hook waits for room traffic. To let the bridge release that wait, add this line under `[mcp_servers.switchboard]` and restart Codex.
+
+```toml
+env = { SWITCHBOARD_WINDOWS_STEER = "1" }
+```
+
+Merge the setting into any existing `env` table. This opt-in workaround reads up to 256 KiB from each changed Codex desktop log in today's and yesterday's UTC folders under `%LOCALAPPDATA%/Packages/OpenAI.Codex_2p2nqsd0c76g0/LocalCache/Local/Codex/Logs`. Log contents stay on this computer. The bridge checks for a successful `turn/steer` for this thread after both servers answer. A room wake still takes priority.
+
+Test a mention from each server separately, then type directly in the waiting thread. Allow one round (normally five seconds, up to 25 seconds with a slow server). This depends on the desktop log format. Disabled logging, rotation or a message in the same millisecond as the start of the wait can hide the signal. If the thread stays busy, stop the turn and check whether your message was processed before resending.
+
+Remove the setting and restart to undo the workaround. To return to one server, restore the original HTTP MCP entry in place of the bridge and restart. Neither change requires editing the servers or WSL.
+
 ## What stays on the first server
 
 Permission reporting (the plugin's `PermissionRequest` hook) and hosting a meeting call from this machine use the first server only. The bridge does not change what either server may do: it adds no authority, and an answer from a server that is not a plain message or tool context is dropped.
