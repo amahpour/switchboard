@@ -265,6 +265,24 @@ def test_two_servers_bridge(tmp_path: Path) -> None:
         lines, reader = lines_of(bridge)
         assert bridge.stdin is not None
         ids = iter(range(1, 100))
+        # DIAGNOSTIC (temporary, #1182): why tools/list fails on windows-latest
+        import urllib.request
+
+        print("DIAG getaddrinfo", socket.getaddrinfo("switchboard.localhost", None))
+        print("DIAG proxies", urllib.request.getproxies())
+        probe = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "probe"}}}
+        for trust in (True, False):
+            try:
+                r = httpx.post(
+                    first.origin + "/mcp", json=probe, trust_env=trust, timeout=10,
+                    headers={"Authorization": "Bearer " + env["SWITCHBOARD_AGENT_TOKEN"],
+                             "Accept": "application/json, text/event-stream",
+                             "MCP-Protocol-Version": "2025-06-18"},
+                )
+                print("DIAG direct", trust, r.status_code, r.headers.get("content-type"), r.text[:300])
+            except Exception as e:  # noqa: BLE001
+                print("DIAG direct", trust, type(e).__name__, str(e)[:300])
 
         def ask(method: str, params: dict[str, object]) -> dict[str, object]:
             rid = next(ids)
@@ -281,7 +299,9 @@ def test_two_servers_bridge(tmp_path: Path) -> None:
             "clientInfo": {"name": "codex-mcp-client"},
         }
         assert "result" in ask("initialize", init)
-        names = {t["name"] for t in ask("tools/list", {})["result"]["tools"]}  # type: ignore[index]
+        listed = ask("tools/list", {})
+        print("DIAG tools/list", json.dumps(listed)[:600])
+        names = {t["name"] for t in listed["result"]["tools"]}  # type: ignore[index]
         assert {"join", "say", "second_join", "second_say"} <= names
 
         def call(tool: str, **arguments: object) -> str:
