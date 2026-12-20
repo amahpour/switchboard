@@ -299,6 +299,37 @@ def test_two_servers_bridge(tmp_path: Path) -> None:
             "clientInfo": {"name": "codex-mcp-client"},
         }
         assert "result" in ask("initialize", init)
+        probe_code = r"""
+import asyncio, importlib.util, os, sys, traceback, httpx
+spec = importlib.util.spec_from_file_location("two_servers", sys.argv[1])
+mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+url = mod.server_url(os.environ["SWITCHBOARD_URL"]); tok = os.environ["SWITCHBOARD_AGENT_TOKEN"]
+async def raw():
+    try:
+        async with httpx.AsyncClient(follow_redirects=False, timeout=httpx.Timeout(30.0, connect=mod.CONNECT_S)) as c:
+            r = await c.post(url, json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                "protocolVersion": mod.PROTOCOL, "capabilities": {}, "clientInfo": {"name": "probe"}}},
+                headers={"Authorization": "Bearer " + tok, "Accept": "application/json, text/event-stream",
+                         "Content-Type": "application/json", "MCP-Protocol-Version": mod.PROTOCOL})
+            print("DIAG raw", r.status_code, r.headers.get("content-type"), bool(r.headers.get("mcp-session-id")))
+    except BaseException as e:
+        print("DIAG raw exc", repr(e)); traceback.print_exc(file=sys.stdout)
+async def up():
+    u = mod.Upstream("primary", url, tok, "first")
+    try:
+        r = await u.request("tools/list", {}, 15.0); print("DIAG up ok", len(r.get("tools", [])))
+    except BaseException as e:
+        print("DIAG up exc", repr(e), repr(e.__context__)); traceback.print_exc(file=sys.stdout)
+    finally:
+        await u.close()
+asyncio.run(raw()); asyncio.run(up())
+"""
+        for label, penv in (("child_env", env), ("full_env", {**os.environ, **env})):
+            got = subprocess.run(
+                [sys.executable, "-c", probe_code, str(BRIDGE)], env=penv, capture_output=True, timeout=60
+            )
+            out = (got.stdout + got.stderr).decode("utf-8", "replace").replace(env["SWITCHBOARD_AGENT_TOKEN"], "T")
+            print("DIAG probe", label, got.returncode, out[:3000])
         listed = ask("tools/list", {})
         print("DIAG tools/list", json.dumps(listed)[:600])
         names = {t["name"] for t in listed["result"]["tools"]}  # type: ignore[index]
