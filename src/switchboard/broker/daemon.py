@@ -124,7 +124,10 @@ def tcp_listener(host: str, port: int) -> socket.socket:
     """The broker's TCP socket on ``host`` (``--listen``; see ``loopback_listener``)."""
     tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP)
     try:
-        option = socket.SO_EXCLUSIVEADDRUSE if sys.platform == "win32" else socket.SO_REUSEADDR
+        if sys.platform == "win32":
+            option = socket.SO_EXCLUSIVEADDRUSE
+        else:
+            option = socket.SO_REUSEADDR
         tcp.setsockopt(socket.SOL_SOCKET, option, 1)
         tcp.bind((host, port))
     except OSError:
@@ -144,15 +147,7 @@ def loopback_listener(port: int) -> socket.socket:
     per response on Linux. (macOS reports an accepted socket's proto as 0 either
     way, so nothing changes there; no delay shows on macOS.)
     """
-    tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP)
-    try:
-        option = socket.SO_EXCLUSIVEADDRUSE if sys.platform == "win32" else socket.SO_REUSEADDR
-        tcp.setsockopt(socket.SOL_SOCKET, option, 1)
-        tcp.bind((LOOPBACK, port))
-    except OSError:
-        tcp.close()
-        raise
-    return tcp
+    return tcp_listener(LOOPBACK, port)
 
 
 class _WindowsServer(BrokerServer):

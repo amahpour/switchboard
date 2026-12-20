@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import stat
+import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -141,7 +142,7 @@ def ensure_private_dir(d: str | os.PathLike) -> Path:
     st = os.lstat(p)
     if not stat.S_ISDIR(st.st_mode):
         raise UnsafePathError(f"{p} is not a directory (symlinks are refused)")
-    if os.name == "nt":
+    if sys.platform == "win32":
         from switchboard.win_home import check_private
 
         check_private(p)

@@ -974,8 +974,19 @@ def main(argv: list[str] | None = None) -> int:
         parser.print_help()
         return EXIT_USAGE
     if os.name == "nt" and args.cmd in {
-        "stop", "status", "login", "logout", "rooms", "create", "say", "cmd", "who", "tail", "report",
-        "backup", "restore",
+        "stop",
+        "status",
+        "login",
+        "logout",
+        "rooms",
+        "create",
+        "say",
+        "cmd",
+        "who",
+        "tail",
+        "report",
+        "backup",
+        "restore",
     }:
         message = "Use the web UI or Ctrl+C to stop. Unix socket commands are unavailable on Windows."
         if args.cmd in {"backup", "restore"}:

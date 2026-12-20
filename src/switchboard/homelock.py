@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -36,7 +37,7 @@ class HomeLock:
 
     @classmethod
     def acquire(cls, paths: Paths) -> "HomeLock":
-        if os.name == "nt":
+        if sys.platform == "win32":
             from switchboard.win_home import lock
 
             try:
