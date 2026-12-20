@@ -264,8 +264,7 @@ RECLAIM_WHY = {
 }
 
 
-# how long after a broker restart a session that hasn't reconnected is still taken to be running
-RESTART_GRACE_S = 600.0
+RESTART_GRACE_S = rules.RESTART_GRACE_S  # the one value, in rules: a coordinator's /remove waits it out too
 
 
 def name_reserved_text(name: str, room: str, code: str | None, why: str | None = None) -> str:

@@ -390,7 +390,7 @@
             'Every agent here wakes on call talk without being named, up to the cap for the call. You can turn one off on the call bar.',
             init.listen);
         }
-        // the room's coordinator (§50.2, #976): the five room actions a person may tick for one agent, all unticked
+        // the room's coordinator (§50.2, #976): the six room actions a person may tick for one agent, all unticked
         // for a new one; Save types "/coordinator <name> <actions>", Remove "/coordinator off"
         const coordBoxes = {};
         let removeBtn = null;
@@ -3794,7 +3794,7 @@
       usage: '/catchup <agent> [on <member> | on "<topic>"] [note]',
       detail: 'e.g. /catchup bench on claude-1 — the member being read is not woken.' },
     { group: 'Work', cmd: 'coordinator', args: '[<name> <actions>|off]', desc: 'Name the agent that may run room actions for you',
-      pill: 'web only', usage: '/coordinator   /coordinator <name> quiet,boards,pins,calls,budget|none   /coordinator off',
+      pill: 'web only', usage: '/coordinator   /coordinator <name> quiet,boards,pins,calls,budget,members|none   /coordinator off',
       detail: 'One a room. It gets a command tool for only the actions you tick, each use shows in the room as “<it> for you”, and it never touches approvals, permissions, tokens, admin settings or another room.' },
     { group: 'Info', cmd: 'who', args: '', desc: 'Members, their sessions and hosts', pill: '', usage: '/who',
       detail: 'Shows session: <id> @ <host> for each member that has one.' },
@@ -10053,7 +10053,7 @@
     }
   }
 
-  // The five room actions a person may tick for the room's coordinator (§50.2, #976), in the broker's order
+  // The six room actions a person may tick for the room's coordinator (§50.2, #976), in the broker's order
   // (``commands.COORDINATOR_ACTIONS``). Every box starts unticked; what each allows is said under it.
   const COORDINATOR_ACTIONS = [
     { key: 'quiet', label: 'Quiet', hint: 'Turn the room quiet or not, and quiet or unquiet one agent: /room quiet, /quiet, /unquiet.' },
@@ -10061,6 +10061,7 @@
     { key: 'pins', label: 'Pins', hint: 'Pin and unpin messages that every agent that joins is shown: /pin, /unpin.' },
     { key: 'calls', label: 'Calls', hint: 'Start or leave this room’s call, and let agents speak in it: /meeting <link>, leave, voice on|off.' },
     { key: 'budget', label: 'Budget', hint: 'Set the wake budget and the loop guard, or turn them off: /budget, /hops.' },
+    { key: 'members', label: 'Members', hint: 'Remove an agent that is not connected, so its seat is free: /remove. Never a person or a connected agent.' },
   ];
 
   // Name an agent the room's coordinator, change what it may do, or remove it. Typed as the command a person

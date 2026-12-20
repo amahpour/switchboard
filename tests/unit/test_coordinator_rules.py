@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 from conftest import FakeClock
+from sqlalchemy import text as sql_text
 from test_store import add_agent
 
 from switchboard import db
@@ -62,6 +63,7 @@ def notices(svc: RoomService, room: str = "#build") -> list[str]:
         ("/budget 0", "budget"),
         ("/hops 5", "budget"),
         ("/hops 0", "budget"),
+        ("/remove bob-1", "members"),
     ],
 )
 def test_each_command_maps_to_the_one_action_that_allows_it(text: str, action: str) -> None:
@@ -76,7 +78,6 @@ def test_each_command_maps_to_the_one_action_that_allows_it(text: str, action: s
         "/coordinator lead-1 quiet",
         "/coordinator off",
         "/coordinator",
-        "/remove bob-1",
         "/close",
         "/pause",
         "/resume",
@@ -107,7 +108,7 @@ def test_each_command_maps_to_the_one_action_that_allows_it(text: str, action: s
 )
 def test_every_other_command_has_no_action_so_no_ticked_box_allows_it(text: str) -> None:
     """Approvals-adjacent, destructive and person-only commands, and the read-only ones, are outside the
-    table: not even all five boxes ticked run them. Fails if one is added to the table by accident, or a
+    table: not even all six boxes ticked run them. Fails if one is added to the table by accident, or a
     command the table doesn't know falls through to the permissive default instead of failing closed."""
     cmd = parse_command(text)
     assert cmds.coordinator_action(cmd) is None
@@ -117,10 +118,23 @@ def test_every_other_command_has_no_action_so_no_ticked_box_allows_it(text: str)
     assert cmds.coordinator_refusal(cmd, every) is not None
 
 
+@pytest.mark.parametrize(
+    ("args", "action"),
+    [(("bob-1",), "members"), ((), None), (("bob-1", "now"), None), (("bob-1", "claude-2"), None)],
+)
+def test_members_covers_a_remove_of_exactly_one_name(args: tuple[str, ...], action: str | None) -> None:
+    """``members`` is for one named agent only (#1192, F2 of #1194). The commands are built directly, past the
+    parser, so this checks ``coordinator_action`` itself: one name needs ``members``, and no name or more than
+    one reaches no box even if a later parser let them through. Fails without the change (a ``/remove`` of
+    one name has no action on main) and if the one-name check is dropped."""
+    cmd = cmds.Command(name="remove", args=args, raw=" ".join(("/remove", *args)))
+    assert cmds.coordinator_action(cmd) == action
+
+
 def test_the_list_of_actions_is_the_five_and_a_command_is_refused_when_its_box_is_not_ticked() -> None:
     """Fails if the fixed list changes without this test (and the docs) changing, or a box that is not
     ticked still lets its command run."""
-    assert tuple(cmds.COORDINATOR_ACTIONS) == ("quiet", "boards", "pins", "calls", "budget")
+    assert tuple(cmds.COORDINATOR_ACTIONS) == ("quiet", "boards", "pins", "calls", "budget", "members")
     ticked = Actor(role="human", via="coordinator", coordinator="lead-1", allowed=("pins",))
     assert cmds.coordinator_refusal(parse_command("/pin 3"), ticked) is None
     why = cmds.coordinator_refusal(parse_command("/room quiet on"), ticked)
@@ -344,3 +358,106 @@ def test_a_coordinator_row_is_removed_with_its_room_and_the_who_text_flags_it(sv
     """``who`` (the person's) names the coordinator and its actions. Fails if the flag is missing."""
     named(svc, "quiet,boards")
     assert "coordinator: quiet, boards" in svc.command("#build", "/who", WEB)["text"]
+
+
+# ---------------------------------------------------------------------------- /remove: members (#1192)
+def _member_names(svc: RoomService, room: str = "#build") -> list[str]:
+    return sorted(m.name for m in svc.store.members(svc.room(room).id))
+
+
+def _status(svc: RoomService, name: str, status: str) -> None:
+    m = svc.store.find_member(svc.room("#build").id, name)
+    assert m is not None
+    svc.store.update_participant(m.participant_id, status=status)
+
+
+def test_members_is_a_sixth_unticked_box_and_the_coordinator_text_lists_it() -> None:
+    """``/remove <name>`` needs ``members`` and no other box does what it does (#1192). Fails if the key is
+    missing from the table, is folded into ``boards``, or ``/coordinator`` stops listing what it allows."""
+    assert "members" in cmds.COORDINATOR_ACTIONS
+    assert cmds.coordinator_action(parse_command("/remove bob-1")) == "members"
+    assert "/remove <agent>" in cmds.coordinator_allowed_text(("members",))
+    ticked = Actor(role="human", via="coordinator", coordinator="lead-1", allowed=("boards", "quiet"))
+    assert "members is not ticked" in (cmds.coordinator_refusal(parse_command("/remove bob-1"), ticked) or "")
+
+
+@pytest.mark.parametrize(
+    ("target", "status", "ticked", "reason"),
+    [
+        ("bob-1", "idle", "members", "bob-1 is online: only a person can remove it"),
+        ("bob-1", "busy", "members", "bob-1 is online: only a person can remove it"),
+        ("bob-1", "waiting-approval", "members", "bob-1 is online: only a person can remove it"),
+        ("alice", "offline", "members", "alice is a person: only a person can remove them"),
+        ("lead-1", "offline", "members", "you cannot remove yourself"),
+        ("ghost-9", "offline", "members", "no such member in #build: ghost-9"),
+        ("bob-1", "offline", "quiet,boards", "members is not ticked for you"),
+    ],
+)
+def test_a_coordinators_remove_is_refused_unless_it_is_an_offline_agent_and_nothing_changes(
+    svc: RoomService, target: str, status: str, ticked: str, reason: str
+) -> None:
+    """Each refusal says why in plain words, before the hourly count, and leaves the members as they were.
+    Fails if an online agent, a person, the coordinator itself, an unknown name or an unticked box lets the
+    removal through, or a refusal still spends one of the 30 commands an hour."""
+    rid, mid = named(svc, ticked)
+    add_agent(svc.store, rid, "bob-1")
+    _status(svc, "bob-1", status)
+    before = _member_names(svc)
+    with pytest.raises(ServiceError) as e:
+        svc.coordinator_command("#build", mid, f"/remove {target}")
+    assert e.value.code == "forbidden" and reason in e.value.message
+    assert _member_names(svc) == before
+    assert svc.store.coordinator_uses(mid, 0.0) == []
+
+
+def test_a_coordinator_removes_an_offline_agent_from_this_room_only_and_the_room_says_so(
+    svc: RoomService,
+) -> None:
+    """The offline agent leaves #build with reason ``removed``, the notice names both and the §49.14 line
+    says who; its seat in #other stays. Fails if the whole session ends (a person's Remove for a
+    not-connected agent does), the notice lacks either name, or the agent is barred from joining again."""
+    rid, mid = named(svc, "members")
+    pid, _ = add_agent(svc.store, rid, "bob-1")
+    other = svc.room("#other")
+    with svc.store.sql.tx():
+        svc.store.sql.run(
+            sql_text(
+                "INSERT INTO memberships(room_id, participant_id, screen_name, joined_at, join_msg_id)"
+                " VALUES(:r, :p, 'bob-1', 0, 0)"
+            ),
+            {"r": other.id, "p": pid},
+        )
+    _status(svc, "bob-1", "offline")
+    out = svc.coordinator_command("#build", mid, "/remove bob-1")
+    assert out["ok"] and "it may join again" in out["text"]
+    assert _member_names(svc) == ["lead-1"]
+    assert [m.name for m in svc.store.members(other.id)] == ["bob-1"]
+    assert "lead-1 for alice removed bob-1" in notices(svc)
+    leaves = [m.text for m in svc.store.history(rid) if m.kind == "leave"]
+    assert any("was removed by lead-1 for alice" in t for t in leaves)
+    ended = svc.store.last_ended_membership(pid)
+    assert ended is not None and ended.left_reason == "removed"
+    assert len(svc.store.coordinator_uses(mid, 0.0)) == 1
+
+
+@pytest.mark.parametrize("src", ["restart", "restart:idle"])
+def test_an_agent_a_restart_took_offline_keeps_its_seat_for_the_grace_then_can_be_removed(
+    svc: RoomService, clock: FakeClock, src: str
+) -> None:
+    """After a broker restart every session is offline until it is heard again, though it may be running and
+    about to reconnect (#1192 F1). The coordinator's ``/remove`` is refused for ``RESTART_GRACE_S``, the time
+    a restarted session keeps its name, and runs once that has passed. Fails if the removal goes through at
+    once after a restart, or is still refused after the grace. Advances the ``FakeClock``; never sleeps."""
+    rid, mid = named(svc, "members")
+    pid, _ = add_agent(svc.store, rid, "bob-1")
+    svc.store.update_participant(pid, status="offline", status_src=src, status_at=clock.now())
+    clock.advance(cmds.RESTART_GRACE_S - 1)
+    with pytest.raises(ServiceError) as e:
+        svc.coordinator_command("#build", mid, "/remove bob-1")
+    assert e.value.code == "forbidden"
+    assert "went offline when switchboard restarted and may reconnect: try again in 1 min" in e.value.message
+    assert _member_names(svc) == ["bob-1", "lead-1"]
+    assert svc.store.coordinator_uses(mid, 0.0) == []
+    clock.advance(1)
+    assert svc.coordinator_command("#build", mid, "/remove bob-1")["ok"]
+    assert _member_names(svc) == ["lead-1"]

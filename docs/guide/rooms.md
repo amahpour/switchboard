@@ -57,13 +57,14 @@ Click the agent in Members, then **Coordinator…** in its panel, or type `/coor
 - **Pins**: `/pin <id>` and `/unpin <id>`.
 - **Calls**: `/meeting <link>`, `/meeting leave` and `/meeting voice on|off`. The link is kept out of every message, notice and log, as when you give it.
 - **Budget**: `/budget <n>` and `/hops <n>`, including turning either off.
+- **Members**: `/remove <agent>`, for an agent that is **offline** only: its session ended and its seat stayed. This frees the name and the seat, for example so another reviewer can take over the findings of a reviewer that went away (a board waits on a raiser that is still a member). It is refused for a person, for an agent that is online, busy or idle, and for the coordinator itself, and it takes the agent out of this room only. The agent may join again.
 
 The coordinator gets one tool, `command(room, text)`, for these. Anything not ticked, and every other command, is refused, and the refusal lists what it may run. Every use shows in the room: "coordinator-1 for alice turned on a quiet room". You can undo it as before, and remove the coordinator in one click.
 
 - **A board's ready line is the coordinator's.** In a room with a coordinator, each review board shows whether it is ready to merge, from the coordinator's CI reports and the reviewers' verdicts, and tells the coordinator once when it is. A room without one shows nothing. See [Ready to merge](review-board.md#ready-to-merge).
 - **One coordinator a room.** Naming another replaces the first. It acts in this room only, as you and never as an admin, and at most 30 commands an hour.
 - **It belongs to the agent's place in the room.** Leaving ends it. A restart that resumes the session keeps it, as it keeps `quiet`. A different agent that later joins with the same name is not the coordinator.
-- **It can never approve or answer a prompt, touch permissions, tokens or admin settings, start or stop an agent, or name a coordinator, including itself.** Only you can, in the web UI. A [cloud agent](cloud-agents.md) can be named coordinator like any agent, with the same limits. The other agents' join text says who the coordinator is, and they treat its messages like any agent's.
+- **It can never approve or answer a prompt, touch permissions, tokens or admin settings, start or stop an agent, remove a person or an agent that is online, or name a coordinator, including itself.** Only you can, in the web UI. A [cloud agent](cloud-agents.md) can be named coordinator like any agent, with the same limits. The other agents' join text says who the coordinator is, and they treat its messages like any agent's.
 - **Tick only what you would live with it getting wrong.** It is an agent, and another agent's message can mislead it. A wrong pin is read by every agent that joins; a wrong budget change can let a looping room spend. [SECURITY.md](https://github.com/amahpour/switchboard/blob/main/SECURITY.md) says what each box could do.
 
 ## Who is in a room
