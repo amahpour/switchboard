@@ -1,0 +1,3 @@
+### Added
+
+- **A room's coordinator can remove an offline agent.** A new **Members** box in the coordinator's dialog (`/coordinator <name> members`, unticked until you tick it) lets it run `/remove <agent>` for an agent whose session ended and whose seat stayed. A review board used to wait on such a seat until you freed it, because a finding can be taken over only once its raiser has left. The coordinator can now free the seat, and another reviewer takes the findings over. It is refused for a person, for an agent that is online, busy or idle, and for the coordinator itself, with a plain reason, and it removes the agent from that room only. The room shows "coordinator-1 for alice removed codex-1", and the agent may join again.

@@ -288,3 +288,131 @@ async def test_the_hourly_limit_is_per_coordinator_over_the_tool(broker: InProcB
         out = await run(lead, "/room quiet on")
         assert not out["ok"] and out["code"] == "rate_limited" and "30 commands an hour" in out["error"]
         assert not room_quiet(broker)
+
+
+def set_status(b: InProcBroker, name: str, status: str, room: str = "#build") -> None:
+    """What a session's end leaves behind: the member stays in the room, marked ``status``."""
+
+    def go() -> None:
+        store = b.state.store
+        m = store.find_member(store.get_room(room).id, name)
+        assert m is not None
+        store.update_participant(m.participant_id, status=status)
+
+    b.on_loop(go)
+
+
+def member_names(b: InProcBroker, room: str = "#build") -> list[str]:
+    def go() -> list[str]:
+        store = b.state.store
+        return sorted(m.name for m in store.members(store.get_room(room).id))
+
+    return b.on_loop(go)
+
+
+def room_lines(b: InProcBroker, room: str = "build") -> list[str]:
+    return [
+        r[0]
+        for r in q(
+            b,
+            "SELECT text FROM messages WHERE room_id=(SELECT id FROM rooms WHERE name=?) ORDER BY id",
+            f"#{room}",
+        )
+    ]
+
+
+async def test_a_coordinator_frees_an_offline_reviewers_seat_so_a_second_reviewer_settles_the_board(
+    broker: InProcBroker,
+) -> None:
+    """The issue's story (#1192): codex-1 raised, claude-1 fixed, codex-1's session ended and its seat stayed.
+    With ``members`` ticked the coordinator removes it, the room says so, devin-1 takes the finding and
+    confirms the fix (claude-1 still may not), the board no longer waits on codex-1, and codex-1 may join
+    again. Fails if ``/remove`` has no action, the removed raiser still counts as in the room (``take``
+    refused, the board waiting on a person), or the fixer could confirm its own fix."""
+    from test_review_board import finding_of
+
+    web = broker.web_client()
+    try:
+        async with (
+            FakeAgent(broker.home, "k1") as lead,
+            FakeAgent(broker.home, "k2") as author,
+            FakeAgent(broker.home, "k3") as raiser,
+            FakeAgent(broker.home, "k4") as reviewer,
+        ):
+            await lead.join("#build", "lead-1")
+            await author.join("#build", "claude-1")
+            await raiser.join("#build", "codex-1")
+            await reviewer.join("#build", "devin-1")
+            person(broker, "/coordinator lead-1 members")
+            await raiser.call("review", room="#build", action="open", url=PR, head="abc1234")
+            await raiser.call("review", room="#build", action="raise", title="wrong total")
+            await author.call("review", room="#build", action="concede", item="F1")
+            fixed = await author.call(
+                "review", room="#build", action="fix", item="F1", commit="def5678", proof="test_total"
+            )
+            assert fixed["ok"], fixed
+            set_status(broker, "codex-1", "offline")
+            stuck = await reviewer.call("review", room="#build", action="take", item="F1")
+            assert not stuck["ok"] and "still in the room" in stuck["error"]
+            assert finding_of(web, "F1")["raised_by"] == "codex-1"
+
+            out = await run(lead, "/remove codex-1")
+            assert out["ok"] and "it may join again" in out["text"], out
+            assert member_names(broker) == ["claude-1", "devin-1", "lead-1"]
+            lines = room_lines(broker)
+            assert "lead-1 for alice removed codex-1" in lines
+            assert "was removed by lead-1 for alice" in lines
+
+            assert not (await author.call("review", room="#build", action="take", item="F1"))["ok"]
+            taken = await reviewer.call("review", room="#build", action="take", item="F1")
+            assert taken["ok"], taken
+            assert not (await author.call("review", room="#build", action="confirm", item="F1"))["ok"]
+            checked = await reviewer.call("review", room="#build", action="confirm", item="F1")
+            assert checked["ok"], checked
+            card = finding_of(web, "F1")
+            assert card["raised_by"] == "devin-1" and not card["needs_person"]
+
+            again = await raiser.join("#build", "codex-1")  # the same session: nothing bars it (#1183)
+            assert again["ok"], again
+            assert "codex-1" in member_names(broker)
+    finally:
+        web.close()
+
+
+async def test_every_other_remove_by_the_coordinator_is_refused_and_the_room_is_unchanged(
+    broker: InProcBroker,
+) -> None:
+    """An online agent, a person, the coordinator itself, an unknown name and an unticked box are each refused
+    over the real tool with a plain reason; after each, the members and the room's lines are exactly what they
+    were. Fails if any of them removes someone, or a refusal leaves a notice or a leave line."""
+    async with (
+        FakeAgent(broker.home, "k1") as lead,
+        FakeAgent(broker.home, "k2") as bob,
+        FakeAgent(broker.home, "k3") as gone,
+    ):
+        await lead.join("#build", "lead-1")
+        await bob.join("#build", "bob-1")
+        await gone.join("#build", "gone-1")
+        set_status(broker, "gone-1", "offline")
+        person(broker, "/coordinator lead-1 quiet,boards,pins,calls,budget")  # everything but members
+        cases = (
+            ("/remove gone-1", "members is not ticked for you"),
+            ("/remove alice", "not ticked"),
+        )
+        for text, why in cases:
+            out = await run(lead, text)
+            assert not out["ok"] and out["code"] == "forbidden" and why in out["error"], (text, out)
+        person(broker, "/coordinator lead-1 members")
+        for text, why in (
+            ("/remove bob-1", "bob-1 is online: only a person can remove it"),
+            ("/remove alice", "alice is a person"),
+            ("/remove lead-1", "you cannot remove yourself"),
+            ("/remove nobody-7", "no such member in #build: nobody-7"),
+            ("/remove bob-1 gone-1", "usage"),
+        ):
+            members, lines = member_names(broker), room_lines(broker)
+            out = await run(lead, text)
+            assert not out["ok"] and out["code"] in ("forbidden", "bad_request"), (text, out)
+            assert why in out["error"] or out["code"] == "bad_request", (text, out)
+            assert member_names(broker) == members and room_lines(broker) == lines, text
+        assert member_names(broker) == ["bob-1", "gone-1", "lead-1"]

@@ -96,8 +96,8 @@ commands (type them in the web UI; the CLI runs them with `switchboard cmd '#roo
   /room quiet on|off  agents here hear only what is addressed to them (web only)
   /coordinator        say who this room's coordinator is and what it may run
   /coordinator <name> <actions>  name an agent the room's coordinator; <actions> are quiet, boards,
-                      pins, calls, budget (comma-separated, or none): the room actions it may run with its
-                      own `command` tool, shown in the room as "<it> for <you>" (web only)
+                      pins, calls, budget, members (comma-separated, or none): the room actions it may
+                      run with its own `command` tool, shown in the room as "<it> for <you>" (web only)
   /coordinator off    remove it (web only)
   /who                list members
   /status             room and delivery status
@@ -353,10 +353,16 @@ COORDINATOR_ACTIONS: dict[str, tuple[str, str]] = {
         "start or leave the room's call, and let agents speak in it",
     ),
     "budget": ("/budget <n|off>, /hops <n|off>", "set the wake budget and the loop guard, or turn them off"),
+    # a new key, not ``boards``: removing a seat is a different power from closing a board, and a person who
+    # ticked one did not tick the other (#1192)
+    "members": (
+        "/remove <agent>, for an agent that is offline",
+        "free the seat of an agent that is not connected, so a fresh session can join or take over its work",
+    ),
 }
 COORDINATOR_LIMIT = 30  # commands in a rolling hour (a coordinator that loops or is tricked stops here)
 COORDINATOR_WINDOW_S = 3600.0
-COORDINATOR_USAGE = "usage: /coordinator [<name> <quiet,boards,pins,calls,budget|none>|off]"
+COORDINATOR_USAGE = "usage: /coordinator [<name> <quiet,boards,pins,calls,budget,members|none>|off]"
 # the /meeting words that are not a link: a call's link is a /meeting command's one other argument
 _MEETING_WORDS = frozenset({"leave", "snapshot", "unmute", "share", "talker", "listen", "voice"})
 
@@ -388,7 +394,8 @@ def _parse_coordinator(args: tuple[str, ...], raw: str) -> Command:
 
 def coordinator_action(cmd: Command) -> str | None:
     """The action a coordinator needs ticked to run ``cmd``, or None when no action allows it: the pure table
-    of what the role can ever do. Anything not named here (``/coordinator`` itself, ``/remove``, ``/close``,
+    of what the role can ever do. ``/remove <name>`` is ``members``, and ``coordinator_remove_refusal``
+    holds it to an offline agent of the room. Anything not named here (``/coordinator`` itself, ``/close``,
     ``/wake``, ``/catchup``, ``/review``, ``/meeting <link> mine`` and every other ``/meeting`` word) is None,
     so an unknown command fails closed."""
     name, args = cmd.name, cmd.args
@@ -398,6 +405,8 @@ def coordinator_action(cmd: Command) -> str | None:
         return "quiet"
     if name in ("pin", "unpin"):
         return "pins"
+    if name == "remove":
+        return "members" if len(args) == 1 else None
     if name in ("budget", "hops"):
         return "budget" if args else None  # setting one; showing it is read-only and not an action
     if name == "meeting":
@@ -413,6 +422,30 @@ def coordinator_allowed_text(actions: tuple[str, ...]) -> str:
     if not actions:
         return "nothing yet (no action is ticked)"
     return "; ".join(f"{k}: {COORDINATOR_ACTIONS[k][0]}" for k in actions if k in COORDINATOR_ACTIONS)
+
+
+def _online_word(status: str) -> str:
+    """A member that is not offline, in the word a person reads on its row."""
+    return "online" if status in ("idle", "busy", "starting", "waiting-approval") else status
+
+
+def coordinator_remove_refusal(cmd: Command, room: Room, actor: Actor, svc: "RoomService") -> str | None:
+    """Why a coordinator may not ``/remove`` this name, or None when it is an agent of this room whose status
+    is ``offline`` (the grey dot a person sees): a seat no one is using. A person, the coordinator itself, an
+    agent that is online (idle, busy, starting, waiting on an approval) and a name that is no member each get
+    their own plain reason."""
+    target = cmd.args[0]
+    low = target.lower().lstrip("@")
+    row = svc.member_row(room.id, low)
+    if row is None:
+        if low == svc.cfg.human_name.lower() or svc.person_by_name(low) is not None:
+            return f"{target} is a person: only a person can remove them"
+        return f"no such member in {room.name}: {target}"
+    if actor.coordinator is not None and row.name.lower() == actor.coordinator.lower():
+        return "you cannot remove yourself: only a person can"
+    if row.status != "offline":
+        return f"{row.name} is {_online_word(row.status)}: only a person can remove it"
+    return None
 
 
 def coordinator_refusal(cmd: Command, actor: Actor) -> str | None:
@@ -1412,6 +1445,28 @@ def _coordinator(cmd: Command, room: Room, actor: Actor, svc: "RoomService") -> 
     )
 
 
+def _coordinator_remove(cmd: Command, room: Room, actor: Actor, svc: "RoomService") -> Result:
+    """A coordinator's ``/remove <agent>`` (§50.2, #1192): only an offline agent of this room, and only out of
+    this room (``RoomService.remove``, as a person's on a connected agent), never the whole session a
+    person's Remove ends. The agent's later join is open, as after any removal."""
+    why = coordinator_remove_refusal(cmd, room, actor, svc)
+    if why is not None:
+        raise CommandError("forbidden", why)
+    member = svc.store.find_member(room.id, cmd.args[0])
+    if member is None:  # pragma: no cover  (coordinator_remove_refusal found it a moment ago)
+        raise CommandError("not_found", f"no such member in {room.name}: {cmd.args[0]}")
+    by = f"{actor.coordinator} for {actor.who(svc.cfg.human_name)}"
+    svc.remove(room, member, by)
+    return Result(
+        True,
+        f"removed {member.name}; it may join again",
+        notice=f"removed {member.name}",
+        members_changed=True,
+        event="remove",
+        event_data={"membership_id": member.membership_id, "by": by},
+    )
+
+
 def apply(cmd: Command, room: Room, actor: Actor, svc: "RoomService") -> Result:
     """Run a parsed command. Role checks happen here too (defence in depth)."""
     store = svc.store
@@ -1426,6 +1481,8 @@ def apply(cmd: Command, room: Room, actor: Actor, svc: "RoomService") -> Result:
     name = cmd.name
     if name == "coordinator":
         return _coordinator(cmd, room, actor, svc)
+    if name == "remove" and actor.coordinator is not None:
+        return _coordinator_remove(cmd, room, actor, svc)
     if name == "meeting":
         return _meeting(cmd, room, actor, svc)
     if name == "room":

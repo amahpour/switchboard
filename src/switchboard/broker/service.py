@@ -1924,6 +1924,10 @@ class RoomService:
         why = cmds.coordinator_refusal(cmd, actor)
         if why is not None:
             raise ServiceError("forbidden", why)
+        if cmd.name == "remove":  # before the count: a refused removal is not a use (#1192)
+            why = cmds.coordinator_remove_refusal(cmd, room, actor, self)
+            if why is not None:
+                raise ServiceError("forbidden", why)
         wait = self.coordinator_take(co, cmd.name)
         if wait is not None:
             raise ServiceError("rate_limited", self.coordinator_limit_text(wait))

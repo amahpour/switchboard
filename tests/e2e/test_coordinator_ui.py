@@ -1,4 +1,4 @@
-"""The member panel's Coordinator… dialog in a real browser (#976, DESIGN.md §50.2): five unticked boxes
+"""The member panel's Coordinator… dialog in a real browser (#976, DESIGN.md §50.2): six unticked boxes
 for a new coordinator, Save types the person's own ``/coordinator <name> <actions>``, the member list and
 the panel mark it, reopening shows what was ticked, Remove types ``/coordinator off``, and the dialog fits a
 phone. A console error, a page error or a CSP violation fails the test (``test_web_ui.UI``).
@@ -21,7 +21,7 @@ KEYS = ["Quiet", "Boards", "Pins", "Calls", "Budget"]
 
 
 def test_the_coordinator_dialog_names_changes_and_removes_it(ui: UI) -> None:  # noqa: F811
-    """Coordinator… opens a dialog of five checkboxes, all unticked for a new one, each with a hint. Save
+    """Coordinator… opens a dialog of six checkboxes, all unticked for a new one, each with a hint. Save
     sends ``/coordinator codex-1 quiet,pins`` and nothing else; the member row and the panel then say
     coordinator, the
     reopened dialog shows the two ticks and offers Remove; unticking all sends ``none`` (named, no actions);
@@ -84,7 +84,7 @@ def test_the_coordinator_dialog_names_changes_and_removes_it(ui: UI) -> None:  #
 
 
 def test_the_coordinator_dialog_fits_a_phone_and_cancel_sends_nothing(ui: UI) -> None:  # noqa: F811
-    """On a phone the dialog and its five boxes sit inside the screen with no sideways scroll, and Cancel
+    """On a phone the dialog and its six boxes sit inside the screen with no sideways scroll, and Cancel
     sends no command. Fails if the dialog is cut off or Cancel names a coordinator."""
     page = ui.open(**PHONE)
     page.click("#buddy-toggle")
@@ -124,7 +124,7 @@ def test_each_option_row_keeps_its_hint_tight_and_the_rows_evenly_spaced(ui: UI)
     page = ui.open()
     dialog = open_coordinator(page)
     try:
-        for key in ("quiet", "boards", "pins", "calls", "budget"):
+        for key in ("quiet", "boards", "pins", "calls", "budget", "members"):
             label = dialog.locator(f"#app-dialog-coord-{key}-label").bounding_box()
             hint = dialog.locator(f"#app-dialog-coord-{key}-hint").bounding_box()
             assert label is not None and hint is not None
@@ -135,7 +135,7 @@ def test_each_option_row_keeps_its_hint_tight_and_the_rows_evenly_spaced(ui: UI)
             dialog.locator(f"#app-dialog-coord-{k}").evaluate(
                 "e => e.closest('label').getBoundingClientRect()"
             )
-            for k in ("quiet", "boards", "pins", "calls", "budget")
+            for k in ("quiet", "boards", "pins", "calls", "budget", "members")
         ]
         gaps = [round(b["top"] - (a["top"] + a["height"]), 1) for a, b in zip(rows, rows[1:], strict=False)]
         assert max(gaps) - min(gaps) <= 1 and 10 <= gaps[0] <= 14, gaps
@@ -146,13 +146,14 @@ def test_each_option_row_keeps_its_hint_tight_and_the_rows_evenly_spaced(ui: UI)
 
 
 def test_select_all_ticks_clears_and_goes_mixed(ui: UI) -> None:  # noqa: F811
-    """All actions ticks all five boxes, clearing it clears them, ticking two of five makes it mixed, and Save
-    after All actions names all five actions. Fails if it is not a real checkbox, ignores a single box, or
+    """All actions ticks all six boxes, clearing it clears them, ticking two of six makes it mixed, and Save
+    after All actions names all six actions. Fails if it is not a real checkbox, ignores a single box, or
     Save leaves an action out."""
     page = ui.open()
     dialog = open_coordinator(page)
     all_box = dialog.locator("#app-dialog-coord-all")
-    boxes = [dialog.locator(f"#app-dialog-coord-{k}") for k in ("quiet", "boards", "pins", "calls", "budget")]
+    keys = ("quiet", "boards", "pins", "calls", "budget", "members")
+    boxes = [dialog.locator(f"#app-dialog-coord-{k}") for k in keys]
     try:
         expect(all_box).not_to_be_checked()
         assert all_box.evaluate("e => e.indeterminate") is False
@@ -173,7 +174,9 @@ def test_select_all_ticks_clears_and_goes_mixed(ui: UI) -> None:  # noqa: F811
         all_box.check()
         with page.expect_request(is_command) as req:
             dialog.get_by_role("button", name="Save").click()
-        assert req.value.post_data_json == {"text": "/coordinator codex-1 quiet,boards,pins,calls,budget"}
+        assert req.value.post_data_json == {
+            "text": "/coordinator codex-1 quiet,boards,pins,calls,budget,members"
+        }
     finally:
         assert ui.world.web is not None
         ui.world.web.post(
