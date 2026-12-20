@@ -254,9 +254,35 @@ def test_two_servers_bridge(tmp_path: Path) -> None:
             SWITCHBOARD_LABEL_2="second",
             NO_PROXY="127.0.0.1,localhost,switchboard.localhost",
         )
+        wrap = r"""
+import importlib.util, sys, traceback
+spec = importlib.util.spec_from_file_location("two_servers", sys.argv[1])
+mod = importlib.util.module_from_spec(spec); sys.modules["two_servers"] = mod; spec.loader.exec_module(mod)
+orig = mod.Bridge._list
+async def _list(up):
+    try:
+        return await orig(up)
+    except BaseException as e:
+        print("DIAG bridge _list", up.name, repr(e), "ctx", repr(e.__context__), file=sys.stderr, flush=True)
+        if e.__context__ is not None:
+            traceback.print_exception(e.__context__, file=sys.stderr)
+        raise
+mod.Bridge._list = staticmethod(_list)
+orig_post = mod.Upstream._post
+async def _post(self, body, read_s):
+    try:
+        return await orig_post(self, body, read_s)
+    except BaseException as e:
+        print("DIAG bridge _post", self.name, body.get("method"), repr(e), "ctx", repr(e.__context__), file=sys.stderr, flush=True)
+        raise
+mod.Upstream._post = _post
+mod.main()
+"""
+        errlog = open(tmp_path / "bridge.err", "wb")  # noqa: SIM115
         bridge = subprocess.Popen(
-            [sys.executable, str(BRIDGE)],
+            [sys.executable, "-c", wrap, str(BRIDGE)],
             stdin=subprocess.PIPE,
+            stderr=errlog,
             stdout=subprocess.PIPE,
             bufsize=0,
             env=env,
@@ -350,6 +376,8 @@ show("inside", asyncio.run(inside()))
             print("DIAG probe", label, got.returncode, out[:3000])
         listed = ask("tools/list", {})
         print("DIAG tools/list", json.dumps(listed)[:600])
+        errlog.flush()
+        print("DIAG bridge stderr", (tmp_path / "bridge.err").read_text("utf-8", "replace")[:4000])
         names = {t["name"] for t in listed["result"]["tools"]}  # type: ignore[index]
         assert {"join", "say", "second_join", "second_say"} <= names
 
