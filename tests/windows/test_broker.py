@@ -6,6 +6,7 @@ Run with --confcutdir=tests/windows to exclude the Unix process fixtures.
 
 from __future__ import annotations
 
+import json
 import os
 import queue
 import signal
@@ -158,3 +159,146 @@ def test_no_socket(capsys: pytest.CaptureFixture[str]) -> None:
     assert "--foreground" in capsys.readouterr().err
     assert main(["stop"]) != 0
     assert "Ctrl+C" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------- the two-servers bridge (#1178, §49.19)
+BRIDGE = Path(__file__).resolve().parents[2] / "plugins" / "codex" / "bin" / "two-servers.py"
+THREAD = "00000000-0000-4000-8000-0000000000a1"
+
+
+class Foreground:
+    """A foreground broker on native Windows, signed in as its owner over the web API."""
+
+    def __init__(self, home: Path) -> None:
+        self.proc = subprocess.Popen(
+            [
+                sys.executable,
+                "-m",
+                "switchboard",
+                "start",
+                "--foreground",
+                "--port",
+                "0",
+                "--home",
+                str(home),
+            ],
+            stdout=subprocess.PIPE,
+            bufsize=0,
+            env=child_env(),
+            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
+        )
+        self.out, self.reader = lines_of(self.proc)
+        assert "broker pid" in next_line(self.out)
+        link = urlsplit(next_line(self.out).strip())
+        self.origin = f"http://{link.netloc}"
+        self.client = httpx.Client(
+            base_url=f"http://127.0.0.1:{link.port}",
+            headers={"Host": link.netloc},
+            trust_env=False,
+            timeout=30.0,
+        )
+        assert self.client.get("/login?" + link.query).status_code == 303
+        self.write = {"Origin": self.origin, "X-Switchboard": "1"}
+
+    def token(self) -> str:
+        r = self.client.post("/api/agent-tokens", json={"device": "laptop"}, headers=self.write)
+        assert r.status_code == 200, r.text
+        return str(r.json()["token"])
+
+    def room(self, name: str) -> str:
+        r = self.client.post("/api/rooms", json={"name": name}, headers=self.write)
+        assert r.status_code == 200, r.text
+        return str(r.json()["room"]["slug"])
+
+    def say(self, slug: str, text: str) -> None:
+        r = self.client.post(f"/api/rooms/{slug}/say", json={"text": text}, headers=self.write)
+        assert r.status_code == 200, r.text
+
+    def stop(self) -> None:
+        self.client.close()
+        try:
+            if self.proc.poll() is None:
+                self.proc.send_signal(signal.CTRL_BREAK_EVENT)
+                self.proc.wait(timeout=20)
+        finally:
+            end(self.proc, self.reader)
+
+
+def test_two_servers_bridge(tmp_path: Path) -> None:
+    """Two foreground brokers and the bridge on native Windows: ``initialize`` and ``tools/list`` give both
+    sets of tool names, and a message waiting on the second server comes back from the Stop, labelled.
+    Fails if the bridge needs a POSIX module (``select`` on a pipe), can't start there, or can't reach a
+    broker on Windows. It reads the child's pipe through a thread, as ``lines_of`` does."""
+    first, second = Foreground(tmp_path / "one"), Foreground(tmp_path / "two")
+    bridge: subprocess.Popen[bytes] | None = None
+    reader: threading.Thread | None = None
+    try:
+        slug2 = second.room("#reviews")
+        first.room("#reviews")
+        env = child_env()
+        env.update(
+            SWITCHBOARD_URL=first.origin,
+            SWITCHBOARD_AGENT_TOKEN=first.token(),
+            SWITCHBOARD_URL_2=second.origin,
+            SWITCHBOARD_AGENT_TOKEN_2=second.token(),
+            SWITCHBOARD_LABEL="first",
+            SWITCHBOARD_LABEL_2="second",
+            NO_PROXY="127.0.0.1,localhost,switchboard.localhost",
+        )
+        bridge = subprocess.Popen(
+            [sys.executable, str(BRIDGE)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            bufsize=0,
+            env=env,
+            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
+        )
+        lines, reader = lines_of(bridge)
+        assert bridge.stdin is not None
+        ids = iter(range(1, 100))
+
+        def ask(method: str, params: dict[str, object]) -> dict[str, object]:
+            rid = next(ids)
+            msg = {"jsonrpc": "2.0", "id": rid, "method": method, "params": params}
+            bridge.stdin.write(json.dumps(msg).encode() + b"\n")  # type: ignore[union-attr]
+            while True:
+                got = json.loads(next_line(lines))
+                if got.get("id") == rid:
+                    return got  # type: ignore[no-any-return]
+
+        init = {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "codex-mcp-client"},
+        }
+        assert "result" in ask("initialize", init)
+        names = {t["name"] for t in ask("tools/list", {})["result"]["tools"]}  # type: ignore[index]
+        assert {"join", "say", "second_join", "second_say"} <= names
+
+        def call(tool: str, **arguments: object) -> str:
+            params = {"name": tool, "arguments": arguments, "_meta": {"threadId": THREAD}}
+            return str(ask("tools/call", params)["result"]["content"][0]["text"])  # type: ignore[index]
+
+        call("second_join", room="#reviews", screen_name="codex-1")
+        call("join", room="#reviews", screen_name="codex-1")
+        call("second_read", room="#reviews")
+        second.say(slug2, "@codex-1 hello from the second server")
+        stop = call("hook", session_id=THREAD, event="Stop", wait_s="30")
+        reply = json.loads(stop)
+        assert reply["decision"] == "block" and "[switchboard server: second]" in reply["reason"]
+        assert "hello from the second server" in reply["reason"]
+    finally:
+        try:
+            if bridge is not None and reader is not None:
+                if bridge.poll() is None:
+                    subprocess.run(
+                        ["taskkill", "/T", "/F", "/PID", str(bridge.pid)], capture_output=True, check=False
+                    )
+                bridge.wait(timeout=STARTUP_S)
+                reader.join(timeout=STARTUP_S)
+                for pipe in (bridge.stdin, bridge.stdout):
+                    if pipe is not None:
+                        pipe.close()
+        finally:
+            for b in (first, second):
+                b.stop()

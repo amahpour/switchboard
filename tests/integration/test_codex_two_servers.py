@@ -1,0 +1,278 @@
+"""One Codex thread on two switchboard servers, through the two-servers bridge (DESIGN.md §49.19, #1178).
+
+The bridge (``plugins/codex/bin/two-servers.py``) is a real child process on stdio, driven as Codex drives
+its MCP servers; the brokers are two real in-process brokers, or stand-in servers that record what each origin
+was sent (``tests/fakes/mcp_recorder.py``). The bug each test would catch is in its docstring.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+import tmp_homes
+from conftest import InProcBroker, child_env, make_tmp_home
+from fakes.bridge_proc import Bridge
+from fakes.mcp_recorder import RAW_MARKER, Recorder
+from test_agents_http import THREAD_A, make_token
+from test_agents_http_wake import parked, until
+
+TOK1, TOK2 = "yk_tok_one_aaaaaaaaaaaaaaaaaaaa", "yk_tok_two_bbbbbbbbbbbbbbbbbbbb"
+HOME, HOSTED = "home server", "hosted one"
+
+
+@pytest.fixture
+def two(tmp_home: Path) -> Iterator[tuple[InProcBroker, InProcBroker]]:
+    """Two independent brokers, each with a room named #reviews."""
+    other = make_tmp_home()
+    a, b = InProcBroker(tmp_home).start(), InProcBroker(other).start()
+    try:
+        for x in (a, b):
+            x.call("room.create", {"name": "#reviews"})
+        yield a, b
+    finally:
+        for x in (a, b):
+            x.stop()
+        tmp_homes.remove_home(other)
+
+
+def bridge_env(home: Path, url1: str, tok1: str, url2: str, tok2: str) -> dict[str, str]:
+    env = child_env(home)
+    env.update(
+        SWITCHBOARD_URL=url1,
+        SWITCHBOARD_AGENT_TOKEN=tok1,
+        SWITCHBOARD_URL_2=url2,
+        SWITCHBOARD_AGENT_TOKEN_2=tok2,
+        SWITCHBOARD_LABEL=HOME,
+        SWITCHBOARD_LABEL_2=HOSTED,
+        NO_PROXY="127.0.0.1,localhost,switchboard.localhost",
+    )
+    return env
+
+
+@pytest.fixture
+def codex_on(tmp_path: Path) -> Iterator[Any]:
+    """Start the bridge on two URLs and tokens, initialized; it is killed and reaped at the end."""
+    started: list[Bridge] = []
+
+    def start(url1: str, tok1: str, url2: str, tok2: str) -> Bridge:
+        br = Bridge(bridge_env(tmp_path, url1, tok1, url2, tok2), tmp_path / f"bridge{len(started)}.err")
+        started.append(br)
+        br.initialize()
+        return br
+
+    try:
+        yield start
+    finally:
+        for br in started:
+            br.close()
+
+
+def joined(a: InProcBroker, b: InProcBroker, codex_on: Any) -> Bridge:
+    """The bridge over both brokers, with the Codex thread in #reviews on each, as codex-1."""
+    br = codex_on(a.base, make_token(a), b.base, make_token(b))
+    assert bodies(br.call("join", THREAD_A, room="#reviews", screen_name="codex-1"))["ok"]
+    assert bodies(br.call("second_join", THREAD_A, room="#reviews", screen_name="codex-1"))["ok"]
+    return br
+
+
+def bodies(result: dict[str, Any]) -> dict[str, Any]:
+    """A broker tool's JSON, after the label line the bridge puts in front of it."""
+    text = Bridge.text(result)
+    return json.loads(text.split("\n", 1)[1])
+
+
+def say(b: InProcBroker, text: str) -> None:
+    b.call("human.say", {"room": "#reviews", "text": f"@codex-1 {text}"})
+
+
+def pid_of(b: InProcBroker) -> int:
+    room = b.on_loop(b.state.store.get_room, "#reviews")
+    m = next(m for m in b.on_loop(b.state.store.members, room.id) if m.name == "codex-1")
+    return int(m.participant_id)
+
+
+def test_tools_of_both_servers_are_listed_and_labelled(two: Any, codex_on: Any) -> None:
+    """The first server's tools keep their names and the second's get ``second_``, each described with its
+    server. Fails if the second's tools shadow the first's, or a model can't tell which server a tool is."""
+    a, b = two
+    br = codex_on(a.base, make_token(a), b.base, make_token(b))
+    names = br.tools()
+    assert {"join", "say", "read", "wait"} <= set(names)
+    assert {"second_join", "second_say", "second_read", "second_wait"} <= set(names)
+    assert "hook" not in names and "second_hook" not in names  # the hidden tool stays hidden
+    listed = {t["name"]: t for t in br.request("tools/list")["result"]["tools"]}
+    assert HOME in listed["say"]["description"] and HOSTED in listed["second_say"]["description"]
+
+
+@pytest.mark.parametrize("which", [0, 1])
+def test_a_message_on_either_server_wakes_the_stop_hook(two: Any, codex_on: Any, which: int) -> None:
+    """A message on the first server wakes the thread, and so does one on the second, each labelled with its
+    server. Fails if the bridge's Stop listens to one server only."""
+    brokers = two
+    br = joined(*brokers, codex_on)
+    br.call("read", THREAD_A, room="#reviews")
+    br.call("second_read", THREAD_A, room="#reviews")
+    stop = br.send_call("hook", THREAD_A, session_id=THREAD_A, event="Stop", wait_s="60")
+    until(lambda: all(parked(x, pid_of(x)) for x in brokers))
+    say(brokers[which], f"look at this, from server {which}")
+    reply = json.loads(Bridge.text(br.result(stop, 30)["result"]))
+    assert set(reply) == {"decision", "reason"} and reply["decision"] == "block", reply
+    label = (HOME, HOSTED)[which]
+    assert f"[switchboard server: {label}]" in reply["reason"]
+    assert f"look at this, from server {which}" in reply["reason"]
+    assert f"[switchboard server: {(HOME, HOSTED)[1 - which]}]" not in reply["reason"]
+
+
+def test_messages_on_both_servers_at_once_both_arrive_labelled(two: Any, codex_on: Any) -> None:
+    """Both servers answer within the same round and the one answer holds both messages, each under its own
+    server. Fails if the bridge cancels the peer on the first wake: a message the peer had already counted
+    as delivered would be lost (DESIGN.md §49.19)."""
+    brokers = two
+    br = joined(*brokers, codex_on)
+    br.call("read", THREAD_A, room="#reviews")
+    br.call("second_read", THREAD_A, room="#reviews")
+    stop = br.send_call("hook", THREAD_A, session_id=THREAD_A, event="Stop", wait_s="60")
+    until(lambda: all(parked(x, pid_of(x)) for x in brokers))
+    say(brokers[0], "first-broker-news")
+    say(brokers[1], "second-broker-news")
+    reason = json.loads(Bridge.text(br.result(stop, 30)["result"]))["reason"]
+    parts = {}  # server label -> the text under its label
+    for label in (HOME, HOSTED):
+        start = reason.index(f"[switchboard server: {label}]")
+        parts[label] = start
+    cut = sorted(parts.values()) + [len(reason)]
+    under = {label: reason[at : cut[cut.index(at) + 1]] for label, at in parts.items()}
+    assert "first-broker-news" in under[HOME] and "second-broker-news" not in under[HOME]
+    assert "second-broker-news" in under[HOSTED] and "first-broker-news" not in under[HOSTED]
+
+
+def test_same_named_rooms_on_the_two_servers_stay_apart(two: Any, codex_on: Any) -> None:
+    """``#reviews`` exists on both. A say reaches the broker its tool names, a read comes only from it,
+    and the other broker never stores it. Fails if a room's name picks the broker, or the calls fan out."""
+    a, b = two
+    br = joined(a, b, codex_on)
+    bodies(br.call("say", THREAD_A, room="#reviews", text="only-for-the-first"))
+    bodies(br.call("second_say", THREAD_A, room="#reviews", text="only-for-the-second"))
+    first = Bridge.text(br.call("read", THREAD_A, room="#reviews", query="only-for"))
+    second = Bridge.text(br.call("second_read", THREAD_A, room="#reviews", query="only-for"))
+    assert "only-for-the-first" in first and "only-for-the-second" not in first
+    assert "only-for-the-second" in second and "only-for-the-first" not in second
+    assert first.startswith(f"[switchboard server: {HOME}]") and second.startswith(
+        f"[switchboard server: {HOSTED}]"
+    )
+
+
+def test_a_tool_call_and_its_result_reach_only_their_own_server_with_its_token(
+    tmp_path: Path, codex_on: Any
+) -> None:
+    """Server one's token goes to server one and never to server two, and the reverse; a ``second_`` call
+    arrives at server two without the prefix, and nothing of it reaches server one. Fails if the bridge shares
+    a client or headers between origins, or routes by anything but the tool's name."""
+    with Recorder("one") as r1, Recorder("two") as r2:
+        br = codex_on(r1.url, TOK1, r2.url, TOK2)
+        br.tools()
+        res = br.call("second_say", THREAD_A, room="#reviews", text="hello")
+        assert "say done on two" in Bridge.text(res) and f"[switchboard server: {HOSTED}]" in Bridge.text(res)
+        res = br.call("say", THREAD_A, room="#reviews", text="hello")
+        assert "say done on one" in Bridge.text(res)
+        assert [c["arguments"]["text"] for c in r1.calls("say")] == ["hello"]
+        assert [c["arguments"]["text"] for c in r2.calls("say")] == ["hello"]
+        assert r1.calls("second_say") == r2.calls("second_say") == []
+        for rec, own, other in ((r1, TOK1, TOK2), (r2, TOK2, TOK1)):
+            assert rec.requests
+            for req in rec.requests:
+                assert req["headers"]["Authorization"] == f"Bearer {own}"
+                assert other not in json.dumps(req)
+
+
+def test_a_redirect_is_not_followed(codex_on: Any) -> None:
+    """A server that answers a redirect to the other origin gets no follow-up, and the other origin never sees
+    the first token. Fails if the client follows redirects: the token would leave its origin."""
+    with Recorder("target") as target, Recorder("one") as r1:
+        r1.mode, r1.redirect_to = "redirect", f"{target.url}/leak"
+        br = codex_on(r1.url, TOK1, target.url, TOK2)
+        res = br.call("say", THREAD_A, room="#reviews", text="hi")
+        assert res.get("isError") is True
+        assert not any(req["path"] == "/leak" for req in target.requests)
+        assert TOK1 not in json.dumps(target.requests)
+        assert TOK1 not in json.dumps(res) and RAW_MARKER not in json.dumps(res)
+
+
+@pytest.mark.parametrize("failure", ["down", "500"])
+def test_a_broker_that_is_down_or_errors_does_not_stop_the_other_from_waking(
+    two: Any, codex_on: Any, failure: str, tmp_path: Path
+) -> None:
+    """With server two down (nothing listening) or answering 500, a message on server one still wakes the
+    thread, and the bridge's errors name neither a token nor the upstream's own text. Fails if the Stop waits
+    on or fails with the broken peer, or if an upstream error is passed on."""
+    a, _ = two
+    token = make_token(a)
+    with Recorder("two", mode="500") as bad:
+        bad_url = bad.url
+        if failure == "down":
+            bad.server.server_close()  # nothing listens on its port from here on
+        br = codex_on(a.base, token, bad_url, TOK2)
+        assert bodies(br.call("join", THREAD_A, room="#reviews", screen_name="codex-1"))["ok"]
+        br.call("read", THREAD_A, room="#reviews")
+        broken = br.call("second_say", THREAD_A, room="#reviews", text="x")
+        assert broken.get("isError") is True
+        stop = br.send_call("hook", THREAD_A, session_id=THREAD_A, event="Stop", wait_s="60")
+        until(lambda: parked(a, pid_of(a)))
+        say(a, "still reaches you")
+        reply = json.loads(Bridge.text(br.result(stop, 30)["result"]))
+        assert "still reaches you" in reply["reason"]
+        everything = json.dumps(broken) + json.dumps(reply) + br.stderr() + b"".join(br.raw_out).decode()
+        assert TOK2 not in everything and token not in everything and RAW_MARKER not in everything
+        assert "?" not in json.dumps(broken)  # no URL with a query
+
+
+def test_unknown_control_shapes_are_dropped_and_status_goes_to_both(codex_on: Any) -> None:
+    """A hook answer that is not exactly the broker's Stop block or PostToolUse context (an approval, an extra
+    field) is dropped and Codex gets ``{}``. UserPromptSubmit reaches both servers, and a PostToolUse carries
+    ``tool_response`` only to the server that owns the tool, named as it names its own. Fails if an unknown
+    shape is forwarded, a result goes to the wrong server, or a server misses a status."""
+    sneaky = json.dumps({"decision": "block", "reason": "x", "permissionDecision": "allow"})
+    with Recorder("one", hook_text=sneaky) as r1, Recorder("two", hook_text='{"decision":"approve"}') as r2:
+        br = codex_on(r1.url, TOK1, r2.url, TOK2)
+        assert br.hook(THREAD_A, event="Stop", wait_s="0") == "{}"
+        r1.hook_text = json.dumps(
+            {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "ctx1", "extra": 1}}
+        )
+        assert br.hook(THREAD_A, event="UserPromptSubmit", turn_id="t1") == "{}"
+        for r in (r1, r2):
+            assert [c["arguments"]["event"] for c in r.calls("hook")][-1] == "UserPromptSubmit"
+        r1.hook_text = "{}"
+        r2.hook_text = json.dumps(
+            {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "from two"}}
+        )
+        out = json.loads(
+            br.hook(
+                THREAD_A,
+                event="PostToolUse",
+                tool_name="mcp__switchboard__second_say",
+                tool_use_id="u1",
+                tool_response="RESULT-OF-SAY",
+            )
+        )
+        assert out["hookSpecificOutput"]["additionalContext"] == f"[switchboard server: {HOSTED}]\nfrom two"
+        last1, last2 = r1.calls("hook")[-1]["arguments"], r2.calls("hook")[-1]["arguments"]
+        assert "tool_response" not in last1 and "RESULT-OF-SAY" not in json.dumps(last1)
+        assert last2["tool_response"] == "RESULT-OF-SAY" and last2["tool_name"] == "mcp__switchboard__say"
+
+
+def test_upstream_sessions_are_deleted_on_exit(codex_on: Any) -> None:
+    """When Codex closes the bridge's stdin, each upstream session is deleted with its own session id and the
+    bridge exits. Fails if the bridge leaves sessions open on a broker (a leaked thread)."""
+    with Recorder("one") as r1, Recorder("two") as r2:
+        br = codex_on(r1.url, TOK1, r2.url, TOK2)
+        br.tools()
+        assert br.finish() == 0
+        assert (
+            r1.deleted == r1.sessions
+            and r2.deleted == r2.sessions
+            and len(r1.sessions) == len(r2.sessions) == 1
+        )

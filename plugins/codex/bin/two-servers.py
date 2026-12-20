@@ -1,0 +1,641 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.13"
+# dependencies = ["httpx>=0.27"]
+# ///
+"""Wake one Codex thread from two switchboard servers (docs/DESIGN.md §49.19, #1178).
+
+An optional local stdio MCP server. Codex runs it as its ``switchboard`` server (``uv run --script
+<this file>``), so the plugin's hooks reach it unchanged. It opens two independent MCP sessions over
+HTTPS, one to ``SWITCHBOARD_URL`` with ``SWITCHBOARD_AGENT_TOKEN`` and one to ``SWITCHBOARD_URL_2`` with
+``SWITCHBOARD_AGENT_TOKEN_2``, and nothing else of switchboard changes: the brokers don't know it exists.
+
+* Tools: the first server's keep their names, the second's get the prefix ``second_``. A call goes to
+  the one broker it names and its result comes back from that broker alone, labelled with it.
+* Hooks: ``UserPromptSubmit`` and ``PostToolUse`` go to both; only the broker that owns a tool gets its
+  ``tool_response``. ``Stop`` is paired short requests to both (``STOP_WAIT_S`` each), both drained and
+  their messages combined, labelled, into the one answer; nothing yet asks both again. A broker that is
+  down, errors or times out never keeps the other from waking the thread. A tool call is never replayed.
+* Security: a client per origin, no redirects, each token sent only to its own origin, https only (and
+  http for loopback names), generic errors, and both upstream sessions deleted on exit.
+
+It runs on native Windows and POSIX: stdin is read by a thread, never ``select`` on a pipe.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import os
+import re
+import sys
+import threading
+from dataclasses import dataclass, field
+from typing import Any
+from urllib.parse import urlsplit
+
+import httpx
+
+PROTOCOL = "2025-06-18"
+SUPPORTED = ("2025-06-18", "2025-03-26", "2024-11-05")
+SECOND = "second_"
+HOOK = "hook"
+STOP_WAIT_S = 10.0  # each Stop request's wait_s: the broker parks that less its 5 s margin (agent_http)
+GRACE_S = 8.0  # how long the other side of a Stop round may take once one has woken the thread
+STOP_READ_S = 25.0  # a Stop request that has not answered by now counts as failed
+STATUS_S = 1.8  # a status hook with no result: Codex gives the second PostToolUse group 2 s
+CONTEXT_S = 8.0  # a hook that may carry context: Codex gives it 10 s
+CONNECT_S = 3.0
+TOOL_READ_S = 86400.0  # Codex's own tool_timeout_sec is the limit of a tool call
+BACKOFF_MAX_S = 10.0
+LABEL_MAX = 40
+TEXT_MAX = 200_000
+HOOK_FIELDS = (
+    "event",
+    "session_id",
+    "turn_id",
+    "prompt_id",
+    "tool_name",
+    "tool_use_id",
+    "permission_mode",
+    "model",
+    "source",
+    "reason",
+    "stop_hook_active",
+    "tool_response",
+    "wait_s",
+)
+HOOK_EVENTS = ("UserPromptSubmit", "PostToolUse", "Stop")
+OWN_TOOL = re.compile(r"mcp__switchboard__(.+)")
+LOOPBACK = re.compile(r"(localhost|127\.0\.0\.1|[a-z0-9-]+(\.[a-z0-9-]+)*\.localhost)")
+GENERIC_DOWN = "switchboard server {label} could not be reached"
+GENERIC_ERR = "switchboard server {label} returned an error"
+
+
+class Unavailable(Exception):
+    """A broker that could not answer: down, an error status, a timeout or an answer that makes no sense.
+    Its text is generic by construction: nothing of the upstream's own answer is ever put in it."""
+
+
+def origin_label(url: str) -> str:
+    """``host[:port]`` of a URL: what names a server when no label is set. Never a path, query or token."""
+    parts = urlsplit(url)
+    return parts.netloc.rsplit("@", 1)[-1]
+
+
+def clean_label(text: str) -> str:
+    """A label a person wrote: printable ASCII, cut to ``LABEL_MAX``."""
+    return "".join(c for c in text if " " <= c <= "~").strip()[:LABEL_MAX]
+
+
+def server_url(raw: str) -> str:
+    """The ``/mcp`` URL for a configured address, or ValueError (with no part of ``raw`` in it).
+
+    https only; http for ``localhost``, 127.0.0.1 and ``*.localhost`` (tests, a desktop broker).
+    No credentials, query or fragment in the address; the path is empty or ``/mcp``."""
+    parts = urlsplit(raw.strip())
+    try:
+        host = parts.hostname
+        parts.port  # noqa: B018 (a bad port raises here)
+    except ValueError:
+        raise ValueError("not a valid address") from None
+    if parts.scheme not in ("https", "http") or not host:
+        raise ValueError("must be an https:// address")
+    if parts.scheme == "http" and not LOOPBACK.fullmatch(host.lower()):
+        raise ValueError("http is only for localhost")
+    if parts.username or parts.password or parts.query or parts.fragment:
+        raise ValueError("must have no credentials, query or fragment")
+    if parts.path not in ("", "/", "/mcp"):
+        raise ValueError("the path must be empty or /mcp")
+    return f"{parts.scheme}://{parts.netloc}/mcp"
+
+
+def parse_body(r: httpx.Response) -> dict[str, Any]:
+    """The JSON-RPC message of an answer: the JSON body, or the last data line of its SSE stream."""
+    if r.headers.get("content-type", "").startswith("application/json"):
+        msg = r.json()
+    else:
+        data = [ln[5:].strip() for ln in r.text.splitlines() if ln.startswith("data:")]
+        if not data:
+            raise ValueError("no message")
+        msg = json.loads(data[-1])
+    if not isinstance(msg, dict):
+        raise ValueError("not a message")
+    return msg
+
+
+class Upstream:
+    """One broker: an httpx client of its own origin and one MCP session on it."""
+
+    def __init__(self, name: str, url: str, token: str, label: str):
+        self.name = name  # "primary" | "second", for the bridge's own logic only
+        self.url = url
+        self.label = label
+        # A client per origin: it never follows a redirect, and the token is one of its own headers, so no
+        # request to another origin carries it.
+        self.http = httpx.AsyncClient(
+            headers={"Authorization": f"Bearer {token}", "Accept": "application/json, text/event-stream"},
+            follow_redirects=False,
+            timeout=httpx.Timeout(30.0, connect=CONNECT_S),
+        )
+        self.session: str | None = None
+        self.client_info: dict[str, Any] = {"name": "codex-mcp-client", "version": "0"}
+        self.ids = 0
+        self.lock = asyncio.Lock()
+        self.failures = 0
+        self.tools: list[dict[str, Any]] | None = None
+
+    def _headers(self) -> dict[str, str]:
+        h = {"Content-Type": "application/json", "MCP-Protocol-Version": PROTOCOL}
+        h["User-Agent"] = (
+            f"{self.client_info.get('name', 'codex-mcp-client')}/{self.client_info.get('version', '0')}"
+        )
+        if self.session:
+            h["Mcp-Session-Id"] = self.session
+        return h
+
+    async def _post(self, body: dict[str, Any], read_s: float) -> httpx.Response:
+        try:
+            r = await self.http.post(
+                self.url,
+                json=body,
+                headers=self._headers(),
+                timeout=httpx.Timeout(read_s, connect=CONNECT_S),
+            )
+        except httpx.HTTPError:
+            raise Unavailable(GENERIC_DOWN.format(label=self.label)) from None
+        return r
+
+    async def ensure(self) -> None:
+        """Open the session when there is none (the first call, or the broker lost it)."""
+        if self.session is not None:
+            return
+        async with self.lock:
+            if self.session is not None:
+                return
+            body = {
+                "jsonrpc": "2.0",
+                "id": self._next_id(),
+                "method": "initialize",
+                "params": {"protocolVersion": PROTOCOL, "capabilities": {}, "clientInfo": self.client_info},
+            }
+            r = await self._post(body, 15.0)
+            sid = r.headers.get("mcp-session-id")
+            try:
+                ok = r.status_code == 200 and "result" in parse_body(r) and bool(sid)
+            except (ValueError, KeyError):
+                ok = False
+            if not ok or sid is None:
+                raise Unavailable(GENERIC_ERR.format(label=self.label))
+            self.session = sid
+            done = {"jsonrpc": "2.0", "method": "notifications/initialized"}
+            try:
+                await self._post(done, 10.0)
+            except Unavailable:
+                self.session = None
+                raise
+
+    def _next_id(self) -> int:
+        self.ids += 1
+        return self.ids
+
+    async def request(self, method: str, params: dict[str, Any], read_s: float) -> dict[str, Any]:
+        """One JSON-RPC request; its ``result``. A failure is Unavailable and the call is never replayed:
+        a lost session is dropped, so the next request opens a new one."""
+        await self.ensure()
+        body = {"jsonrpc": "2.0", "id": self._next_id(), "method": method, "params": params}
+        r = await self._post(body, read_s)
+        if r.status_code == 404:
+            self.session = None  # the broker forgot the session (a restart): the next call opens one
+            raise Unavailable(GENERIC_ERR.format(label=self.label))
+        if r.status_code != 200:
+            raise Unavailable(GENERIC_ERR.format(label=self.label))
+        try:
+            msg = parse_body(r)
+        except (ValueError, KeyError):
+            raise Unavailable(GENERIC_ERR.format(label=self.label)) from None
+        result = msg.get("result")
+        if not isinstance(result, dict):
+            raise Unavailable(GENERIC_ERR.format(label=self.label))
+        return result
+
+    async def close(self) -> None:
+        """Delete the session (the graceful exit of an MCP client), then drop the client."""
+        sid, self.session = self.session, None
+        if sid is not None:
+            with contextlib.suppress(Exception):
+                await self.http.delete(
+                    self.url,
+                    headers={"Mcp-Session-Id": sid, "MCP-Protocol-Version": PROTOCOL},
+                    timeout=httpx.Timeout(5.0, connect=CONNECT_S),
+                )
+        with contextlib.suppress(Exception):
+            await self.http.aclose()
+
+
+def text_of(result: dict[str, Any]) -> str | None:
+    """The first text block of a tool result."""
+    for block in result.get("content") or []:
+        if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str):
+            return block["text"]
+    return None
+
+
+def block_reason(text: str | None) -> str | None:
+    """The follow-up of a Stop answer: only exactly ``{"decision": "block", "reason": str}`` (hook_replies).
+    Anything else, including an unknown shape, is nothing: it is never forwarded."""
+    try:
+        out = json.loads(text or "")
+    except ValueError:
+        return None
+    if isinstance(out, dict) and set(out) == {"decision", "reason"} and out["decision"] == "block":
+        reason = out["reason"]
+        if isinstance(reason, str) and reason:
+            return reason[:TEXT_MAX]
+    return None
+
+
+def context_of(text: str | None, event: str) -> str | None:
+    """The context of a PostToolUse answer: only exactly the one shape the broker's table has."""
+    try:
+        out = json.loads(text or "")
+    except ValueError:
+        return None
+    if not isinstance(out, dict) or set(out) != {"hookSpecificOutput"}:
+        return None
+    inner = out["hookSpecificOutput"]
+    if not isinstance(inner, dict) or set(inner) != {"hookEventName", "additionalContext"}:
+        return None
+    ctx = inner["additionalContext"]
+    if inner["hookEventName"] == event and isinstance(ctx, str) and ctx:
+        return ctx[:TEXT_MAX]
+    return None
+
+
+@dataclass
+class Bridge:
+    primary: Upstream
+    second: Upstream
+    out: Any = None
+    pending: dict[Any, asyncio.Task[Any]] = field(default_factory=dict)
+    write_lock: threading.Lock = field(default_factory=threading.Lock)
+    closing: bool = False
+
+    # ------------------------------------------------------------------ wire
+    def send(self, msg: dict[str, Any]) -> None:
+        line = json.dumps({"jsonrpc": "2.0", **msg}, separators=(",", ":")).encode() + b"\n"
+        with self.write_lock:
+            try:
+                self.out.write(line)
+                self.out.flush()
+            except (OSError, ValueError):
+                self.closing = True  # Codex went away
+
+    def reply(self, rid: Any, result: dict[str, Any]) -> None:
+        self.send({"id": rid, "result": result})
+
+    def fail(self, rid: Any, code: int, message: str) -> None:
+        self.send({"id": rid, "error": {"code": code, "message": message}})
+
+    # -------------------------------------------------------------- dispatch
+    async def handle(self, msg: dict[str, Any]) -> None:
+        method, rid = msg.get("method"), msg.get("id")
+        params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+        if method is None:
+            return  # an answer to a request we never make
+        if rid is None:
+            if method == "notifications/cancelled":
+                task = self.pending.get(params.get("requestId"))
+                if task is not None:
+                    task.cancel()
+            return
+        if method == "initialize":
+            self.on_initialize(rid, params)
+        elif method == "ping":
+            self.reply(rid, {})
+        elif method in ("tools/list", "tools/call"):
+            task = asyncio.get_running_loop().create_task(self.run(method, rid, params))
+            self.pending[rid] = task
+            task.add_done_callback(lambda _t, r=rid: self.pending.pop(r, None))
+        else:
+            self.fail(rid, -32601, "method not found")
+
+    def on_initialize(self, rid: Any, params: dict[str, Any]) -> None:
+        info = params.get("clientInfo")
+        if isinstance(info, dict) and isinstance(info.get("name"), str):
+            keep = {
+                k: str(info[k])[:64] for k in ("name", "title", "version") if isinstance(info.get(k), str)
+            }
+            for up in (self.primary, self.second):
+                up.client_info = keep
+        want = params.get("protocolVersion")
+        self.reply(
+            rid,
+            {
+                "protocolVersion": want if want in SUPPORTED else PROTOCOL,
+                "capabilities": {"tools": {"listChanged": False}},
+                "serverInfo": {"name": "switchboard-two-servers", "version": "1"},
+            },
+        )
+
+    async def run(self, method: str, rid: Any, params: dict[str, Any]) -> None:
+        try:
+            if method == "tools/list":
+                result = await self.tools_list()
+            else:
+                result = await self.tools_call(params)
+            self.reply(rid, result)
+        except asyncio.CancelledError:
+            raise
+        except Unavailable as e:
+            self.reply(rid, {"isError": True, "content": [{"type": "text", "text": str(e)}]})
+        except Exception:  # a bug here must not end the bridge, nor show Codex a traceback
+            self.reply(rid, {"isError": True, "content": [{"type": "text", "text": "the bridge failed"}]})
+
+    # ----------------------------------------------------------------- tools
+    async def tools_list(self) -> dict[str, Any]:
+        res = await asyncio.gather(
+            *(self._list(u) for u in (self.primary, self.second)), return_exceptions=True
+        )
+        for up, got in zip((self.primary, self.second), res, strict=True):
+            if isinstance(got, list):
+                up.tools = got
+        if self.primary.tools is None and self.second.tools is None:
+            raise Unavailable("no switchboard server could be reached")
+        # one server down at the start: the same major version has the same tools, so name them from the other
+        a = self.primary.tools if self.primary.tools is not None else self.second.tools
+        b = self.second.tools if self.second.tools is not None else self.primary.tools
+        assert a is not None and b is not None
+        tools = [self._described(t, self.primary, "") for t in a]
+        tools += [self._described(t, self.second, SECOND) for t in b]
+        return {"tools": tools}
+
+    @staticmethod
+    async def _list(up: Upstream) -> list[dict[str, Any]]:
+        result = await up.request("tools/list", {}, 15.0)
+        tools = result.get("tools")
+        if not isinstance(tools, list):
+            raise Unavailable(GENERIC_ERR.format(label=up.label))
+        return [
+            t for t in tools if isinstance(t, dict) and isinstance(t.get("name"), str) and t["name"] != HOOK
+        ]
+
+    @staticmethod
+    def _described(tool: dict[str, Any], up: Upstream, prefix: str) -> dict[str, Any]:
+        t = dict(tool)
+        t["name"] = prefix + str(tool["name"])
+        desc = str(tool.get("description") or "")
+        t["description"] = f"[switchboard server: {up.label}] {desc}"[:8000]
+        return t
+
+    def owner(self, name: str) -> tuple[Upstream, str] | None:
+        """The broker a tool name belongs to, and its name there. Known by the listed names when there are
+        any; a name the broker never listed is no tool of either."""
+        if name == HOOK:
+            return None
+        if name.startswith(SECOND):
+            up, real = self.second, name[len(SECOND) :]
+        else:
+            up, real = self.primary, name
+        if not real or (up.tools is not None and real not in {t["name"] for t in up.tools}):
+            return None
+        return up, real
+
+    async def tools_call(self, params: dict[str, Any]) -> dict[str, Any]:
+        name = params.get("name")
+        if not isinstance(name, str):
+            raise Unavailable("a tool call needs a name")
+        if name == HOOK:
+            return await self.hook(params.get("arguments"), params.get("_meta"))
+        if self.primary.tools is None and self.second.tools is None:
+            await self.tools_list()
+        found = self.owner(name)
+        if found is None:
+            raise Unavailable("unknown tool")
+        up, real = found
+        body: dict[str, Any] = {"name": real, "arguments": params.get("arguments") or {}}
+        meta = meta_of(params.get("_meta"))
+        if meta:
+            body["_meta"] = meta
+        result = await up.request("tools/call", body, TOOL_READ_S)
+        return labelled(result, up.label)
+
+    # ----------------------------------------------------------------- hooks
+    async def hook(self, args: Any, meta: Any) -> dict[str, Any]:
+        """A hook Codex ran as a call of the ``hook`` tool. Unknown events are dropped, not forwarded."""
+        fields = {k: v for k, v in (args if isinstance(args, dict) else {}).items() if k in HOOK_FIELDS}
+        event = fields.get("event")
+        if event not in HOOK_EVENTS:
+            return answer("{}")
+        meta = meta_of(meta)
+        if event == "Stop":
+            return answer(await self.stop(fields, meta))
+        return answer(await self.status(str(event), fields, meta))
+
+    def hook_args(self, fields: dict[str, Any], up: Upstream) -> dict[str, Any]:
+        f = dict(fields)
+        name = f.get("tool_name")
+        own = OWN_TOOL.fullmatch(name) if isinstance(name, str) else None
+        if own is not None:
+            # a switchboard tool's name and result go to the broker that owns it, named as it names its own
+            second = own.group(1).startswith(SECOND)
+            if second != (up is self.second):
+                f.pop("tool_response", None)
+                f.pop("tool_name", None)
+                f.pop("tool_use_id", None)
+            elif second:
+                f["tool_name"] = "mcp__switchboard__" + own.group(1)[len(SECOND) :]
+        else:
+            f.pop("tool_response", None)  # no result of a tool that isn't switchboard's goes anywhere
+        return f
+
+    async def _hook_call(
+        self, up: Upstream, fields: dict[str, Any], meta: dict[str, Any], read_s: float
+    ) -> str | None:
+        body: dict[str, Any] = {"name": HOOK, "arguments": self.hook_args(fields, up)}
+        if meta:
+            body["_meta"] = meta
+        result = await up.request("tools/call", body, read_s)
+        return text_of(result)
+
+    async def status(self, event: str, fields: dict[str, Any], meta: dict[str, Any]) -> str:
+        read_s = (
+            CONTEXT_S
+            if (fields.get("tool_response") is not None or event == "UserPromptSubmit")
+            else STATUS_S
+        )
+        ups = (self.primary, self.second)
+        res = await asyncio.gather(
+            *(asyncio.wait_for(self._hook_call(u, fields, meta, read_s), read_s + 1) for u in ups),
+            return_exceptions=True,
+        )
+        parts = []
+        for up, got in zip(ups, res, strict=True):
+            ctx = context_of(got, event) if isinstance(got, str) else None
+            if ctx:
+                parts.append(f"[switchboard server: {up.label}]\n{ctx}")
+        if not parts:
+            return "{}"
+        text = "\n\n".join(parts)
+        return json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}})
+
+    async def stop(self, fields: dict[str, Any], meta: dict[str, Any]) -> str:
+        """Paired short Stop requests, both drained. Nothing from either: ask both again, until the hook's
+        own ``wait_s`` has run out. There is no cancel of the peer on a wake: a broker counts a message
+        delivered when it answers, so a request cut off could lose one it had already handed over."""
+        loop = asyncio.get_running_loop()
+        try:
+            total = float(fields.get("wait_s") or 0)
+        except (TypeError, ValueError):
+            total = 0.0
+        deadline = loop.time() + min(max(total, 0.0), 86400.0)
+        short = dict(fields, wait_s=str(int(STOP_WAIT_S)))
+        while True:
+            parts = await self.stop_round(short, meta)
+            if parts:
+                return json.dumps({"decision": "block", "reason": "\n\n".join(parts)})
+            if loop.time() >= deadline - STOP_WAIT_S:
+                return "{}"
+
+    async def stop_round(self, fields: dict[str, Any], meta: dict[str, Any]) -> list[str]:
+        ups = (self.primary, self.second)
+        woke = asyncio.Event()
+        tasks = [asyncio.create_task(self._leg(u, fields, meta, woke)) for u in ups]
+        try:
+            # Once one side has woken the thread, the other gets GRACE_S to hand over what it was about to:
+            # a healthy peer parks for less than that. One that hangs is left behind, so it can't keep the
+            # healthy one's message from Codex.
+            waker = asyncio.create_task(woke.wait())
+            await asyncio.wait([*tasks, waker], return_when=asyncio.FIRST_COMPLETED)
+            while not all(t.done() for t in tasks):
+                if woke.is_set():
+                    await asyncio.wait(tasks, timeout=GRACE_S)
+                    break
+                await asyncio.wait(
+                    [t for t in tasks if not t.done()] + [waker], return_when=asyncio.FIRST_COMPLETED
+                )
+            waker.cancel()
+        finally:
+            for t in tasks:
+                if not t.done():
+                    t.cancel()
+        results = [t.result() if t.done() and not t.cancelled() else None for t in tasks]
+        return [f"[switchboard server: {u.label}]\n{r}" for u, r in zip(ups, results, strict=True) if r]
+
+    async def _leg(
+        self, up: Upstream, fields: dict[str, Any], meta: dict[str, Any], woke: asyncio.Event
+    ) -> str | None:
+        """One broker's side of a round. A failing broker waits out its back-off before its next try, and
+        only that: the wait ends the moment the other side has woken the thread, with nothing in flight."""
+        if up.failures:
+            delay = min(2.0 ** (up.failures - 1), BACKOFF_MAX_S)
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(woke.wait(), delay)
+            if woke.is_set():
+                return None
+        try:
+            text = await self._hook_call(up, fields, meta, STOP_READ_S)
+        except Exception:  # Unavailable, or anything the answer did to the parser: this broker said nothing
+            up.failures += 1
+            return None
+        up.failures = 0
+        reason = block_reason(text)
+        if reason:
+            woke.set()
+        return reason
+
+    async def close(self) -> None:
+        for t in list(self.pending.values()):
+            t.cancel()
+        await asyncio.gather(self.primary.close(), self.second.close(), return_exceptions=True)
+
+
+def meta_of(meta: Any) -> dict[str, Any]:
+    """A call's ``_meta`` as Codex sent it (the thread it is for), without a progress token."""
+    return {k: v for k, v in meta.items() if k != "progressToken"} if isinstance(meta, dict) else {}
+
+
+def answer(text: str) -> dict[str, Any]:
+    return {"content": [{"type": "text", "text": text}]}
+
+
+def labelled(result: dict[str, Any], label: str) -> dict[str, Any]:
+    """A tool's result, with its broker named in front of its first text block. Only the fields a result
+    has are kept."""
+    out: dict[str, Any] = {}
+    content = []
+    named = False
+    for block in result.get("content") or []:
+        if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str):
+            text = block["text"][:TEXT_MAX]
+            if not named:
+                text, named = f"[switchboard server: {label}]\n{text}", True
+            content.append({"type": "text", "text": text})
+    if not named:
+        content.insert(0, {"type": "text", "text": f"[switchboard server: {label}]"})
+    out["content"] = content
+    if result.get("isError") is True:
+        out["isError"] = True
+    return out
+
+
+def config() -> tuple[Upstream, Upstream]:
+    """The two upstreams from the environment, or SystemExit(2) naming the variable, never its value."""
+    env = os.environ
+    ups = []
+    for n, suffix, name in ((1, "", "primary"), (2, "_2", "second")):
+        url_var, token_var = f"SWITCHBOARD_URL{suffix}", f"SWITCHBOARD_AGENT_TOKEN{suffix}"
+        raw, token = env.get(url_var, ""), env.get(token_var, "")
+        if not raw or not token:
+            sys.exit(f"switchboard two-servers: set {url_var} and {token_var}")
+        try:
+            url = server_url(raw)
+        except ValueError as e:
+            sys.exit(f"switchboard two-servers: {url_var} is not usable: {e}")
+        if not re.fullmatch(r"[\x21-\x7e]{1,4096}", token):
+            sys.exit(f"switchboard two-servers: {token_var} is not a usable token")
+        label = clean_label(env.get(f"SWITCHBOARD_LABEL{suffix}", "")) or f"{n} ({origin_label(url)})"
+        ups.append(Upstream(name, url, token, label))
+    return ups[0], ups[1]
+
+
+async def amain(primary: Upstream, second: Upstream, stdin: Any, stdout: Any) -> None:
+    loop = asyncio.get_running_loop()
+    lines: asyncio.Queue[bytes | None] = asyncio.Queue()
+
+    def pump() -> None:
+        # a thread, not select or a pipe transport: neither works on a Windows pipe
+        try:
+            for line in iter(stdin.readline, b""):
+                loop.call_soon_threadsafe(lines.put_nowait, line)
+        except (OSError, ValueError):
+            pass
+        finally:
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(lines.put_nowait, None)
+
+    threading.Thread(target=pump, daemon=True).start()
+    bridge = Bridge(primary, second, out=stdout)
+    try:
+        while not bridge.closing:
+            line = await lines.get()
+            if line is None:
+                break
+            try:
+                msg = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(msg, dict):
+                await bridge.handle(msg)
+    finally:
+        await bridge.close()
+
+
+def main() -> None:
+    primary, second = config()
+    asyncio.run(amain(primary, second, sys.stdin.buffer, sys.stdout.buffer))
+
+
+if __name__ == "__main__":
+    main()
