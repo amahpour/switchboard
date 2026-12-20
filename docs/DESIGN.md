@@ -1015,6 +1015,7 @@ receipts with its messages. A crash before a queued message posts still loses th
 memory-only entry. The same call can then be retried because it has no stored receipt.
 
 ### 8.5 Loop guard, requeue, watchdog, handled, pause
+- **Interrupted Codex wake (#1187).** A direct prompt can expire a Stop wake before the agent answers it. After a successful Codex post, an explicit `reply_to` also handles that member's pending human target if its earlier offer expired with the full text inline. This happens before collecting unread messages. A stub, cut text, a fresh unread message and other items in the expired batch still need their own delivery.
 - **Hop counter.** `rules.hop_after(room, sender_kind)`:
   - an agent `chat` message: `hop_count += 1`;
   - a human `chat` message (web or CLI): reset to 0;

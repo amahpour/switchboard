@@ -1262,6 +1262,10 @@ class AgentService:
             file_ids=file_ids or (),
             say_key_hash=key_hash,
         )
+        if reply_to is not None and p.harness == "codex":
+            # A direct prompt can expire a Stop wake before the reply. Settle just its target
+            # after posting and before say() gathers unread messages (DESIGN.md section 8.5).
+            self.store.handle_expired_reply(m.id, reply_to)
         if room.review_on_link:
             # a new pull or merge request link here may ask for a review, when a person turned that on
             # (§37.16): it can never fail the say that is already posted
