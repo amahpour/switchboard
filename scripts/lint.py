@@ -326,8 +326,8 @@ def main() -> int:
     shellcheck = installed_tool("shellcheck")
     actionlint = installed_tool("actionlint")
     # shell scripts: *.sh, and the plugins' extensionless ones (bin/listen), not the Windows files beside
-    # them (bin/listen.cmd, bin/windows/*.ps1), which are not shell
-    not_shell = [":(exclude)*.cmd", ":(exclude)*.ps1"]
+    # them (bin/listen.cmd, bin/windows/*.ps1) or a Python script (bin/two-servers.py), which are not shell
+    not_shell = [":(exclude)*.cmd", ":(exclude)*.ps1", ":(exclude)*.py"]
     scripts = run(
         "git", "ls-files", "*.sh", "plugins/*/bin/*", *not_shell, capture_output=True
     ).stdout.splitlines()
