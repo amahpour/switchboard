@@ -793,9 +793,14 @@ class HostedCalls:
         if line is not None and not turns:
             # an older relay never says a line ended; it speaks one at a time and polls again after
             st.turns.finish(line.id)
-        words = [w[:40] for w in hotwords(self.state.store.active_names(row.room_id))[:HINTS_MAX]]
+        # an ended call names nobody and asks for no picture: its host may have just lost the room (#1185)
+        words = (
+            []
+            if st.ended
+            else [w[:40] for w in hotwords(self.state.store.active_names(row.room_id))[:HINTS_MAX]]
+        )
         snapshot: int | None = None
-        if st.seq == mine and st.shot is not None and st.shot_sent < st.shot_gen:
+        if not st.ended and st.seq == mine and st.shot is not None and st.shot_sent < st.shot_gen:
             st.shot_sent = st.shot_gen
             snapshot = st.shot_gen
         return {
