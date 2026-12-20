@@ -13,7 +13,7 @@ locally (#380).
   needs no check.
 - A cloud agent's token (§49.16, #1054) is made the same way with ``cloud`` ticked, only while an admin has
   cloud agents on. It is only ever a cloud agent's: no hook route, listener key or hosted call takes it. It
-  may be up to five named agents (#1064), which its row lists; revoking it ends them all.
+  may be up to twenty named agents (#1064), which its row lists; revoking it ends them all.
 - A browser sign-in (§49.9, #386) makes the same token: ``make_signin`` is ``make`` for an agent that
   proved itself with OAuth. It is one live token per device like any other, listed beside the
   typed ones with the name the agent gave itself, and revoked the same way. One that answered to an

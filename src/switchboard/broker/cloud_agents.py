@@ -7,7 +7,7 @@ exactly yes; a room is on unless a person turned it off (#1077):
 - **the admin switch**, a ``broker_settings`` row (``KEY``): only the value ``"on"`` is on, so a missing or
   unknown value is off;
 - **the token**, made in Settings as a cloud agent's (``agent_tokens.cloud``, only a stored 1): its identity,
-  with the name it joins as (#1064). One token may be up to five named agents; a client's MCP session id
+  with the name it joins as (#1064). One token may be up to twenty named agents; a client's MCP session id
   changes when it reconnects, so a new connection joins again with its name, and only a join names which
   agent a connection is (``agent_http.HttpTools.prime``). The name is a label: it changes who the agent is in
   a room, never what it may do. A cloud token is only

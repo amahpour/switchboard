@@ -6211,7 +6211,7 @@
   function cloudAgentList(t) {
     const wrap = el('div', 'agent-cloud-agents');
     wrap.id = 'agent-cloud-agents-' + t.id;
-    const max = t.max_agents || 5;
+    const max = t.max_agents || 20;
     if (!t.agents.length) {
       wrap.append(el('span', 'agent-cloud-meta', 'No agents yet. Each agent that uses this token joins a room with its own'
         + ' name, up to ' + max + '; each one is listed here, with its own wake.'));
