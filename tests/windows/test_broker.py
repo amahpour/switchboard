@@ -72,19 +72,30 @@ def child_env() -> dict[str, str]:
     return {k: v for k in CHILD_ENV if (v := os.environ.get(k))}
 
 
-def lines_of(proc: subprocess.Popen[str]) -> queue.Queue[str | None]:
-    """Each line the child prints, read on a thread so the test waits for it with a deadline;
-    None when its output ends."""
+def lines_of(proc: subprocess.Popen[bytes]) -> tuple[queue.Queue[str | None], threading.Thread]:
+    """Each line the child prints, and None at the end of its output. Windows has no ``select()`` for
+    a pipe, so a thread reads the pipe's descriptor with ``os.read``, unbuffered, and the test waits on
+    the queue with a deadline. The thread never touches the file object, so closing it can't wait on
+    the thread (tests/REVIEW.md); the test still reaps the child first, which ends the read."""
+    assert proc.stdout is not None
+    fd = proc.stdout.fileno()
     q: queue.Queue[str | None] = queue.Queue()
 
     def pump() -> None:
-        assert proc.stdout
-        for line in proc.stdout:
-            q.put(line)
-        q.put(None)
+        buf = b""
+        try:
+            while chunk := os.read(fd, 4096):
+                *done, buf = (buf + chunk).split(b"\n")
+                for line in done:
+                    q.put(line.decode("utf-8", "replace"))
+        except OSError:
+            pass  # the descriptor closed under the read: the output is over either way
+        finally:
+            q.put(None)
 
-    threading.Thread(target=pump, daemon=True).start()
-    return q
+    reader = threading.Thread(target=pump, daemon=True)
+    reader.start()
+    return q, reader
 
 
 def next_line(q: queue.Queue[str | None]) -> str:
@@ -97,35 +108,46 @@ def next_line(q: queue.Queue[str | None]) -> str:
     return line
 
 
+def end(proc: subprocess.Popen[bytes], reader: threading.Thread) -> None:
+    """Kill what is left of the child's tree, reap it, let the reader see the end, and only then close
+    the pipe. ``Popen.kill`` neither waits nor reaches the tree, and ``Popen.__exit__`` closes stdout
+    before it waits, so neither is used."""
+    if proc.poll() is None:
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, check=False)
+    proc.wait(timeout=STARTUP_S)
+    reader.join(timeout=STARTUP_S)
+    assert proc.stdout is not None
+    proc.stdout.close()
+
+
 def test_foreground(tmp_path: Path) -> None:
     """Reach the real web app, redeem the printed link and stop the foreground process."""
     cmd = [sys.executable, "-m", "switchboard", "start", "--foreground", "--port", "0"]
-    with subprocess.Popen(
+    proc = subprocess.Popen(
         [*cmd, "--home", str(tmp_path / "home")],
         stdout=subprocess.PIPE,
-        text=True,
+        bufsize=0,
         env=child_env(),
         creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
-    ) as proc:
-        try:
-            out = lines_of(proc)
-            assert "broker pid" in next_line(out)
-            link = urlsplit(next_line(out).strip())
-            assert link.hostname == "switchboard.localhost"
-            with httpx.Client(
-                base_url=f"http://127.0.0.1:{link.port}",
-                headers={"Host": link.netloc},
-                trust_env=False,
-            ) as client:
-                assert client.get("/healthz").status_code == 200
-                assert client.get("/api/agent-tokens").status_code == 401
-                assert client.get("/login?" + link.query).status_code == 303
-                assert client.get("/api/agent-tokens").status_code == 200
-            proc.send_signal(signal.CTRL_BREAK_EVENT)
-            proc.wait(timeout=20)
-        finally:
-            if proc.poll() is None:
-                proc.kill()
+    )
+    out, reader = lines_of(proc)
+    try:
+        assert "broker pid" in next_line(out)
+        link = urlsplit(next_line(out).strip())
+        assert link.hostname == "switchboard.localhost"
+        with httpx.Client(
+            base_url=f"http://127.0.0.1:{link.port}",
+            headers={"Host": link.netloc},
+            trust_env=False,
+        ) as client:
+            assert client.get("/healthz").status_code == 200
+            assert client.get("/api/agent-tokens").status_code == 401
+            assert client.get("/login?" + link.query).status_code == 303
+            assert client.get("/api/agent-tokens").status_code == 200
+        proc.send_signal(signal.CTRL_BREAK_EVENT)
+        proc.wait(timeout=20)
+    finally:
+        end(proc, reader)
 
 
 def test_no_socket(capsys: pytest.CaptureFixture[str]) -> None:
