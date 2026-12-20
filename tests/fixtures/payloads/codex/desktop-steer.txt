@@ -1,0 +1,11 @@
+{
+  "_source": "Codex Windows desktop 26.1215.5372.0 codex-desktop-*.log and codex-cli 0.179.0-alpha.5.1 app-server Stop MCP arguments. Separate captures. Before sanitizing, conversationId matched CODEX_THREAD_ID and session_id matched thread/start id. Both thread IDs use the same placeholder. Test Stop wait was set to 10 seconds.",
+  "log": "2026-12-20T17:20:58.505Z info [AppServerConnection] response_routed broadcastFallback=false conversationId=00000000-0000-4000-8000-000000000001 durationMs=2 errorCode=null hadInternalHandler=false hadPending=true method=turn/steer originWebcontentsId=null queueWaitMs=1 requestId=turn/steer:00000000-0000-4000-8000-000000000003 targetDestroyed=null\n",
+  "stop": {
+    "event": "Stop",
+    "session_id": "00000000-0000-4000-8000-000000000001",
+    "turn_id": "00000000-0000-4000-8000-000000000002",
+    "permission_mode": "bypassPermissions",
+    "wait_s": "10"
+  }
+}

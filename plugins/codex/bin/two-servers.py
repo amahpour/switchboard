@@ -31,9 +31,12 @@ import datetime as dt
 import json
 import os
 import re
+import stat
 import sys
 import threading
+import time
 from dataclasses import dataclass, field
+from itertools import islice
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -288,42 +291,108 @@ def desktop_logs() -> Path | None:
     return Path(local) / "Packages/OpenAI.Codex_2p2nqsd0c76g0/LocalCache/Local/Codex/Logs"
 
 
-def desktop_steered(root: Path, sid: str, start: dt.datetime, seen: dict[Path, tuple[int, int]]) -> bool:
-    """Look for an accepted same-thread steer during this Stop (#1186, DESIGN.md §49.19).
+SCAN_SECONDS = 0.25
+SCAN_FILES = 8
+SCAN_BYTES = 2 * 1024 * 1024
+SCAN_ENTRIES_PER_DAY = 64
+SCAN_LOCK = threading.Lock()
+LOG_LINE = re.compile(
+    rb"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3})Z info \[AppServerConnection\] response_routed [^\n]*\n",
+    re.MULTILINE,
+)
 
-    The desktop logs UTC milliseconds. A rotated or missing trace is not evidence of a steer.
-    Inspect only the tail of recent local files. Nothing read here leaves this function.
-    """
-    if not re.fullmatch(r"[0-9a-fA-F-]{36}", sid):
+
+def plain_path(path: Path, *, directory: bool) -> os.stat_result | None:
+    """Reject redirects in every component, including Windows directory junctions."""
+    if not path.is_absolute() or path.drive.startswith("\\\\"):
+        return None
+    for part in (*reversed(path.parents), path):
+        info = part.lstat()
+        if getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            return None
+        if part != path or directory:
+            if not stat.S_ISDIR(info.st_mode):
+                return None
+        elif not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            return None
+    return info
+
+
+def desktop_steered(root: Path, sid: str, start: dt.datetime, seen: dict[Path, tuple[int, int]]) -> bool:
+    """Detect a successful same-thread steer during Stop. Log contents stay local (#1186)."""
+    if not re.fullmatch(r"[0-9a-fA-F-]{36}", sid) or not SCAN_LOCK.acquire(blocking=False):
         return False
-    cutoff = start.isoformat(timespec="milliseconds")[:23].encode()
-    marker = f" conversationId={sid} ".encode()
+    try:
+        return scan_logs(root, sid, start, seen)
+    except (OSError, ValueError):
+        return False
+    finally:
+        SCAN_LOCK.release()
+
+
+def scan_logs(root: Path, sid: str, start: dt.datetime, seen: dict[Path, tuple[int, int]]) -> bool:
+    """Bound discovery as well as reads. Prioritize recently changed logs across UTC midnight."""
+    end = time.monotonic() + SCAN_SECONDS
     today = dt.datetime.now(dt.timezone.utc).date()
+    candidates: list[tuple[int, Path]] = []
     for day in (today, today - dt.timedelta(days=1)):
         folder = root / day.strftime("%Y/%m/%d")
-        for path in folder.glob("codex-desktop-*.log"):
-            try:
-                stat = path.stat()
-                stamp = (stat.st_size, stat.st_mtime_ns)
-                if path.is_symlink() or seen.get(path) == stamp:
-                    continue
-                with path.open("rb") as stream:
-                    stream.seek(max(0, stream.seek(0, 2) - 262144))
-                    tail = stream.read(262144)
-                seen[path] = stamp
-            except OSError:
+        try:
+            if plain_path(folder, directory=True) is None:
                 continue
-            for line in tail.splitlines(keepends=True):
-                if (
-                    line.endswith(b"\n")
-                    and line[23:].startswith(b"Z info [AppServerConnection] response_routed ")
-                    and re.fullmatch(rb"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}", line[:23])
-                    and line[:23] > cutoff
-                    and marker in line
-                    and b" errorCode=null " in line
-                    and b" method=turn/steer " in line
-                ):
-                    return True
+            with os.scandir(folder) as entries:
+                for entry in islice(entries, SCAN_ENTRIES_PER_DAY):
+                    if time.monotonic() >= end:
+                        return False
+                    path = Path(entry.path)
+                    if path.match("codex-desktop-*.log"):
+                        info = entry.stat(follow_symlinks=False)
+                        if seen.get(path) != (info.st_size, info.st_mtime_ns):
+                            candidates.append((info.st_mtime_ns, path))
+        except OSError:
+            continue
+
+    cutoff = start.isoformat(timespec="milliseconds")[:23].encode()
+    marker = f" conversationId={sid} ".encode()
+    remaining = SCAN_BYTES
+    for _, path in sorted(candidates, reverse=True)[:SCAN_FILES]:
+        if time.monotonic() >= end or not remaining:
+            break
+        try:
+            before = plain_path(path, directory=False)
+            if before is None:
+                continue
+            with path.open("rb", buffering=0) as stream:
+                if not os.path.samestat(before, os.fstat(stream.fileno())):
+                    continue
+                # Walk back to the previous scan or the start of this wait, within the shared budget.
+                offset = before.st_size
+                previous = seen.get(path)
+                floor = max(0, previous[0] - 4096) if previous and previous[0] < offset else 0
+                suffix = b""
+                while offset > floor and remaining:
+                    if time.monotonic() >= end:
+                        return False
+                    size = min(65536, offset - floor, remaining)
+                    offset -= size
+                    remaining -= size
+                    stream.seek(offset)
+                    data = stream.read(size) + suffix
+                    old = False
+                    # A partial first line can only be verified in the preceding chunk.
+                    for match in LOG_LINE.finditer(data, 1 if offset else 0):
+                        if match[1] <= cutoff:
+                            old = True
+                            continue
+                        line = match[0]
+                        if marker in line and b" errorCode=null " in line and b" method=turn/steer " in line:
+                            return True
+                    if old:
+                        break
+                    suffix = data[:4096]
+                seen[path] = (before.st_size, before.st_mtime_ns)
+        except OSError:
+            continue
     return False
 
 
@@ -559,12 +628,12 @@ class Bridge:
             parts = await self.stop_round(short, meta)
             if parts:
                 return json.dumps({"decision": "block", "reason": "\n\n".join(parts)})
-            if (
-                logs
-                and isinstance(sid, str)
-                and await asyncio.to_thread(desktop_steered, logs, sid, started, seen)
-            ):
-                return "{}"
+            if logs and isinstance(sid, str):
+                # A blocked filesystem call cannot hold Stop. The lock prevents overlapping scans.
+                with contextlib.suppress(TimeoutError):
+                    async with asyncio.timeout(SCAN_SECONDS):
+                        if await asyncio.to_thread(desktop_steered, logs, sid, started, seen):
+                            return "{}"
             if loop.time() >= deadline - STOP_WAIT_S:
                 return "{}"
 

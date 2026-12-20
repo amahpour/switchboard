@@ -41,9 +41,9 @@ The desktop can accept a message for the current turn while the Stop hook waits 
 env = { SWITCHBOARD_WINDOWS_STEER = "1" }
 ```
 
-Merge the setting into any existing `env` table. This opt-in workaround reads up to 256 KiB from each changed Codex desktop log in today's and yesterday's UTC folders under `%LOCALAPPDATA%/Packages/OpenAI.Codex_2p2nqsd0c76g0/LocalCache/Local/Codex/Logs`. Log contents stay on this computer. The bridge checks for a successful `turn/steer` for this thread after both servers answer. A room wake still takes priority.
+Merge the setting into any existing `env` table. Each quiet round checks up to 64 directory entries per UTC day (today and yesterday) and reads at most 2 MiB total across eight changed desktop logs. The bridge allows 250 ms for the check, skips redirected paths and looks under under `%LOCALAPPDATA%/Packages/OpenAI.Codex_2p2nqsd0c76g0/LocalCache/Local/Codex/Logs`. Log contents stay on this computer. The bridge checks for a successful `turn/steer` for this thread after both servers answer. A room wake still takes priority.
 
-Test a mention from each server separately, then type directly in the waiting thread. Allow one round (normally five seconds, up to about 35 seconds if a 10-second retry delay precedes a 25-second request timeout). This depends on the desktop log format. Disabled logging, rotation or a message in the same millisecond as the start of the wait can hide the signal. If the thread stays busy, stop the turn and check whether your message was processed before resending.
+Test a mention from each server separately, then type directly in the waiting thread. Allow one round (normally five seconds, up to about 35 seconds if a 10-second retry delay precedes a 25-second request timeout). This depends on the desktop log format. Disabled logging, rotation, heavy log traffic, a scan that hits these limits or a message in the same millisecond as the start of the wait can hide the signal. If the thread stays busy, stop the turn and check whether your message was processed before resending.
 
 Remove the setting and restart to undo the workaround. To return to one server, restore the original HTTP MCP entry in place of the bridge and restart. Neither change requires editing the servers or WSL.
 
