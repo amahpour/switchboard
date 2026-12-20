@@ -38,7 +38,8 @@ class Refused(ServiceError):
         "not_ready": 409,
         "expired": 410,
         "insufficient_storage": 507,
-        "unsupported": 409,  # a Postgres store (§4.4): switchboard archives only its SQLite file
+        # a Postgres store (§4.4): switchboard archives only its SQLite file; native Windows (#1174)
+        "unsupported": 409,
     }
 
 
@@ -86,6 +87,7 @@ class Backups:
         if self.closing:
             raise Refused("unavailable", "the broker is shutting down")
         try:  # before an event, a job or a note in a room: a Postgres store is never archived (§4.4)
+            backup.refuse_unsupported("a backup")
             backup.refuse_postgres(self.state.cfg.store_url, self.state.paths, "a backup")
         except backup.BackupError as e:
             raise Refused("unsupported", str(e)) from None

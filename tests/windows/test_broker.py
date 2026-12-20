@@ -6,9 +6,12 @@ Run with --confcutdir=tests/windows to exclude the Unix process fixtures.
 
 from __future__ import annotations
 
+import os
+import queue
 import signal
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -49,6 +52,51 @@ def test_shared_home(tmp_path: Path) -> None:
     ensure_private_dir(home)
 
 
+# What a Windows child needs to start Python and open sockets, and nothing else: never a SWITCHBOARD_*
+# setting, a store URL or a token from the parent (CLAUDE.md, "child_env"; tests/conftest.py's is Unix's).
+CHILD_ENV = (
+    "SYSTEMROOT",
+    "WINDIR",
+    "PATH",
+    "PATHEXT",
+    "COMSPEC",
+    "TEMP",
+    "TMP",
+    "USERPROFILE",
+    "LOCALAPPDATA",
+)
+STARTUP_S = 60.0  # one deadline for each line the broker prints at startup
+
+
+def child_env() -> dict[str, str]:
+    return {k: v for k in CHILD_ENV if (v := os.environ.get(k))}
+
+
+def lines_of(proc: subprocess.Popen[str]) -> queue.Queue[str | None]:
+    """Each line the child prints, read on a thread so the test waits for it with a deadline;
+    None when its output ends."""
+    q: queue.Queue[str | None] = queue.Queue()
+
+    def pump() -> None:
+        assert proc.stdout
+        for line in proc.stdout:
+            q.put(line)
+        q.put(None)
+
+    threading.Thread(target=pump, daemon=True).start()
+    return q
+
+
+def next_line(q: queue.Queue[str | None]) -> str:
+    try:
+        line = q.get(timeout=STARTUP_S)
+    except queue.Empty:
+        pytest.fail(f"the broker printed nothing for {STARTUP_S:.0f} s")
+    if line is None:
+        pytest.fail("the broker exited during startup")
+    return line
+
+
 def test_foreground(tmp_path: Path) -> None:
     """Reach the real web app, redeem the printed link and stop the foreground process."""
     cmd = [sys.executable, "-m", "switchboard", "start", "--foreground", "--port", "0"]
@@ -56,12 +104,13 @@ def test_foreground(tmp_path: Path) -> None:
         [*cmd, "--home", str(tmp_path / "home")],
         stdout=subprocess.PIPE,
         text=True,
+        env=child_env(),
         creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
     ) as proc:
         try:
-            assert proc.stdout
-            assert "broker pid" in proc.stdout.readline()
-            link = urlsplit(proc.stdout.readline().strip())
+            out = lines_of(proc)
+            assert "broker pid" in next_line(out)
+            link = urlsplit(next_line(out).strip())
             assert link.hostname == "switchboard.localhost"
             with httpx.Client(
                 base_url=f"http://127.0.0.1:{link.port}",

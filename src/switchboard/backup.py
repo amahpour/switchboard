@@ -37,6 +37,9 @@ from switchboard.store import Store
 MANIFEST_MAX = 16 * 1024 * 1024
 MEMBERS_MAX = 100_000
 FILE_NAME = re.compile(r"files/[0-9a-f]{32}\Z")
+# An archive opens each file with O_NOFOLLOW, which native Windows lacks (#1174): there a backup is
+# refused by name (``refuse_unsupported``) and the web UI offers none, as on a Postgres store.
+SUPPORTED = hasattr(os, "O_NOFOLLOW")
 
 
 class BackupError(RuntimeError):
@@ -51,6 +54,12 @@ NO_ID = (
     "this archive has no instance id (it was made before ids were recorded), so nothing says which "
     "switchboard it came from, and this restore requires one"
 )
+
+
+def refuse_unsupported(what: str) -> None:
+    """``what`` (a backup) refused where this platform can't archive safely (``SUPPORTED``)."""
+    if not SUPPORTED:
+        raise BackupError(f"{what} isn't available on native Windows yet")
 
 
 def refuse_postgres(store_url: str, paths: Paths, what: str) -> None:

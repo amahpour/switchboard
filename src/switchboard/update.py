@@ -89,10 +89,10 @@ def install_argv(inst: Installer, version: str | None, tool: str) -> list[str]:
 class Plan:
     """What ``update`` does after the upgrade: say so of a running broker."""
 
-    broker_running: bool = False
+    broker_running: bool | None = False  # None: there is no socket to ask (native Windows, #1174)
 
 
-def plan(*, broker_running: bool) -> Plan:
+def plan(*, broker_running: bool | None) -> Plan:
     """A broker is told about, never restarted (its start flags aren't known here); a stopped one
     stays stopped."""
     return Plan(broker_running=broker_running)
@@ -141,7 +141,14 @@ def run(
         return 0
     print(f"switchboard {current} -> {after}", file=out)
     flag = f" --home {home}" if home_given else ""
-    if todo.broker_running:
+    if todo.broker_running is None:
+        print(
+            f"switchboard can't tell whether a broker runs in {home} (native Windows has no socket to ask):"
+            " if one does, stop it with Ctrl+C and start it again with `switchboard start --foreground"
+            f"{flag}`",
+            file=out,
+        )
+    elif todo.broker_running:
         print(
             f"the broker in {home} still runs {current}: restart it yourself, with the flags you started it"
             f" with (`switchboard stop{flag}`, then `switchboard start{flag} ...`)",

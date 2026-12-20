@@ -631,6 +631,8 @@ def cmd_update(args: argparse.Namespace) -> int:
         return EXIT_ERR
 
     def state() -> update.Plan:
+        if sys.platform == "win32":
+            return update.plan(broker_running=None)  # no Unix socket to ping (#1174)
         from switchboard.mcp.client import ping
 
         return update.plan(broker_running=ping(paths.sock, timeout=1.0) is not None)

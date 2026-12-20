@@ -66,7 +66,7 @@ from fastapi.responses import (
 from fastapi.staticfiles import StaticFiles
 from starlette.websockets import WebSocketDisconnect, WebSocketState
 
-from switchboard import __version__, board, build_info, notify, ref_links, store_engine
+from switchboard import __version__, backup, board, build_info, notify, ref_links, store_engine
 from switchboard.broker import (
     agent_icons,
     agent_tokens,
@@ -1652,8 +1652,9 @@ def install(app: FastAPI, state: "BrokerState") -> None:
                 # may this person upload the agents' avatars (§29.11)? Any admin: on a desktop
                 # broker the one person signed in, on a hosted one an admin (§51)
                 "can_set_icons": w.is_admin,
-                # backups archive SQLite's file: a Postgres store has none to offer (§4.4, §57)
-                "can_backup": w.is_admin and state.store.backend == store_engine.SQLITE,
+                # backups archive SQLite's file: a Postgres store has none to offer (§4.4, §57), and
+                # native Windows can't open it safely (``backup.SUPPORTED``, #1174)
+                "can_backup": w.is_admin and backup.SUPPORTED and state.store.backend == store_engine.SQLITE,
                 # calls hosted on a person's machine (§54): a host may turn them off, and then the
                 # palette offers no `/meeting <link> mine` (#1051)
                 "hosted_calls": state.hosted_calls_on is True,
