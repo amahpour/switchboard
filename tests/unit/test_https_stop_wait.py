@@ -171,3 +171,21 @@ def test_only_an_acknowledged_wake_survives_a_same_turn_steer(
         assert w.states(m)[msg.id] == "handled"
     else:
         assert w.states(m)[msg.id] == "pending"
+
+
+@pytest.mark.parametrize("case", ["stub", "cut", "peer", "bystander"])
+def test_expired_reply_scope(w: World, case: str) -> None:
+    """Only the sender's expired full human target may be settled by a reply (#1187)."""
+    _, member = https_session(w, "codex", "codex-1", HTTPS_CODEX)
+    _, peer = w.agent("peer")
+    msg = w.agent_says(peer, "hello") if case == "peer" else w.human("hello")
+    inline = {"stub": 0, "cut": 2}.get(case, 1)
+    for target in [member, peer] if case == "bystander" else [member]:
+        batch = w.store.create_batch(target.id, path="stop_followup", kind="wake", items=[(msg.id, inline)])
+        w.store.expire_batch(batch.id, "human_prompt")
+    w.store.handle_expired_reply(member.id, msg.id)
+    if case == "bystander":
+        assert w.states(member)[msg.id] == "handled"
+        assert w.states(peer)[msg.id] == "pending"
+    else:
+        assert w.states(member)[msg.id] == "pending"
