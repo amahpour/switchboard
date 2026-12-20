@@ -1140,6 +1140,26 @@ const SCENARIOS = {
     return report(w, ws, { commands: w.server.commands, title: title, action: action, input: w.$('input').value });
   },
 
+  // A typed /remove of an agent that is not connected says it leaves every room (#1181 F4), as the
+  // Inspector's button does; one of a connected agent says this room.
+  async remove_typed_not_connected() {
+    const gone = MEMBERS.map(function (m) { return m.name === 'codex-1' ? { ...m, not_connected_since: TS - 60 } : m; });
+    const { w, ws } = await buildRoom(gone);
+    const dialog = w.$('app-dialog');
+    const shown = async function (text) {
+      await send(w, text);
+      await settle();
+      const out = { title: findAll(dialog, function (n) { return n.id === 'app-dialog-title'; })[0].textContent,
+                    body: dialog.textContent };
+      click(findAll(dialog, function (n) { return n.id === 'app-dialog-cancel'; })[0]);
+      await settle();
+      return out;
+    };
+    const notConnected = await shown('/remove @Codex-1');
+    const connected = await shown('/remove claude-1');
+    return report(w, ws, { notConnected: notConnected, connected: connected, commands: w.server.commands });
+  },
+
   // The slash palette and @mention autocomplete complete without sending anything.
   async palette_and_mentions() {
     const { w, ws } = await buildRoom(MEMBERS);

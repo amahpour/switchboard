@@ -459,6 +459,18 @@ def test_a_typed_remove_asks_first_and_declining_gives_the_text_back() -> None:
     assert out["title"] == "Remove codex-1 from #build?" and out["action"] == "Remove"
 
 
+def test_a_typed_remove_of_an_agent_that_is_not_connected_says_every_room() -> None:
+    """A typed /remove of a not-connected agent ends its whole session (§49.14, #1181 F4), so its dialog says
+    every room, as the Inspector's does; a connected one's says this room. Fails if the typed command's
+    dialog promises this room only for an agent that will leave every room."""
+    out = run("remove_typed_not_connected")
+    assert out["commands"] == []
+    assert out["notConnected"]["title"] == "Remove @Codex-1?"
+    assert "leaves every room it is in" in out["notConnected"]["body"]
+    assert out["connected"]["title"] == "Remove claude-1 from #build?"
+    assert "leaves this room" in out["connected"]["body"]
+
+
 def test_the_palette_and_mentions_complete_without_sending() -> None:
     out = run("palette_and_mentions")
     assert not out["all"]["hidden"] and len(out["all"]["items"]) == 21

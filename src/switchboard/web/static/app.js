@@ -527,7 +527,14 @@
     return openDialog({ title: title, body: body, action: action, danger: danger });
   }
 
-  function confirmRemove(name, room) {
+  // Remove's one confirmation (#1181): an agent that is not connected leaves every room it is in (§49.14),
+  // by the Inspector's button and by a typed /remove alike, so the dialog says so
+  function confirmRemove(name, room, m) {
+    if (m && notConnected(m)) {
+      return confirmDialog('Remove ' + name + '?',
+        'It is not connected. It leaves every room it is in and its claims are released. It can join again.',
+        'Remove', true);
+    }
     return confirmDialog('Remove ' + name + ' from ' + room + '?',
       'It leaves this room and its claims here are released. It can join again.', 'Remove', true);
   }
@@ -3467,7 +3474,7 @@
     remove.addEventListener('click', async function () {
       const name = m.name;
       if (gone) {
-        if (!await confirmDialog('Remove ' + name + '?', 'It is not connected. It leaves every room it is in and its claims are released. It can join again.', 'Remove', true)) return;
+        if (!await confirmRemove(name, r.name, m)) return;
         try {
           const at = r.members.indexOf(m);
           await api('POST', '/api/rooms/' + encodeURIComponent(r.slug) + '/members/' + encodeURIComponent(name) + '/remove', {});
@@ -7890,10 +7897,13 @@
         !await confirmDialog('Close ' + r.name + '?',
           plural(r.members.length, 'agent', 'agents') + ' leave it and its tab goes away. You can reopen it from Closed.',
           'Close room', true)) return false;
-    // /remove takes an agent out of the room: ask first too
+    // /remove takes an agent out of the room, or out of every room when it is not connected: ask first too
     const words = text.split(/\s+/);
-    if (words[0].toLowerCase() === '/remove' && words[1] && !(opts && opts.confirmed) &&
-        !await confirmRemove(words[1], r.name)) return false;
+    if (words[0].toLowerCase() === '/remove' && words[1] && !(opts && opts.confirmed)) {
+      const target = words[1].replace(/^@/, '').toLowerCase();
+      const tm = r.members.find(function (m) { return m.name.toLowerCase() === target; });
+      if (!await confirmRemove(words[1], r.name, tm)) return false;
+    }
     const path = '/api/rooms/' + encodeURIComponent(r.slug);
     try {
       if (text.startsWith('//')) {

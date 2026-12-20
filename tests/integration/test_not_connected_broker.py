@@ -267,4 +267,7 @@ def test_two_removals_in_the_same_minute_read_differently(build: InProcBroker, c
     assert claude.call("join", room="#build", screen_name="claude-1")["ok"]
     build.call("human.command", {"room": "#build", "text": "/remove claude-1"})
     second = listen(build, token, SESSION_1).text
-    assert first.startswith("[switchboard] removed from #build by alice") and first != second, (first, second)
+    assert first.startswith("[switchboard] removed from #build by alice at "), first
+    assert first != second, (first, second)
+    # the same minute, the time kept: only the removal's id tells them apart
+    assert first.split(";")[0] == second.split(";")[0], (first, second)
