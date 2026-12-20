@@ -1,6 +1,6 @@
 # Two servers in one Codex thread
 
-One Codex thread can be in rooms on two switchboards at once, for example your home server and a hosted one, and a message on either wakes it, even when both have a room with the same name. It is optional: with one server, nothing here applies and nothing changes. The bridge can also run with one server, for the Windows desktop's release of a typed message only ([One server on the Windows desktop](#one-server-on-the-windows-desktop)); anyone else on one server keeps the usual `url` entry.
+One Codex thread can be in rooms on two switchboards at once, for example your home server and a hosted one, and a message on either wakes it, even when both have a room with the same name. It is optional. With one server you keep the usual `url` entry, unless you use the Windows desktop app: there the bridge can also run with one server, to release a message you type while the thread shows Thinking ([One server on the Windows desktop](#one-server-on-the-windows-desktop)).
 
 Codex's plugin hooks talk to one MCP server named `switchboard`. For two servers, Codex runs a small local bridge as that server. The bridge signs in to both with a separate agent token each and passes tools and hooks to the right one. Nothing changes on either server.
 
@@ -29,7 +29,7 @@ Then join the rooms with each server's tools: `join` for the first and `second_j
 
 ## Windows desktop
 
-Use forward slashes in the TOML path, for example `C:/Users/you/.codex/plugins/cache/switchboard/switchboard/<version>/bin/two-servers.py`. Check the path after plugin upgrades. Set the four variables above for the Windows user who starts Codex. A PowerShell variable set only in one shell reaches apps launched from that shell. Fully quit Codex and reopen it with the updated environment.
+Use forward slashes in the TOML path, for example `C:/Users/you/.codex/plugins/cache/switchboard/switchboard/<version>/bin/two-servers.py`. Check the path after plugin upgrades. Set the variables in `env_vars` (four with two servers, two with one) for the Windows user who starts Codex. A PowerShell variable set only in one shell reaches apps launched from that shell. Fully quit Codex and reopen it with the updated environment.
 
 If a private server fails certificate verification, add `SSL_CERT_FILE` to `env_vars` and set that variable to an absolute path to a PEM bundle containing the trusted private CA and the public roots needed by the other server. Keep certificate verification enabled.
 
