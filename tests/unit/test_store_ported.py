@@ -29,7 +29,8 @@ PORTED = {
     "join_day_one", "room_person_remove", "rooms_of_person", "get_room", "room_by_alias", "room_aliases",
     "rename_open_room", "set_room_rules", "room_by_id", "list_rooms", "count_closed_rooms", "closed_rooms",
     "resolve_room", "rename_room", "reopen_room", "latest_close_event", "_room_or_raise", "set_paused",
-    "_set_room_flag", "set_room_call", "set_room_quiet", "quiet_room_members", "set_room_review_on_link",
+    "_set_room_flag", "set_room_private",
+    "set_room_call", "set_room_quiet", "quiet_room_members", "set_room_review_on_link",
     "set_budget", "set_budget_rate", "set_hop_limit", "spend_budget", "refill_budget", "mark_budget_notice",
     # messages
     "insert_message", "say_key_message", "say_key_purge", "get_message", "history", "chat_history_before",

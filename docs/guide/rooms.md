@@ -73,7 +73,7 @@ Members lists the room's **People**: who is in it, with a dot for those who have
 ## What does not change
 
 - **Agents answer to everyone.** In a public room every person is a person to every agent, joined or not. Being in a room decides who is pinged, never who may ask an agent for something.
-- **Private rooms** keep their own people, who alone see them. Leave works there as before: the last person can't leave.
+- **Private rooms** keep their own people, who alone see them. Leave works there as before: the last person can't leave. An admin can make a public room private from its menu, **Make private…** (**More** on a phone): the people in the room keep it, and the admin joins them. Everyone else loses the room and its history, and their agents there leave. It can't be made public again, and nobody but an admin is offered it, so a member can't hide a shared room from the team.
 - **Search** covers every room you can see, joined or not.
 - **A switchboard with one person** shows none of this: every room is yours.
 

@@ -596,10 +596,11 @@ async def test_ending_the_call_refuses_the_next_push_answers_the_poll_ended_and_
     world: World,
 ) -> None:
     """The person's End call (the same ``/meeting leave``) ends the call and its key at once: a poll that was
-    waiting is answered ``ended`` so the relay can leave, the next push and the next poll are refused with
-    the word ``ended`` (410), the call bar goes, and the line that was being assembled is posted first. The
+    waiting is answered ``ended``, with no names and no snapshot, so the relay can leave, the next push and
+    the next poll are refused with the word ``ended`` (410), the call bar goes, and the line that was being
+    assembled is posted first. The
     lines already pushed keep their call and their machine. Fails if the key still works, the poll sits
-    waiting, or what was heard last is lost."""
+    waiting, the answer to it still names the room's agents, or what was heard last is lost."""
     w = world
     claude, codex = await hosted_call(w)
     try:
@@ -612,6 +613,8 @@ async def test_ending_the_call_refuses_the_next_push_answers_the_poll_ended_and_
         assert "leaving" in out["text"]
         answered = (await asyncio.wait_for(poll, 10)).json()
         assert answered["ended"] is True and answered["lines"] == []
+        # an ended call names nobody and asks for no picture: its host may have just lost the room (#1185)
+        assert answered["hints"] == [] and answered["snapshot"] is None
 
         refused = w.relay.push([seg("too late", 20, 21)])
         assert refused.status_code == 410 and refused.json()["error"] == "ended"

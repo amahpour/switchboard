@@ -191,6 +191,8 @@ ROOM_RENAME = text(
 ROOM_SET_RULES = text(
     "UPDATE rooms SET rules_text=:text, rules_version=rules_version+1 WHERE id=:id AND rules_text<>:text"
 )
+# a public room made private (§44.1): one way, never back
+ROOM_MAKE_PRIVATE = text("UPDATE rooms SET private=1 WHERE id=:id AND private=0")
 ROOM_PAUSE = text("UPDATE rooms SET paused=1, paused_reason=:reason WHERE id=:id")
 ROOM_UNPAUSE = text("UPDATE rooms SET paused=0, paused_reason=NULL, hop_count=0 WHERE id=:id")
 ROOM_SET_FLAG = {
@@ -2252,6 +2254,11 @@ class Store:
         """Set one of a room's on/off settings; True when that changed it."""
         with self.sql.tx():
             return self.sql.run(ROOM_SET_FLAG[col], {"on": int(on), "id": room_id}) == 1
+
+    def set_room_private(self, room_id: int) -> bool:
+        """Make a public room private (§44.1); True when it was public. Nothing makes one public again."""
+        with self.sql.tx():
+            return self.sql.run(ROOM_MAKE_PRIVATE, {"id": room_id}) == 1
 
     def set_room_call(self, room_id: int, setting: str, on: bool) -> bool:
         """Set a room's hands-free call setting, ``voice`` or ``listen`` (§52.3). True when that

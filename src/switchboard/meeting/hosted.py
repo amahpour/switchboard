@@ -112,6 +112,10 @@ ENDS: dict[str, tuple[str | None, str | None]] = {
     "bot_stopped": ("its bot stopped", "The call ended: its bot stopped."),
     "join_failed": ("its bot could not join", "The call ended: its bot could not join."),
     "joinly_lost": ("its bot lost the call", "The call ended: its bot lost the call."),
+    "host_left": (
+        "its host is no longer in the room",
+        "The call ended because its host is no longer in the room.",
+    ),
     "quiet": ("its host went quiet", "The call ended: its host went quiet."),
 }
 
@@ -785,13 +789,18 @@ class HostedCalls:
         finally:
             st.polling -= 1
             st.last_seen = self.state.clock.now()
-        line = st.turns.take(self.state.clock.now()) if st.seq == mine and st.voice else None
+        line = st.turns.take(self.state.clock.now()) if st.seq == mine and st.voice and not st.ended else None
         if line is not None and not turns:
             # an older relay never says a line ended; it speaks one at a time and polls again after
             st.turns.finish(line.id)
-        words = [w[:40] for w in hotwords(self.state.store.active_names(row.room_id))[:HINTS_MAX]]
+        # an ended call names nobody and asks for no picture: its host may have just lost the room (#1185)
+        words = (
+            []
+            if st.ended
+            else [w[:40] for w in hotwords(self.state.store.active_names(row.room_id))[:HINTS_MAX]]
+        )
         snapshot: int | None = None
-        if st.seq == mine and st.shot is not None and st.shot_sent < st.shot_gen:
+        if not st.ended and st.seq == mine and st.shot is not None and st.shot_sent < st.shot_gen:
             st.shot_sent = st.shot_gen
             snapshot = st.shot_gen
         return {
