@@ -1015,6 +1015,7 @@ receipts with its messages. A crash before a queued message posts still loses th
 memory-only entry. The same call can then be retried because it has no stored receipt.
 
 ### 8.5 Loop guard, requeue, watchdog, handled, pause
+- **Interrupted Codex wake (#1187).** A steer into the same running turn confirms an acknowledged Stop wake. A new prompt after Esc can still expire the wake before the agent answers it. After a successful Codex post, an explicit `reply_to` also handles that member's pending human target if its earlier offer expired with the full text inline. This happens before collecting unread messages. A stub, cut text, a fresh unread message and other items in the expired batch still need their own delivery.
 - **Hop counter.** `rules.hop_after(room, sender_kind)`:
   - an agent `chat` message: `hop_count += 1`;
   - a human `chat` message (web or CLI): reset to 0;
@@ -1102,7 +1103,7 @@ Only hook events from the **verified** participant (§5.3) can confirm, and a to
 | Path | Harness | Confirmed by | Expired by |
 |---|---|---|---|
 | `hook_ctx`, `hook_ups` | all | `hook.ack {batch_id, ack}` after the hook flushed (over HTTPS, the reply was delivered, §49.4) | no ack within `hook_ack_s` (5 s) |
-| `stop_followup` | claude, codex, cursor | the ack, then the next hook of that session: a `PostToolUse` or `Stop`, or a `UserPromptSubmit` (Claude Code, Cursor); for Codex a `UserPromptSubmit` first means the person typed | no ack within `hook_ack_s`; an ack followed by no hook within 180 s; `UserPromptSubmit` first (Codex, `human_prompt`); `SessionEnd` or `SessionStart`; park superseded; backstop |
+| `stop_followup` | claude, codex, cursor | the ack, then the next hook of that session: a `PostToolUse` or `Stop`, or a `UserPromptSubmit` (Claude Code, Cursor); for Codex, a `UserPromptSubmit` with the same nonempty turn ID while the turn is running confirms the acknowledged wake | no ack within `hook_ack_s`; an ack followed by no hook within 180 s; a Codex `UserPromptSubmit` first outside that running turn (including a missing turn ID, `human_prompt`); `SessionEnd` or `SessionStart`; park superseded; backstop |
 | `stop_block` | devin | the ack, then the next hook with the same `sid` | UserPromptSubmit with a new `prompt_id` first; backstop |
 | `wait`, `read`, `say` | all | a successful PostToolUse for the switchboard tool whose output holds the token. A marked Claude background wait is also confirmed by the next UserPromptSubmit after its answer (§6.1). If the member has never sent a hook (`hooks_seen_at IS NULL`): its next switchboard call. `test`: per `--ack`. | no confirmation within `pull_ack_s` (10 s) of the broker's answer; any other hook for that `sid` arriving first (for example a UserPromptSubmit with a new `prompt_id`, except the background-wait confirmation); a newer `agent.wait` or `agent.read` from the member; `agent.unwait`; backstop |
 

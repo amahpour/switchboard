@@ -274,8 +274,8 @@ class HttpsClaudeAdapter(Listening):
 
 class HttpsCodexAdapter(CodexMembership, Listening):
     """Codex over HTTPS, keyed by thread. Its Stop hook's ``decision: block`` continues the turn
-    it ended, so a UserPromptSubmit before the follow-up's next hook means the person pressed Esc
-    and typed instead: the follow-up didn't run."""
+    it ended. A same-turn steer confirms an acknowledged continuation. A UserPromptSubmit outside
+    that running turn (for example after Esc) expires it so the wake can be delivered again."""
 
     long_wait_note = LONG_WAIT_NOTE
 

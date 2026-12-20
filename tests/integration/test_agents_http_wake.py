@@ -180,6 +180,28 @@ def test_an_idle_codex_wakes_when_its_stop_hook_is_answered(build: InProcBroker)
     assert build.on_loop(build.state.store.get_batch, bid).state == "confirmed"
 
 
+@pytest.mark.parametrize("direct", [True, False])
+def test_codex_reply_after_a_prompt_interrupted_a_wake(build: InProcBroker, direct: bool) -> None:
+    """A direct reply settles its expired target. An unrelated say must still return it (#1187)."""
+    codex = Codex(build, make_token(build, "laptop"))
+    codex.start()
+    assert codex.call("join", THREAD_A, room="#build", screen_name="codex-1")["ok"]
+    codex.call("read", THREAD_A, room="#build")
+    p = participant(build, "codex-1")
+    with ThreadPoolExecutor(1) as pool:
+        waiting = pool.submit(codex_hook, codex, THREAD_A, event="Stop", wait_s="60")
+        until(lambda: parked(build, p.id))
+        mid = build.call("human.say", {"room": "#build", "text": "first question"})["id"]
+        assert "first question" in json.loads(waiting.result(30))["reason"]
+    codex_hook(codex, THREAD_A, event="UserPromptSubmit", turn_id="t-2")
+    build.call("human.say", {"room": "#build", "text": "second question"})
+    args = {"reply_to": mid} if direct else {}
+    said = codex.call("say", THREAD_A, room="#build", text="answer", **args)
+    assert said["ok"], said
+    assert "second question" in said["unread_text"]
+    assert ("first question" in said["unread_text"]) is not direct
+
+
 def test_a_stop_without_wait_s_only_reports_idle(build: InProcBroker) -> None:
     """Only a Stop hook that says how long it may wait is held; a plain one reports the session
     idle and answers at once. Fails if every Stop is held (a hook config without wait_s would hang)."""

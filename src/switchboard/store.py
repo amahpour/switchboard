@@ -1294,6 +1294,11 @@ LISTENED_CALL_LINES = text(
     " WHERE d.batch_id=:batch AND mb.listen=1 AND mb.listen_call_id IS NOT NULL"
     " AND m.sender_kind='meeting' AND m.meeting_id=mb.listen_call_id ORDER BY m.id"
 )
+EXPIRED_REPLY_HANDLED = text(
+    "UPDATE deliveries SET state='handled', in_context_at=:now, handled_at=:now"
+    " WHERE membership_id=:membership AND message_id=:message AND state='pending'"
+    " AND attempts>0 AND offered_inline=1 AND notified_at IS NULL AND in_context_at IS NULL AND prio=2"
+)
 DELIVERIES_HANDLED = text(
     "UPDATE deliveries SET state='handled', handled_at=:now WHERE membership_id=:membership"
     " AND state='in_context'"
@@ -4630,6 +4635,19 @@ class Store:
             return None
         rows = self.sql.all(LISTENED_CALL_LINES, {"batch": int(r[0])})
         return (int(r[0]), [x[0] for x in rows]) if rows else None
+
+    def handle_expired_reply(self, membership_id: int, message_id: int) -> None:
+        """A posted reply is evidence for its own expired, full human message only (#1187).
+
+        A failed offer leaves its inline flag and increments attempts. Never consume a stub, cut
+        text, a fresh unread message or a batch still awaiting confirmation.
+        """
+        with self.sql.tx():
+            if self.sql.run(
+                EXPIRED_REPLY_HANDLED,
+                {"membership": membership_id, "message": message_id, "now": self.clock.now()},
+            ):
+                self._advance_cursor(membership_id)
 
     def mark_handled(self, membership_id: int) -> int:
         """say/pass: every in_context delivery of this member becomes handled.
