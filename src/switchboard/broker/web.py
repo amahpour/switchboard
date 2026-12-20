@@ -94,7 +94,7 @@ from switchboard.broker.passwords import (
     password_problem,
     verify_password,
 )
-from switchboard.broker.service import ServiceError, is_member
+from switchboard.broker.service import PRIVATE_NEEDS_PEOPLE, ServiceError, is_member
 from switchboard.delivery import rules
 from switchboard.files import (
     FILE_ID_RE,
@@ -2228,7 +2228,7 @@ def install(app: FastAPI, state: "BrokerState") -> None:
                 raise ServiceError("bad_request", "private must be true or false")
             if private and not state.hosted:
                 # one person: a private room would be every room (§44.1)
-                raise ServiceError("bad_request", "private rooms are for a hosted broker, with people")
+                raise ServiceError("bad_request", PRIVATE_NEEDS_PEOPLE)
             room = state.service.create_room(name, creator=w.name, person_id=w.person_id, private=private)
             return _ok({"room": state.service.room_dict(room)})
         except ServiceError as e:
@@ -2908,6 +2908,26 @@ def install(app: FastAPI, state: "BrokerState") -> None:
                 text = state.service.remove_room_person(room, name[:64], me)
             fresh = state.store.room_by_id(room.id)
             return _ok({"text": text, "room": state.service.room_dict(fresh) if fresh else None})
+        except ServiceError as e:
+            return _svc_err(e)
+
+    # An admin makes a public room private (§44.1, #1185): one way, and only here (no command, no tool).
+    @app.post("/api/rooms/{slug}/private")
+    async def room_make_private(request: Request, slug: str) -> Response:
+        w = who(request)
+        if w is None or w.must_reset:
+            return unauthorized()
+        try:
+            if not state.hosted:  # before admin(), which would say only "people sign in to a hosted one"
+                raise ServiceError("bad_request", PRIVATE_NEEDS_PEOPLE)
+            w, no = admin(request, True)
+            if no is not None:
+                return no
+            assert w is not None
+            me = viewer(request)
+            room = state.service.room_for(slug, me)
+            made = state.service.make_room_private(room, me, hosted=state.hosted)
+            return _ok({"room": state.service.room_dict(made)})
         except ServiceError as e:
             return _svc_err(e)
 

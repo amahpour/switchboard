@@ -805,6 +805,11 @@
   // is theirs, and a private room's own Leave is in Members, as before (§44).
   function canLeave(r) { return isMember(r) && !r.private && state.everyone.length > 1; }
 
+  // Make private… is an admin's, on an open public room of a switchboard with people (§44.1, #1185): the
+  // server sends `admin` only to an admin of a hosted broker, and refuses everyone else again
+  function canMakePrivate(r) { return !!r && !r.private && !!state.me && state.me.admin === true; }
+  function roomMenuHasItems(r) { return canLeave(r) || canMakePrivate(r); }
+
   function memberOf(r, name, host) {
     if (!r) return null;
     return r.members.find(function (m) { return m.name === name && (m.host || '') === (host || ''); }) || null;
@@ -2261,9 +2266,9 @@
       $('preview-title').textContent = 'You’re viewing ' + r.name;
       $('preview-join').textContent = 'Join ' + r.name;
     }
-    const leave = canLeave(r);
-    $('room-menu-wrap').classList.toggle('hidden', !leave);
-    if (!leave) setRoomMenu(false);
+    const items = roomMenuHasItems(r);
+    $('room-menu-wrap').classList.toggle('hidden', !items);
+    if (!items) setRoomMenu(false);
   }
 
   // ------------------------------------------------------ the phone's More sheet (§29.2)
@@ -2281,8 +2286,10 @@
     { id: 'room-calls', label: 'Call settings', hint: callsHint },
     // the room's own menu (§63) holds one action, Leave, so on a phone it is this row and not a second "more"
     // button; shown when that menu would be (a member of a public room on a switchboard with people)
+    { id: 'room-menu-wrap', key: 'private', label: 'Make private…', glyph: 'lock', when: canMakePrivate,
+      hint: 'Only its people keep the room', run: function (r) { makeRoomPrivate(r); } },
     { id: 'room-menu-wrap', key: 'leave', label: function (r) { return 'Leave ' + r.name; }, glyph: 'logout',
-      danger: true, run: function (r) { leaveRoom(r); } },
+      danger: true, when: canLeave, run: function (r) { leaveRoom(r); } },
   ];
 
   // "60/60 an hour · hops 2/30": what the Budget and Hops chips say, for the limits that are on (#965)
@@ -2313,6 +2320,7 @@
     for (const item of MORE_ITEMS) {
       const source = $(item.id);
       if (!source || source.classList.contains('hidden')) continue;  // shown only when its icon button would be
+      if (item.when && !item.when(r)) continue;  // a row of the room's menu, shown when its own action is
       const row = btn(item.danger ? 'more-item more-danger' : 'more-item');
       row.setAttribute('role', item.check ? 'menuitemcheckbox' : 'menuitem');
       row.dataset.more = item.key || item.id;
@@ -2377,23 +2385,62 @@
     const menu = $('room-menu');
     const b = $('room-menu-btn');
     const r = activeRoom();
-    if (!open || !canLeave(r)) {
+    if (!open || !roomMenuHasItems(r)) {
       menu.classList.add('hidden');
       menu.replaceChildren();
       b.setAttribute('aria-expanded', 'false');
       return;
     }
-    const leave = btn('menu-item menu-danger', 'Leave ' + r.name);
-    leave.id = 'room-menu-leave';
-    leave.setAttribute('role', 'menuitem');
-    leave.addEventListener('click', function () {
-      setRoomMenu(false);
-      leaveRoom(r);
-    });
-    menu.replaceChildren(el('div', 'group-label', r.name), leave);
+    const rows = [];
+    if (canMakePrivate(r)) {
+      const priv = btn('menu-item', 'Make private…');
+      priv.id = 'room-menu-private';
+      priv.setAttribute('role', 'menuitem');
+      priv.addEventListener('click', function () {
+        setRoomMenu(false);
+        makeRoomPrivate(r);
+      });
+      rows.push(priv);
+    }
+    if (canLeave(r)) {
+      const leave = btn('menu-item menu-danger', 'Leave ' + r.name);
+      leave.id = 'room-menu-leave';
+      leave.setAttribute('role', 'menuitem');
+      leave.addEventListener('click', function () {
+        setRoomMenu(false);
+        leaveRoom(r);
+      });
+      rows.push(leave);
+    }
+    menu.replaceChildren(el('div', 'group-label', r.name), ...rows);
     menu.classList.remove('hidden');
     b.setAttribute('aria-expanded', 'true');
-    leave.focus();
+    rows[0].focus();
+  }
+
+  // Make private…, an admin's (§44.1, #1185), after a confirm that says who keeps the room and what the rest
+  // lose. The room's people stay and the admin joins them; the lock shows when the room list comes back, and
+  // the keyboard goes to the composer, since the menu that opened this is gone.
+  async function makeRoomPrivate(r) {
+    if (!state.me || !canMakePrivate(r)) return;
+    const keep = (r.people || []).slice();
+    if (keep.indexOf(state.me.human) < 0) keep.push(state.me.human);
+    const ok = await openDialog({ title: 'Make ' + r.name + ' private?',
+      body: plural(keep.length, 'person keeps', 'people keep') + ' it: ' + keep.join(', ') +
+        '. Everyone else loses ' + r.name + ' and its history, and their agents there leave.',
+      note: 'This can’t be undone: a private room can’t be made public again.',
+      action: 'Make private', danger: true });
+    if (!ok) return;
+    try {
+      await withFreshCheck(function () { return api('POST', '/api/rooms/' + encodeURIComponent(r.slug) + '/private'); });
+    } catch (e) {
+      await openDialog({ kind: 'notice', title: r.name + ' not made private', body: String(e.message || e), action: 'Close' });
+      return;
+    }
+    await loadRooms().catch(function () {});
+    const now = state.rooms.get(r.name);
+    if (now && now.private) renderRoomPeople();
+    $('input').focus();
   }
 
   // Leave, after a confirm that says what changes. They stay in the room, now a preview, and the keyboard

@@ -174,7 +174,7 @@ def person_cookie(hosted: tuple[InProcBroker, str], name: str) -> str:
     with httpx.Client(base_url=origin, headers=h) as c:
         signed = c.post("/api/signin/password", json={"name": f"{name}@example.com", "password": one_time})
         assert signed.status_code == 200, signed.text
-        chosen = c.post("/api/me/password", json={"password": "correct horse " + name})
+        chosen = c.post("/api/me/password", json={"password": "correct horse battery " + name})
         assert chosen.status_code == 200, chosen.text
         cookie = c.cookies.get("switchboard_session")
     assert cookie
@@ -249,3 +249,78 @@ def test_the_room_people_fit_a_phone(ui: UI, hosted: tuple[InProcBroker, str]) -
     expect(page.locator("#room-people .person-row")).to_have_count(1)
     width = page.evaluate("() => document.documentElement.scrollWidth - document.documentElement.clientWidth")
     assert width <= 0
+
+
+def fresh_check(hosted: tuple[InProcBroker, str]) -> None:
+    """The admin passes the password check again, so Make private… isn't asked for one (an admin's
+    write wants a check in the last five minutes, and this module's sign-in may be older)."""
+    b, admin = hosted
+    origin = b.state.web_origin.origin
+    h = {"Origin": origin, "X-Switchboard": "1"}
+    with httpx.Client(base_url=origin, headers=h, cookies={"switchboard_session": admin}) as c:
+        assert c.post("/api/signin/check", json={"password": ADMIN_PW}).status_code == 200
+
+
+@pytest.mark.parametrize("phone", [False, True])
+def test_an_admin_makes_a_public_room_private(ui: UI, hosted: tuple[InProcBroker, str], phone: bool) -> None:
+    """#1185: Make private… is in the room's menu (the More sheet on a phone), behind a confirm that names
+    who keeps the room and says the rest lose it and it can't be public again. After it the lock shows, the
+    action is gone, and the keyboard is in the composer. Fails if the action is missing, the confirm names no
+    one, the lock doesn't show without a reload, or focus is lost."""
+    b, _admin = hosted
+    name = "mine" + ("p" if phone else "")
+    b.on_loop(lambda: b.state.service.create_room("#" + name))
+    fresh_check(hosted)
+    page = admin_page(ui, hosted, **(PHONE if phone else {}))
+    if phone:
+        page.click("#rooms-toggle")
+    page.locator(f'#tabs .room[data-room="#{name}"]').click()
+    expect(page.locator(f'#tabs .room[data-room="#{name}"] svg.ic-hash')).to_have_count(1)
+    if phone:
+        page.click("#room-more")
+        row = page.locator('#more-list [data-more="private"]')
+        expect(row).to_have_text(re.compile("Make private"))
+        row.click()
+    else:
+        page.click("#room-menu-btn")
+        expect(page.locator("#room-menu-private")).to_be_focused()
+        page.click("#room-menu-private")
+    expect(page.locator("#app-dialog-title")).to_have_text(f"Make #{name} private?")
+    body = page.locator("#app-dialog-body")
+    expect(body).to_contain_text("1 person keeps it: alice")
+    expect(body).to_contain_text("Everyone else loses #" + name + " and its history")
+    expect(page.locator(".app-dialog-note")).to_contain_text("can’t be made public again")
+    page.click("#app-dialog-action")
+    expect(page.locator(f'#tabs .room[data-room="#{name}"] svg.ic-lock')).to_have_count(1)
+    expect(page.locator(".head-hash path")).to_have_attribute("d", re.compile(r"^M5"))
+    expect(page.locator("#room-people .group-label")).to_have_text("People (1) · private")
+    expect(page.locator("#input")).to_be_focused()
+    expect(page.locator("#room-menu-wrap")).to_be_hidden()  # nothing left in it: not public, nothing to leave
+    if phone:
+        page.click("#room-more")
+        expect(page.locator('#more-list [data-more="private"]')).to_have_count(0)
+        width = page.evaluate(
+            "() => document.documentElement.scrollWidth - document.documentElement.clientWidth"
+        )
+        assert width <= 0
+
+
+def test_a_non_admin_never_sees_make_private(ui: UI, hosted: tuple[InProcBroker, str]) -> None:
+    """#1185: a member's room menu has Leave and no Make private…, so one member can't hide a shared room.
+    Fails if the action shows for a person who isn't an admin."""
+    b, _admin = hosted
+    cookie = person_cookie(hosted, "dave")
+    b.on_loop(lambda: b.state.service.create_room("#shared"))
+    origin = b.state.web_origin.origin
+    h = {"Origin": origin, "X-Switchboard": "1"}
+    with httpx.Client(base_url=origin, headers=h, cookies={"switchboard_session": cookie}) as c:
+        assert c.post("/api/rooms/shared/people", json={"action": "add", "name": "dave"}).status_code == 200
+    ctx = ui.context()
+    ctx.add_cookies([{"name": "switchboard_session", "value": cookie, "url": origin}])
+    page = ctx.new_page()
+    page.goto(origin + "/")
+    expect(page.locator("#st-conn")).to_have_text("Connected")
+    page.locator('#tabs .room[data-room="#shared"]').click()
+    page.click("#room-menu-btn")
+    expect(page.locator("#room-menu-leave")).to_be_visible()
+    expect(page.locator("#room-menu-private")).to_have_count(0)

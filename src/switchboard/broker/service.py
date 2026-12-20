@@ -310,6 +310,10 @@ def _last_seen(t: dict[str, Any]) -> tuple[float | None, str | None]:
     return top, "seen"
 
 
+# what a desktop broker, with one person, says to a private room (§44.1)
+PRIVATE_NEEDS_PEOPLE = "private rooms are for a hosted broker, with people"
+
+
 class RoomService:
     def __init__(
         self,
@@ -682,6 +686,39 @@ class RoomService:
             )
         self.hub.unsubscribe_person(room.name, key)
         self.hub.members_changed(room.name)
+
+    def make_room_private(self, room: Room, admin_key: int, *, hosted: bool) -> Room:
+        """An admin turns a public room private (§44.1, #1185): its people (§63) keep it, and the admin
+        joins them; everyone else loses it as a person leaving a private room does (``_drop_person``).
+        One way: nothing sets ``rooms.private`` back. The route has checked that the caller is an admin."""
+        if not hosted:
+            raise ServiceError("bad_request", PRIVATE_NEEDS_PEOPLE)
+        if room.closed:
+            raise ServiceError("bad_request", f"{room.name} is closed")
+        if room.private:
+            raise ServiceError("conflict", f"{room.name} is private already")
+        by_name = self.person_name(admin_key) or "an admin"
+        with self.store.tx():
+            if not self.store.set_room_private(room.id):
+                raise ServiceError("conflict", f"{room.name} is private already")
+            self.store.room_person_add(room.id, admin_key, admin_key)
+            keep = set(self.store.room_people(room.id))
+            self.store.add_event(
+                "room_private", room_id=room.id, data={"by": admin_key, "people": sorted(keep)}
+            )
+        private = self.store.room_by_id(room.id)
+        assert private is not None
+        for key in [0] + [p.id for p in self.store.people()]:
+            if key not in keep:
+                self._drop_person(private, key)
+        # agents whose person the room never listed and who isn't on that list either (a gone token)
+        for m in self.store.members(private.id):
+            p = self.store.get_participant(m.participant_id)
+            if p is not None and (gone := self.host_person(p.host)) not in keep:
+                self._drop_person(private, gone)
+        self.post_notice(private, f"{private.name} was made private by {by_name}")
+        self.rooms_changed()
+        return private
 
     def person_gone(self, person_id: int) -> None:
         """Someone removed from switchboard leaves every private room, with their agents (§44.3), and
