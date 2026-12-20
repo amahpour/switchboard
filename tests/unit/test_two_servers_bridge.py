@@ -140,8 +140,12 @@ def test_desktop_steer_is_local_and_scoped(tmp_path: Path, monkeypatch: pytest.M
     ):
         log.write_text(bad)
         assert not ts.desktop_steered(tmp_path, sid, start, {})
-    log.write_text(line)
-    assert ts.desktop_steered(tmp_path, sid, start, {})
+    seen: dict[Path, tuple[int, int]] = {}
+    log.write_text(line.replace("steer", "start"))
+    assert not ts.desktop_steered(tmp_path, sid, start, seen)
+    with log.open("a") as stream:
+        stream.write(line)
+    assert ts.desktop_steered(tmp_path, sid, start, seen)
     assert not ts.desktop_steered(tmp_path, "", start, {})
     assert not ts.desktop_steered(tmp_path / "missing", sid, start, {})
     monkeypatch.delenv("SWITCHBOARD_WINDOWS_STEER", raising=False)

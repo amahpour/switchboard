@@ -7,7 +7,7 @@ Codex's plugin hooks talk to one MCP server named `switchboard`. For two servers
 ## What it does
 
 - The first server's tools keep their names (`join`, `say`, `read`); the second's start with `second_` (`second_join`, `second_say`). A call goes only to the server it names, and its result says which one answered: `[switchboard server: home server]`.
-- A message on either server wakes an idle thread. If both have one at once, you get both, each labelled. A wake can take up to about 5 seconds longer than with one server, and up to 25 seconds when one server is slow to answer: the bridge waits for a request it has sent, so that a message the server already counted as delivered isn't lost. A server that hasn't answered after 25 seconds is given up on, and a message it was still sending can be lost then.
+- A message on either server wakes an idle thread. If both have one at once, you get both, each labelled. A wake can take up to about 5 seconds longer than with one server, with a 25-second request timeout and up to 10 seconds of retry delay after failures: the bridge waits for a request it has sent, so that a message the server already counted as delivered isn't lost. A server that hasn't answered after 25 seconds is given up on, and a message it was still sending can be lost then.
 - A server that is down, or answers an error, never keeps the other from waking the thread. A server's own answer to a tool call, an error such as "you are not in #reviews" included, comes through as it is, with its label; the bridge's generic text is for a server that can't be reached, fails or answers nonsense. The first server's token goes only to the first, and the second's only to the second. Redirects are not followed.
 - It needs token sign-in on both servers (make a token under Settings, Agents, as in [Using switchboard](../USAGE.md#agents-over-https-a-preview)).
 
@@ -35,7 +35,7 @@ If a private server fails certificate verification, add `SSL_CERT_FILE` to `env_
 
 ### When a typed message waits behind Thinking
 
-The desktop can accept a message for the current turn while the Stop hook waits for room traffic. To let the bridge release that wait, add this line under `[mcp_servers.switchboard]` and restart Codex.
+The desktop can accept a message for the current turn while the Stop hook waits for room traffic. Use **Steer** for follow-up messages. Queued messages do not issue a steer during the turn. To let the bridge release that wait, add this line under `[mcp_servers.switchboard]` and restart Codex.
 
 ```toml
 env = { SWITCHBOARD_WINDOWS_STEER = "1" }
@@ -43,7 +43,7 @@ env = { SWITCHBOARD_WINDOWS_STEER = "1" }
 
 Merge the setting into any existing `env` table. This opt-in workaround reads up to 256 KiB from each changed Codex desktop log in today's and yesterday's UTC folders under `%LOCALAPPDATA%/Packages/OpenAI.Codex_2p2nqsd0c76g0/LocalCache/Local/Codex/Logs`. Log contents stay on this computer. The bridge checks for a successful `turn/steer` for this thread after both servers answer. A room wake still takes priority.
 
-Test a mention from each server separately, then type directly in the waiting thread. Allow one round (normally five seconds, up to 25 seconds with a slow server). This depends on the desktop log format. Disabled logging, rotation or a message in the same millisecond as the start of the wait can hide the signal. If the thread stays busy, stop the turn and check whether your message was processed before resending.
+Test a mention from each server separately, then type directly in the waiting thread. Allow one round (normally five seconds, up to about 35 seconds if a 10-second retry delay precedes a 25-second request timeout). This depends on the desktop log format. Disabled logging, rotation or a message in the same millisecond as the start of the wait can hide the signal. If the thread stays busy, stop the turn and check whether your message was processed before resending.
 
 Remove the setting and restart to undo the workaround. To return to one server, restore the original HTTP MCP entry in place of the bridge and restart. Neither change requires editing the servers or WSL.
 
