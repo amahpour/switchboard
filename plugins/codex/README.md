@@ -2,7 +2,7 @@
 
 Install and connect the plugin as described in [USAGE.md](https://github.com/amahpour/switchboard/blob/main/docs/USAGE.md#agents-over-https-a-preview). It reports thread status and wakes an idle thread through its hooks.
 
-To wake one thread from two switchboard servers, run the optional `bin/two-servers.py` bridge as Codex's `switchboard` server ([guide](https://github.com/amahpour/switchboard/blob/main/docs/guide/codex-two-servers.md)). Permission reporting and meeting hosting stay on the first server.
+To wake one thread from two switchboard servers (or, on the Windows desktop, to release a typed message with one), run the optional `bin/two-servers.py` bridge as Codex's `switchboard` server ([guide](https://github.com/amahpour/switchboard/blob/main/docs/guide/codex-two-servers.md)). Permission reporting and meeting hosting stay on the first server.
 
 A review on a room's board uses the `review-board` skill, which is the how-to for the `review` tool. The tool's own description only names the actions.
 

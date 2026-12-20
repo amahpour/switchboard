@@ -5,6 +5,12 @@
 # ///
 """Wake one Codex thread from two switchboard servers (docs/DESIGN.md §49.19, #1178).
 
+It also runs with one server (#1186): leave ``SWITCHBOARD_URL_2`` and ``SWITCHBOARD_AGENT_TOKEN_2`` unset.
+The reason is the Windows desktop's steer release (``SWITCHBOARD_WINDOWS_STEER=1``): a server can't see the
+desktop's local logs, so only this local process can release a Stop that a typed message has steered. With
+one server there is no ``second_`` prefix and Stop's wait is that server's alone; the file keeps its name so
+no existing config breaks.
+
 An optional local stdio MCP server. Codex runs it as its ``switchboard`` server (``uv run --script
 <this file>``), so the plugin's hooks reach it unchanged. It opens two independent MCP sessions over
 HTTPS, one to ``SWITCHBOARD_URL`` with ``SWITCHBOARD_AGENT_TOKEN`` and one to ``SWITCHBOARD_URL_2`` with
@@ -400,11 +406,16 @@ def scan_logs(root: Path, sid: str, start: dt.datetime, seen: dict[Path, tuple[i
 @dataclass
 class Bridge:
     primary: Upstream
-    second: Upstream
+    second: Upstream | None = None  # None: one server, for the Windows steer release (DESIGN §49.19)
     out: Any = None
     pending: dict[Any, asyncio.Task[Any]] = field(default_factory=dict)
     write_lock: threading.Lock = field(default_factory=threading.Lock)
     closing: bool = False
+
+    @property
+    def ups(self) -> tuple[Upstream, ...]:
+        """The servers this bridge talks to: one or two."""
+        return (self.primary,) if self.second is None else (self.primary, self.second)
 
     # ------------------------------------------------------------------ wire
     def send(self, msg: dict[str, Any]) -> None:
@@ -452,7 +463,7 @@ class Bridge:
                 k: str(info[k])[:64] for k in ("name", "title", "version") if isinstance(info.get(k), str)
             }
             keep.setdefault("version", "0")  # a broker refuses an initialize whose clientInfo has no version
-            for up in (self.primary, self.second):
+            for up in self.ups:
                 up.client_info = keep
         want = params.get("protocolVersion")
         self.reply(
@@ -480,14 +491,15 @@ class Bridge:
 
     # ----------------------------------------------------------------- tools
     async def tools_list(self) -> dict[str, Any]:
-        res = await asyncio.gather(
-            *(self._list(u) for u in (self.primary, self.second)), return_exceptions=True
-        )
-        for up, got in zip((self.primary, self.second), res, strict=True):
+        res = await asyncio.gather(*(self._list(u) for u in self.ups), return_exceptions=True)
+        for up, got in zip(self.ups, res, strict=True):
             if isinstance(got, list):
                 up.tools = got
-        if self.primary.tools is None and self.second.tools is None:
+        if all(u.tools is None for u in self.ups):
             raise Unavailable("no switchboard server could be reached")
+        if self.second is None:
+            assert self.primary.tools is not None
+            return {"tools": [self._described(t, self.primary, "") for t in self.primary.tools]}
         # one server down at the start: the same major version has the same tools, so name them from the other
         a = self.primary.tools if self.primary.tools is not None else self.second.tools
         b = self.second.tools if self.second.tools is not None else self.primary.tools
@@ -519,10 +531,10 @@ class Bridge:
         either prefix: hooks have their own path and filters. A name must be one the broker listed; while
         its list is unknown (it was down at the first tools/list) the other's stands in, since the same
         major version has the same tools. A name neither listed is no tool."""
-        if name.startswith(SECOND):
+        if name.startswith(SECOND) and self.second is not None:
             up, other, real = self.second, self.primary, name[len(SECOND) :]
         else:
-            up, other, real = self.primary, self.second, name
+            up, other, real = self.primary, self.second or self.primary, name
         if not real or real == HOOK:
             return None
         known = up.tools if up.tools is not None else other.tools
@@ -536,7 +548,7 @@ class Bridge:
             raise Unavailable("a tool call needs a name")
         if name == HOOK:
             return await self.hook(params.get("arguments"), params.get("_meta"))
-        if self.primary.tools is None and self.second.tools is None:
+        if all(u.tools is None for u in self.ups):
             await self.tools_list()
         found = self.owner(name)
         if found is None:
@@ -593,7 +605,7 @@ class Bridge:
             if (fields.get("tool_response") is not None or event == "UserPromptSubmit")
             else STATUS_S
         )
-        ups = (self.primary, self.second)
+        ups = self.ups
         res = await asyncio.gather(
             *(asyncio.wait_for(self._hook_call(u, fields, meta, read_s), read_s + 1) for u in ups),
             return_exceptions=True,
@@ -639,7 +651,7 @@ class Bridge:
                 return "{}"
 
     async def stop_round(self, fields: dict[str, Any], meta: dict[str, Any]) -> list[str]:
-        ups = (self.primary, self.second)
+        ups = self.ups
         woke = asyncio.Event()
         tasks = [asyncio.create_task(self._leg(u, fields, meta, woke)) for u in ups]
         try:
@@ -682,7 +694,7 @@ class Bridge:
     async def close(self) -> None:
         for t in list(self.pending.values()):
             t.cancel()
-        await asyncio.gather(self.primary.close(), self.second.close(), return_exceptions=True)
+        await asyncio.gather(*(u.close() for u in self.ups), return_exceptions=True)
 
 
 def meta_of(meta: Any) -> dict[str, Any]:
@@ -717,13 +729,17 @@ def labelled(result: dict[str, Any], label: str) -> dict[str, Any]:
     return out
 
 
-def config() -> tuple[Upstream, Upstream]:
-    """The two upstreams from the environment, or SystemExit(2) naming the variable, never its value."""
+def config() -> tuple[Upstream, Upstream | None]:
+    """The upstreams from the environment, or SystemExit(2) naming the variable, never its value. The first
+    pair is required. The second is optional: both unset (or empty) runs one server; exactly one of them set
+    is a mistake and fails closed."""
     env = os.environ
-    ups = []
+    ups: list[Upstream] = []
     for n, suffix, name in ((1, "", "primary"), (2, "_2", "second")):
         url_var, token_var = f"SWITCHBOARD_URL{suffix}", f"SWITCHBOARD_AGENT_TOKEN{suffix}"
         raw, token = env.get(url_var, ""), env.get(token_var, "")
+        if n == 2 and not raw and not token:
+            break
         if not raw or not token:
             sys.exit(f"switchboard two-servers: set {url_var} and {token_var}")
         try:
@@ -734,10 +750,10 @@ def config() -> tuple[Upstream, Upstream]:
             sys.exit(f"switchboard two-servers: {token_var} is not a usable token")
         label = clean_label(env.get(f"SWITCHBOARD_LABEL{suffix}", "")) or f"{n} ({origin_label(url)})"
         ups.append(Upstream(name, url, token, label))
-    return ups[0], ups[1]
+    return ups[0], (ups[1] if len(ups) > 1 else None)
 
 
-async def amain(primary: Upstream, second: Upstream, stdin: Any, stdout: Any) -> None:
+async def amain(primary: Upstream, second: Upstream | None, stdin: Any, stdout: Any) -> None:
     loop = asyncio.get_running_loop()
     lines: asyncio.Queue[bytes | None] = asyncio.Queue()
 

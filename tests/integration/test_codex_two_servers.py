@@ -317,3 +317,51 @@ def test_upstream_sessions_are_deleted_on_exit(codex_on: Any) -> None:
             and r2.deleted == r2.sessions
             and len(r1.sessions) == len(r2.sessions) == 1
         )
+
+
+# ------------------------------------------------------------------ one server (#1186)
+@pytest.fixture
+def one(tmp_home: Path) -> Iterator[InProcBroker]:
+    """One broker with a room named #reviews."""
+    a = InProcBroker(tmp_home).start()
+    try:
+        a.call("room.create", {"name": "#reviews"})
+        yield a
+    finally:
+        a.stop()
+
+
+def one_bridge(a: InProcBroker, tmp_path: Path, started: list[Bridge]) -> Bridge:
+    env = bridge_env(tmp_path, a.base, make_token(a), "", "")
+    for var in ("SWITCHBOARD_URL_2", "SWITCHBOARD_AGENT_TOKEN_2", "SWITCHBOARD_LABEL_2"):
+        env.pop(var)
+    br = Bridge(env, tmp_path / "one.err")
+    started.append(br)
+    br.initialize()
+    return br
+
+
+def test_one_server_lists_calls_and_wakes_a_stop(one: InProcBroker, tmp_path: Path) -> None:
+    """A bridge with only the first pair set lists the server's tools with no ``second_`` names, a call
+    reaches the broker (labelled), and a Stop parks and wakes on a room message. Fails on main, where the
+    bridge exits unless the second pair is set too."""
+    started: list[Bridge] = []
+    try:
+        br = one_bridge(one, tmp_path, started)
+        names = br.tools()
+        assert {"join", "say", "read", "wait"} <= set(names) and not any(
+            n.startswith("second_") for n in names
+        )
+        assert bodies(br.call("join", THREAD_A, room="#reviews", screen_name="codex-1"))["ok"]
+        refused = br.call("second_join", THREAD_A, room="#reviews", screen_name="codex-1")
+        assert refused["isError"] is True and "unknown tool" in Bridge.text(refused)
+        br.call("read", THREAD_A, room="#reviews")
+        stop = br.send_call("hook", THREAD_A, session_id=THREAD_A, event="Stop", wait_s="60")
+        until(lambda: parked(one, pid_of(one)))
+        say(one, "look at this")
+        reply = json.loads(Bridge.text(br.result(stop, 30)["result"]))
+        assert reply["decision"] == "block" and "look at this" in reply["reason"]
+        assert f"[switchboard server: {HOME}]" in reply["reason"]
+    finally:
+        for b in started:
+            b.close()
