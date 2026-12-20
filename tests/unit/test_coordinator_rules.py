@@ -118,15 +118,17 @@ def test_every_other_command_has_no_action_so_no_ticked_box_allows_it(text: str)
     assert cmds.coordinator_refusal(cmd, every) is not None
 
 
-@pytest.mark.parametrize("text", ["/remove", "/remove bob-1 now", "/kick bob-1"])
-def test_remove_with_no_name_or_extra_words_has_no_action(text: str) -> None:
-    """``members`` is for one named agent only (#1192). Fails if a bare ``/remove`` or a longer line reaches
-    the box. (The parser refuses some of these first; either way no action runs.)"""
-    try:
-        cmd = parse_command(text)
-    except cmds.CommandError:
-        return
-    assert cmds.coordinator_action(cmd) is None
+@pytest.mark.parametrize(
+    ("args", "action"),
+    [(("bob-1",), "members"), ((), None), (("bob-1", "now"), None), (("bob-1", "claude-2"), None)],
+)
+def test_members_covers_a_remove_of_exactly_one_name(args: tuple[str, ...], action: str | None) -> None:
+    """``members`` is for one named agent only (#1192, F2 of #1194). The commands are built directly, past the
+    parser, so this checks ``coordinator_action`` itself: one name needs ``members``, and no name or more than
+    one reaches no box even if a later parser let them through. Fails without the change (a ``/remove`` of
+    one name has no action on main) and if the one-name check is dropped."""
+    cmd = cmds.Command(name="remove", args=args, raw=" ".join(("/remove", *args)))
+    assert cmds.coordinator_action(cmd) == action
 
 
 def test_the_list_of_actions_is_the_five_and_a_command_is_refused_when_its_box_is_not_ticked() -> None:
