@@ -14,7 +14,7 @@ HTTPS, one to ``SWITCHBOARD_URL`` with ``SWITCHBOARD_AGENT_TOKEN`` and one to ``
   the one broker it names and its result comes back from that broker alone, labelled with it.
 * Hooks: ``UserPromptSubmit`` and ``PostToolUse`` go to both (the first only reports status, its answer is
   never passed on); only the broker that owns a tool gets its ``tool_response``. ``Stop`` is paired short requests to both (``STOP_WAIT_S`` each), both drained and
-  their messages combined, labelled, into the one answer; a request in flight is never cancelled. A broker that is
+  their messages combined, labelled, into the one answer; a wake never cancels a request in flight. A broker that is
   down, errors or times out never keeps the other from waking the thread. A tool call is never replayed.
 * Security: a client per origin, no redirects, each token sent only to its own origin, https only (and
   http for loopback names), generic errors, and both upstream sessions deleted on exit.
@@ -42,7 +42,7 @@ SUPPORTED = ("2025-06-18", "2025-03-26", "2024-11-05")
 SECOND = "second_"
 HOOK = "hook"
 STOP_WAIT_S = 10.0  # each Stop request's wait_s: the broker parks that less its 5 s margin (agent_http)
-STOP_READ_S = 25.0  # a Stop request that has not answered by now counts as failed
+STOP_READ_S = 25.0  # a Stop request, the whole of it, that has not answered by now counts as failed
 STATUS_S = 1.8  # a status hook with no result: Codex gives the second PostToolUse group 2 s
 CONTEXT_S = 8.0  # a hook that may carry context: Codex gives it 10 s
 CONNECT_S = 3.0
@@ -490,9 +490,9 @@ class Bridge:
 
     async def stop(self, fields: dict[str, Any], meta: dict[str, Any]) -> str:
         """Paired short Stop requests, both drained. Nothing from either: ask both again, until the hook's
-        own ``wait_s`` has run out. A request in flight is never cancelled, on a wake or otherwise: a broker
-        counts a message delivered when it answers, so a request cut off could lose one it had already
-        handed over."""
+        own ``wait_s`` has run out. A wake never cancels a request in flight: a broker counts a message
+        delivered when it answers, so a request cut off could lose one it had already handed over. Only a
+        request still unanswered after ``STOP_READ_S``, far past the broker's 5 s park, is given up."""
         loop = asyncio.get_running_loop()
         try:
             total = float(fields.get("wait_s") or 0)
@@ -512,9 +512,9 @@ class Bridge:
         woke = asyncio.Event()
         tasks = [asyncio.create_task(self._leg(u, fields, meta, woke)) for u in ups]
         try:
-            # A leg whose request is in flight is never cancelled: its broker counts a batch delivered when
-            # it answers, so a cut-off request could lose one. Each ends by itself, bounded by its own read
-            # timeout (STOP_READ_S). Only a leg still in its back-off, with nothing sent, stops early once
+            # A wake never cancels a leg whose request is in flight: its broker counts a batch delivered when
+            # it answers, so a cut-off request could lose one. Each ends by itself, within STOP_READ_S for the
+            # whole request (see _leg). Only a leg still in its back-off, with nothing sent, stops early once
             # the other side has woken the thread (see _leg).
             results = await asyncio.gather(*tasks)
         finally:
@@ -535,7 +535,10 @@ class Bridge:
             if woke.is_set():
                 return None
         try:
-            text = await self._hook_call(up, fields, meta, STOP_READ_S)
+            # The whole request has a deadline, not only each read: an SSE answer's heartbeats would reset a
+            # read timeout forever. A healthy broker answers within its 5 s park, so only a broken one is ever
+            # cut off here.
+            text = await asyncio.wait_for(self._hook_call(up, fields, meta, STOP_READ_S), STOP_READ_S)
         except Exception:  # Unavailable, or anything the answer did to the parser: this broker said nothing
             up.failures += 1
             return None

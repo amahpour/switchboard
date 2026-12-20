@@ -92,3 +92,26 @@ def test_an_mcp_error_result_reaches_codex_as_the_generic_text() -> None:
     ok_false = '{"ok":false,"error":"you are not in #reviews","code":"not_member"}'
     out = ts.labelled({"content": [{"type": "text", "text": ok_false}]}, "home")
     assert "isError" not in out and out["content"][0]["text"].endswith(ok_false)
+
+
+def test_a_stop_request_that_never_ends_is_given_up_at_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A broker whose Stop answer never ends (an SSE stream that only sends heartbeats resets a read timeout
+    forever) is given up at ``STOP_READ_S`` for the whole request, so the other broker's wake reaches Codex.
+    Fails if only each read is bounded: the round never returns."""
+    br = bridge(["say"], ["say"])
+    monkeypatch.setattr(ts, "STOP_READ_S", 0.2)
+
+    async def forever(up: Any, fields: Any, meta: Any, read_s: float) -> str:
+        await asyncio.Event().wait()  # an answer that keeps the connection busy and never finishes
+        return "{}"
+
+    async def woke_by_one(up: Any, fields: Any, meta: Any, read_s: float) -> str:
+        return '{"decision": "block", "reason": "news"}'
+
+    async def call(up: Any, fields: Any, meta: Any, read_s: float) -> str:
+        return await (woke_by_one if up is br.primary else forever)(up, fields, meta, read_s)
+
+    monkeypatch.setattr(br, "_hook_call", call)
+    parts = asyncio.run(asyncio.wait_for(br.stop_round({}, {}), 5))
+    assert parts == ["[switchboard server: one]\nnews"]
+    assert br.second.failures == 1
