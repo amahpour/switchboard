@@ -491,8 +491,9 @@ class Bridge:
     async def stop(self, fields: dict[str, Any], meta: dict[str, Any]) -> str:
         """Paired short Stop requests, both drained. Nothing from either: ask both again, until the hook's
         own ``wait_s`` has run out. A wake never cancels a request in flight: a broker counts a message
-        delivered when it answers, so a request cut off could lose one it had already handed over. Only a
-        request still unanswered after ``STOP_READ_S``, far past the broker's 5 s park, is given up."""
+        delivered when it answers, so a request cut off could lose one it had already handed over. A request
+        still unanswered after ``STOP_READ_S`` is given up, and so is one in flight when Codex ends the hook
+        or the bridge exits: a message it carried can be lost then."""
         loop = asyncio.get_running_loop()
         try:
             total = float(fields.get("wait_s") or 0)
@@ -536,8 +537,8 @@ class Bridge:
                 return None
         try:
             # The whole request has a deadline, not only each read: an SSE answer's heartbeats would reset a
-            # read timeout forever. A healthy broker answers within its 5 s park, so only a broken one is ever
-            # cut off here.
+            # read timeout forever. The broker parks 5 s, but the network or a proxy can take longer, so a
+            # request cut off here can lose a message its broker already counted as delivered (DESIGN §49.19).
             text = await asyncio.wait_for(self._hook_call(up, fields, meta, STOP_READ_S), STOP_READ_S)
         except Exception:  # Unavailable, or anything the answer did to the parser: this broker said nothing
             up.failures += 1
