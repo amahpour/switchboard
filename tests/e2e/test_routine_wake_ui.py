@@ -83,7 +83,7 @@ def test_a_cloud_tokens_row_saves_shows_and_removes_its_routine_wake(
             page.click("#rooms-toggle")
         open_settings(page, "agents")
         agents = page.locator(f"#agent-cloud-agents-{tid}")
-        expect(agents).to_contain_text("2 agents of 5 on this token")
+        expect(agents).to_contain_text(f"2 agents of {cloud.MAX_AGENTS} on this token")
         expect(page.locator(f"#agent-cloud-{tid}-builder")).to_contain_text(f"in {room}")
         expect(page.locator(f"#agent-cloud-agents-{coding['id']}")).to_have_count(0)
         opener = page.locator(f"#agent-wake-open-{k}")

@@ -20,7 +20,7 @@ from switchboard.models import session_key as make_session_key
 
 # a cloud agent's session (#1064): its token's id and the name it joined with, which ``agent_http`` names it
 TOKEN_SESSION_RE = re.compile(r"token-([1-9][0-9]{0,17}):([a-z][a-z0-9_-]{0,23})")
-MAX_AGENTS = 5  # named agents a cloud token may be at once (#1064)
+MAX_AGENTS = 20  # named agents a cloud token may be at once (#1064; 5 until #1193)
 TOO_MANY = (
     f"this cloud agent's token is {MAX_AGENTS} agents already, each in a room under its own name: join as one"
     " of them, or leave() every room as one first"
@@ -67,8 +67,9 @@ class CloudAdapter(Adapter):
         return make_session_key(self.harness, host, thread_id)
 
     def join_conflict(self, store: Any, thread_id: str | None, host: str) -> str | None:
-        """A sixth name on one token is refused (#1064): its agents are the names it is in a room as now. The
-        join runs with no await between this and the membership it makes, so two joins can't both pass."""
+        """A name past the cap on one token is refused (#1064): its agents are the names it is in a room as
+        now. The join runs with no await between this and the membership it makes, so two joins can't both
+        pass."""
         m = TOKEN_SESSION_RE.fullmatch(thread_id or "")
         if m is None:
             return None  # session_key() refuses it

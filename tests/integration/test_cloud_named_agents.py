@@ -1,5 +1,5 @@
-"""A cloud token's named agents (#1064, DESIGN.md §49.16): one sign-in, up to five agents, each the token and
-the name it joins with.
+"""A cloud token's named agents (#1064, DESIGN.md §49.16): one sign-in, up to twenty agents, each the token
+and the name it joins with.
 
 The clients are the plain Streamable-HTTP MCP client of ``test_cloud_agents`` (``Cloud``): each ``start()`` is
 a new MCP connection, as a reconnect, a new chat or a new routine run is. Nothing a client says about itself
@@ -255,26 +255,27 @@ def test_only_a_cloud_tokens_tool_list_offers_screen_name(build: InProcBroker) -
         other.close()
 
 
-def test_a_sixth_name_on_one_token_is_refused(build: InProcBroker) -> None:
-    """A cloud token may be five named agents: a sixth name is refused, while one of the five joins again
-    (another room too), and once one leaves every room its place is free. Another token's agents don't
-    count. Fails if a token can be any number of agents, or the cap counts a name twice."""
+def test_a_name_past_the_cap_on_one_token_is_refused(build: InProcBroker) -> None:
+    """A cloud token may be ``MAX_AGENTS`` (20) named agents: one more name is refused, while one of them
+    joins again (another room too), and once one leaves every room its place is free. Another token's
+    agents don't count. Fails if a token can be any number of agents, or the cap counts a name twice."""
     token = make_token(build, "phone-chat", cloud=True)
-    names = ["a1", "a2", "a3", "a4", "a5"]
+    names = [f"a{i}" for i in range(1, cloud.MAX_AGENTS + 1)]
+    assert len(names) == cloud.MAX_AGENTS == 20  # #1193: it was 5
     conns = {n: Cloud(build, token).start() for n in names}
     extra = Cloud(build, token).start()
     other = Cloud(build, make_token(build, "laptop-chat", cloud=True)).start()
     try:
         for n in names:
             assert conns[n].call("join", room="#build", screen_name=n)["ok"], n
-        got = extra.call("join", room="#build", screen_name="a6")
+        got = extra.call("join", room="#build", screen_name="over")
         assert not got["ok"] and got["code"] == "conflict" and got["error"] == cloud.TOO_MANY
-        assert "a6" not in members(build, "#build")
+        assert "over" not in members(build, "#build")
         assert conns["a1"].call("join", room="#build", screen_name="a1")["ok"]  # the same agent again
-        assert conns["a2"].call("join", room="#ops", screen_name="a2")["ok"]  # one of the five, elsewhere
+        assert conns["a2"].call("join", room="#ops", screen_name="a2")["ok"]  # one of them, elsewhere
         assert other.call("join", room="#build", screen_name="b1")["ok"]
-        assert conns["a5"].call("leave", room="#build")["ok"]
-        assert extra.call("join", room="#build", screen_name="a6")["ok"]
+        assert conns[names[-1]].call("leave", room="#build")["ok"]
+        assert extra.call("join", room="#build", screen_name="over")["ok"]
     finally:
         for c in (*conns.values(), extra, other):
             c.close()
@@ -323,7 +324,7 @@ def test_settings_lists_a_cloud_tokens_agents_under_it(build: InProcBroker, web:
             {"name": "builder", "rooms": ["#build"], "wake": {"set": False}},
             {"name": "chat", "rooms": ["#build", "#ops"], "wake": {"set": False}},
         ]
-        assert tokens["phone-chat"]["max_agents"] == cloud.MAX_AGENTS == 5
+        assert tokens["phone-chat"]["max_agents"] == cloud.MAX_AGENTS == 20
         assert "agents" not in tokens["laptop"]
     finally:
         a.close()
