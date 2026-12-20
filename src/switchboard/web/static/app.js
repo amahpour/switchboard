@@ -6205,19 +6205,18 @@
     return li;
   }
 
-  // A cloud token's named agents (#1064): one sign-in, up to max_agents, each joining a room with its own name. Each is
+  // A cloud token's named agents (#1064): one sign-in, any number of agents, each joining a room with its own name. Each is
   // listed under its token with the rooms it is in and its own wake. A name is the agent's own label, and changes
   // nothing it may do.
   function cloudAgentList(t) {
     const wrap = el('div', 'agent-cloud-agents');
     wrap.id = 'agent-cloud-agents-' + t.id;
-    const max = t.max_agents || 20;
     if (!t.agents.length) {
       wrap.append(el('span', 'agent-cloud-meta', 'No agents yet. Each agent that uses this token joins a room with its own'
-        + ' name, up to ' + max + '; each one is listed here, with its own wake.'));
+        + ' name and is listed here with its own wake.'));
       return wrap;
     }
-    wrap.append(el('span', 'agent-cloud-meta', plural(t.agents.length, 'agent', 'agents') + ' of ' + max + ' on this token'));
+    wrap.append(el('span', 'agent-cloud-meta', plural(t.agents.length, 'agent', 'agents') + ' on this token'));
     const list = el('ul', 'agent-cloud-list');
     t.agents.forEach(function (a) {
       const li = el('li', 'agent-cloud');

@@ -255,29 +255,27 @@ def test_only_a_cloud_tokens_tool_list_offers_screen_name(build: InProcBroker) -
         other.close()
 
 
-def test_a_name_past_the_cap_on_one_token_is_refused(build: InProcBroker) -> None:
-    """A cloud token may be ``MAX_AGENTS`` (20) named agents: one more name is refused, while one of them
-    joins again (another room too), and once one leaves every room its place is free. Another token's
-    agents don't count. Fails if a token can be any number of agents, or the cap counts a name twice."""
+def test_one_token_joins_as_more_names_than_the_old_cap(build: InProcBroker) -> None:
+    """A cloud token has no cap on its named agents (#1193; it was 5, then 20): 21 names join, each its own
+    member and none refused, while one of them joins again (another room too), another token's agents are
+    its own, and one that leaves every room is gone from the room. Fails if a count of a token's names
+    refuses a join."""
     token = make_token(build, "phone-chat", cloud=True)
-    names = [f"a{i}" for i in range(1, cloud.MAX_AGENTS + 1)]
-    assert len(names) == cloud.MAX_AGENTS == 20  # #1193: it was 5
+    names = [f"a{i}" for i in range(1, 22)]
     conns = {n: Cloud(build, token).start() for n in names}
-    extra = Cloud(build, token).start()
     other = Cloud(build, make_token(build, "laptop-chat", cloud=True)).start()
     try:
         for n in names:
             assert conns[n].call("join", room="#build", screen_name=n)["ok"], n
-        got = extra.call("join", room="#build", screen_name="over")
-        assert not got["ok"] and got["code"] == "conflict" and got["error"] == cloud.TOO_MANY
-        assert "over" not in members(build, "#build")
+        assert set(members(build, "#build")) == set(names)
         assert conns["a1"].call("join", room="#build", screen_name="a1")["ok"]  # the same agent again
         assert conns["a2"].call("join", room="#ops", screen_name="a2")["ok"]  # one of them, elsewhere
         assert other.call("join", room="#build", screen_name="b1")["ok"]
         assert conns[names[-1]].call("leave", room="#build")["ok"]
-        assert extra.call("join", room="#build", screen_name="over")["ok"]
+        assert names[-1] not in members(build, "#build")
+        assert set(members(build, "#build")) == {*names[:-1], "b1"}
     finally:
-        for c in (*conns.values(), extra, other):
+        for c in (*conns.values(), other):
             c.close()
 
 
@@ -310,8 +308,9 @@ def test_revoking_the_token_or_a_switch_ends_all_of_its_agents(
 
 
 def test_settings_lists_a_cloud_tokens_agents_under_it(build: InProcBroker, web: httpx.Client) -> None:
-    """``GET /api/agent-tokens`` lists a cloud token's agents under it, each with its rooms and its wake, and
-    the cap; a coding agent's token lists none. Fails if the agents aren't listed, or a coding token's are."""
+    """``GET /api/agent-tokens`` lists a cloud token's agents under it, each with its rooms and its wake,
+    and no ``max_agents`` (#1193); a coding agent's token lists none. Fails if the agents aren't listed, a
+    coding token's are, or the cap is sent again."""
     token = make_token(build, "phone-chat", cloud=True)
     make_token(build, "laptop", cloud=False)
     a, b = Cloud(build, token).start(), Cloud(build, token).start()
@@ -324,7 +323,7 @@ def test_settings_lists_a_cloud_tokens_agents_under_it(build: InProcBroker, web:
             {"name": "builder", "rooms": ["#build"], "wake": {"set": False}},
             {"name": "chat", "rooms": ["#build", "#ops"], "wake": {"set": False}},
         ]
-        assert tokens["phone-chat"]["max_agents"] == cloud.MAX_AGENTS == 20
+        assert "max_agents" not in tokens["phone-chat"]
         assert "agents" not in tokens["laptop"]
     finally:
         a.close()
