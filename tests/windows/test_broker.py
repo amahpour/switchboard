@@ -36,23 +36,17 @@ def test_lock(tmp_path: Path) -> None:
 
 def test_shared_home(tmp_path: Path) -> None:
     """A directory granting Everyone access cannot store broker secrets."""
-    import win32security as sec
-
     from switchboard.paths import UnsafePathError, ensure_private_dir
 
     home = ensure_private_dir(tmp_path / "home")
-    info = sec.DACL_SECURITY_INFORMATION
-    original = sec.GetFileSecurity(str(home), info)
-    shared = sec.GetFileSecurity(str(home), info)
-    acl = shared.GetSecurityDescriptorDacl()
-    acl.AddAccessAllowedAce(sec.ACL_REVISION, 1, sec.ConvertStringSidToSid("S-1-1-0"))
-    shared.SetSecurityDescriptorDacl(True, acl, False)
+    everyone = "*S-1-1-0"  # by SID, so the name's language doesn't matter
+    subprocess.run(["icacls", str(home), "/grant", f"{everyone}:(R)"], check=True, capture_output=True)
     try:
-        sec.SetFileSecurity(str(home), info, shared)
         with pytest.raises(UnsafePathError):
             ensure_private_dir(home)
     finally:
-        sec.SetFileSecurity(str(home), info, original)
+        subprocess.run(["icacls", str(home), "/remove:g", everyone], check=True, capture_output=True)
+    ensure_private_dir(home)
 
 
 def test_foreground(tmp_path: Path) -> None:
