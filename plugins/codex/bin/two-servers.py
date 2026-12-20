@@ -390,6 +390,7 @@ def scan_logs(root: Path, sid: str, start: dt.datetime, seen: dict[Path, tuple[i
                     if old:
                         break
                     suffix = data[:4096]
+                # At the byte limit, skip older unread bytes rather than rescan the same tail.
                 seen[path] = (before.st_size, before.st_mtime_ns)
         except OSError:
             continue

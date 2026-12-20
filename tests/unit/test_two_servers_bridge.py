@@ -137,6 +137,8 @@ def desktop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, str,
     monkeypatch.setattr(
         ts, "dt", SimpleNamespace(datetime=clock, timezone=dt.timezone, timedelta=dt.timedelta)
     )
+    # Freeze only the bridge module's clock. asyncio and pytest keep their real clocks.
+    monkeypatch.setattr(ts, "time", SimpleNamespace(monotonic=lambda: 0.0))
     folder = tmp_path / stamp.strftime("%Y/%m/%d")
     folder.mkdir(parents=True)
     return folder / "codex-desktop-test.log", sid, line, start
@@ -191,6 +193,20 @@ def test_steer_drains_both_and_preserves_room_reply(
     result = asyncio.run(br.stop({"session_id": "thread", "wait_s": "86390"}, {}))
     assert len(calls) == 1
     assert result == ('{"decision": "block", "reason": "room delivery"}' if parts else "{}")
+
+
+def test_steer_scan_deadline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, desktop: Any) -> None:
+    """A scan that reaches its deadline leaves the log eligible for the next quiet round."""
+    log, sid, line, start = desktop
+    log.write_text(line)
+    seen: dict[Path, tuple[int, int]] = {}
+    # Start at zero, then reach the deadline during discovery without sleeping.
+    ticks = iter((0.0, ts.SCAN_SECONDS))
+    with monkeypatch.context() as patch:
+        patch.setattr(ts.time, "monotonic", lambda: next(ticks, ts.SCAN_SECONDS))
+        assert not ts.desktop_steered(tmp_path, sid, start, seen)
+    assert not seen
+    assert ts.desktop_steered(tmp_path, sid, start, seen)
 
 
 def test_steer_scan_limits_and_busy_log(
