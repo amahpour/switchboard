@@ -562,7 +562,12 @@ def answer(text: str) -> dict[str, Any]:
 
 def labelled(result: dict[str, Any], label: str) -> dict[str, Any]:
     """A tool's result, with its broker named in front of its first text block. Only the fields a result
-    has are kept."""
+    has are kept. The broker's own errors are normal results (``{"ok": false, ...}``, DESIGN §5.1), so an
+    ``isError`` result is the MCP layer failing, and its text, which can hold upstream diagnostics, becomes
+    the generic one."""
+    if result.get("isError") is True:
+        text = f"[switchboard server: {label}]\n{GENERIC_ERR.format(label=label)}"
+        return {"content": [{"type": "text", "text": text}], "isError": True}
     out: dict[str, Any] = {}
     content = []
     named = False
@@ -575,8 +580,6 @@ def labelled(result: dict[str, Any], label: str) -> dict[str, Any]:
     if not named:
         content.insert(0, {"type": "text", "text": f"[switchboard server: {label}]"})
     out["content"] = content
-    if result.get("isError") is True:
-        out["isError"] = True
     return out
 
 

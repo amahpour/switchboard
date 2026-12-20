@@ -76,3 +76,19 @@ def test_a_malformed_address_never_puts_itself_in_the_message() -> None:
             ts.server_url(raw)
         assert "hunter2" not in str(e.value) and "alice" not in str(e.value)
         assert e.value.__cause__ is None and e.value.__suppress_context__
+
+
+def test_an_mcp_error_result_reaches_codex_as_the_generic_text() -> None:
+    """A tool result with ``isError`` is the MCP layer failing (the broker's own errors are ``{"ok": false}``
+    results, DESIGN §5.1), so its text becomes the bridge's generic one, labelled and still an error; a
+    broker's ``{"ok": false}`` answer passes as it is. Fails if the upstream's error text is copied
+    through."""
+    raw = "Traceback: RAW-UPSTREAM-DIAGNOSTIC at /srv/app.py"
+    out = ts.labelled({"isError": True, "content": [{"type": "text", "text": raw}]}, "home")
+    assert out["isError"] is True
+    assert out["content"] == [
+        {"type": "text", "text": "[switchboard server: home]\nswitchboard server home returned an error"}
+    ]
+    ok_false = '{"ok":false,"error":"you are not in #reviews","code":"not_member"}'
+    out = ts.labelled({"content": [{"type": "text", "text": ok_false}]}, "home")
+    assert "isError" not in out and out["content"][0]["text"].endswith(ok_false)
