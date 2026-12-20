@@ -144,3 +144,30 @@ def test_leaving_the_last_room_forgets_it(w: World) -> None:
 )
 def test_how_long_a_wait_lasted_is_said_in_a_word_or_two(secs: float, text: str) -> None:
     assert _held(secs) == text
+
+
+@pytest.mark.parametrize(
+    ("turn", "acked", "confirmed"),
+    [("t1", True, True), ("t2", True, False), (None, True, False), ("t1", False, False)],
+)
+def test_only_an_acknowledged_wake_survives_a_same_turn_steer(
+    w: World, turn: str | None, acked: bool, confirmed: bool
+) -> None:
+    """A steer continues the wake. Esc and a fresh prompt still leave its text unread (#1187)."""
+    p, m = https_session(w, "codex", "codex-1", HTTPS_CODEX)
+    w.hook(p, "UserPromptSubmit", gen="t1")
+    w.hook(p, "Stop", gen="t1")
+    sink = stop_wait(w, p, conn_id=7)
+    msg = w.human("one more thing")
+    [wake] = w.resolved(sink.id)
+    if acked:
+        w.actions += w.engine.on_hook_ack(wake["batch_id"], wake["ack"])
+    w.hook(p, "UserPromptSubmit", gen=turn)
+    if confirmed:
+        assert w.states(m)[msg.id] == "in_context"
+        assert w.hook(p, "PostToolUse", ok=True, gen=turn) is None
+        assert w.store.mark_handled(m.id) == 1  # pass() or an ordinary say()
+        w.hook(p, "Stop", gen=turn)
+        assert w.states(m)[msg.id] == "handled"
+    else:
+        assert w.states(m)[msg.id] == "pending"

@@ -1598,7 +1598,7 @@ class Engine:
             # settles the main agent's continuations, ends its turn or waits, changes
             # its status, or gets context or a Stop continue (which would continue it).
             return None, out
-        out += self._settle_continues(p, ev)
+        out += self._settle_continues(p, ev, mid_turn=mid_turn)
         if E == "PreToolUse":
             action_bid = self.first_action.pop(p.id) if p.id in self.first_action else None
             if action_bid is not None:
@@ -1716,14 +1716,17 @@ class Engine:
         out += self.expire_pull_batches(p.id, f"hook:{ev.ev}", before=t, paths=("wait",))
         return out
 
-    def _settle_continues(self, p: Participant, ev: HookEvent) -> list[Action]:
+    def _settle_continues(self, p: Participant, ev: HookEvent, *, mid_turn: bool) -> list[Action]:
         """This session's unconfirmed stop continuations, judged by this hook (§8.7)."""
         out: list[Action] = []
         adapter = self.adapter(p)
         for bid, c in list(self.continues.items()):
             if c.participant_id != p.id:
                 continue
-            v = adapter.continue_verdict(p, c.acked_at is not None, ev)
+            # Steered input continues the turn that received the wake (#1187). Use the
+            # adapter's decision from before the participant's turn id was updated.
+            acked = c.acked_at is not None
+            v = "confirm" if mid_turn and acked else adapter.continue_verdict(p, acked, ev)
             if v == "confirm":
                 t = ev.t if ev.t else self.now()
                 self.store.set_batch_times(bid, turn_start_at=t)  # §12.5: "first hook"
