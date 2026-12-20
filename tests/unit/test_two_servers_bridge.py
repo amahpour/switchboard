@@ -7,9 +7,14 @@ need a state a real run reaches only by luck (a broker down at the first ``tools
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import importlib.util
+import json
+import os
+import stat
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -115,3 +120,158 @@ def test_a_stop_request_that_never_ends_is_given_up_at_the_deadline(monkeypatch:
     parts = asyncio.run(asyncio.wait_for(br.stop_round({}, {}), 5))
     assert parts == ["[switchboard server: one]\nnews"]
     assert br.second.failures == 1
+
+
+@pytest.fixture
+def desktop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, str, str, dt.datetime]:
+    """Use recorded inputs, with the UTC date pinned across midnight regardless of local time."""
+    fixture = Path(__file__).parents[1] / "fixtures/payloads/codex/desktop-steer.txt"
+    record = json.loads(fixture.read_text())
+    line = record["log"]
+    sid = record["stop"]["session_id"]
+    assert f" conversationId={sid} " in line
+    stamp = dt.datetime.fromisoformat(line.split()[0])
+    start = stamp - dt.timedelta(milliseconds=1)
+    now = (stamp + dt.timedelta(days=1)).replace(hour=0, minute=0)
+    clock = SimpleNamespace(now=lambda zone: now.astimezone(zone))
+    monkeypatch.setattr(
+        ts, "dt", SimpleNamespace(datetime=clock, timezone=dt.timezone, timedelta=dt.timedelta)
+    )
+    # Freeze only the bridge module's clock. asyncio and pytest keep their real clocks.
+    monkeypatch.setattr(ts, "time", SimpleNamespace(monotonic=lambda: 0.0))
+    folder = tmp_path / stamp.strftime("%Y/%m/%d")
+    folder.mkdir(parents=True)
+    return folder / "codex-desktop-test.log", sid, line, start
+
+
+def test_desktop_steer_is_local_and_scoped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, desktop: Any
+) -> None:
+    """Only a fresh, successful steer of this exact thread may release Stop (#1186)."""
+    log, sid, line, start = desktop
+    for bad in (
+        line.replace(sid, sid[:-1] + "2"),
+        line.replace("null", "500"),
+        line.replace("steer", "start"),
+        start.isoformat(timespec="milliseconds")[:23] + line[23:],
+        line.rstrip(),
+        "untrusted text " + line,
+    ):
+        log.write_text(bad)
+        assert not ts.desktop_steered(tmp_path, sid, start, {})
+    seen: dict[Path, tuple[int, int]] = {}
+    log.write_text(line.replace("steer", "start"))
+    assert not ts.desktop_steered(tmp_path, sid, start, seen)
+    with log.open("a") as stream:
+        stream.write(line)
+    assert ts.desktop_steered(tmp_path, sid, start, seen)
+    assert not ts.desktop_steered(tmp_path, "", start, {})
+    assert not ts.desktop_steered(tmp_path / "missing", sid, start, {})
+    monkeypatch.delenv("SWITCHBOARD_WINDOWS_STEER", raising=False)
+    assert ts.desktop_logs() is None
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setenv("SWITCHBOARD_WINDOWS_STEER", "1")
+    assert (ts.desktop_logs() is not None) == (sys.platform == "win32")
+
+
+@pytest.mark.parametrize("parts", [[], ["room delivery"]])
+def test_steer_drains_both_and_preserves_room_reply(
+    monkeypatch: pytest.MonkeyPatch, parts: list[str]
+) -> None:
+    """A pending steer releases a quiet round, without swallowing a simultaneous room wake."""
+    br = bridge(["say"], ["say"])
+    calls: list[tuple[Any, ...]] = []
+
+    async def one_round(*args: Any) -> list[str]:
+        calls.append(args)
+        assert len(calls) == 1
+        return parts
+
+    monkeypatch.setattr(ts, "desktop_logs", lambda: Path("."))
+    monkeypatch.setattr(ts, "desktop_steered", lambda *_: True)
+    monkeypatch.setattr(br, "stop_round", one_round)
+    result = asyncio.run(br.stop({"session_id": "thread", "wait_s": "86390"}, {}))
+    assert len(calls) == 1
+    assert result == ('{"decision": "block", "reason": "room delivery"}' if parts else "{}")
+
+
+def test_steer_scan_deadline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, desktop: Any) -> None:
+    """A scan that reaches its deadline leaves the log eligible for the next quiet round."""
+    log, sid, line, start = desktop
+    log.write_text(line)
+    seen: dict[Path, tuple[int, int]] = {}
+    # Start at zero, then reach the deadline during discovery without sleeping.
+    ticks = iter((0.0, ts.SCAN_SECONDS))
+    with monkeypatch.context() as patch:
+        patch.setattr(ts.time, "monotonic", lambda: next(ticks, ts.SCAN_SECONDS))
+        assert not ts.desktop_steered(tmp_path, sid, start, seen)
+    assert not seen
+    assert ts.desktop_steered(tmp_path, sid, start, seen)
+
+
+def test_steer_scan_limits_and_busy_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, desktop: Any
+) -> None:
+    """Look past the old 256 KiB cutoff while respecting a shared file and byte budget."""
+    log, sid, line, start = desktop
+    log.write_bytes(line.encode() + b"noise".ljust(300000, b"x"))
+    assert ts.desktop_steered(tmp_path, sid, start, {})
+    other = log.with_name("codex-desktop-new.log")
+    other.write_bytes(b"x" * 65536)
+    stamp = log.stat().st_mtime + 10
+    os.utime(other, (stamp, stamp))
+    monkeypatch.setattr(ts, "SCAN_FILES", 1)
+    assert not ts.desktop_steered(tmp_path, sid, start, {})
+    monkeypatch.setattr(ts, "SCAN_FILES", 2)
+    monkeypatch.setattr(ts, "SCAN_BYTES", 350000)
+    assert not ts.desktop_steered(tmp_path, sid, start, {})
+    monkeypatch.setattr(ts, "SCAN_BYTES", 400000)
+    assert ts.desktop_steered(tmp_path, sid, start, {})
+    monkeypatch.setattr(ts, "SCAN_ENTRIES_PER_DAY", 0)
+    assert not ts.desktop_steered(tmp_path, sid, start, {})
+
+
+def test_no_redirects_or_special_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, desktop: Any) -> None:
+    """Refuse a junction above the date folder and non-regular candidates before opening."""
+    log, sid, line, start = desktop
+    log.write_text(line)
+    original = Path.lstat
+
+    def redirected(path: Path) -> Any:
+        if path == log.parents[2]:
+            return SimpleNamespace(st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
+        return original(path)
+
+    monkeypatch.setattr(Path, "lstat", redirected)
+    assert not ts.desktop_steered(tmp_path, sid, start, {})
+    monkeypatch.setattr(Path, "lstat", original)
+    log.unlink()
+    log.mkdir()
+    assert ts.plain_path(log, directory=False) is None
+    if hasattr(os, "mkfifo"):
+        log.rmdir()
+        os.mkfifo(log)
+        assert ts.plain_path(log, directory=False) is None
+
+
+def test_blocked_scan_does_not_hold_stop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stalled filesystem cannot keep the next broker round from delivering a wake."""
+    br = bridge(["say"], ["say"])
+    rounds = iter([[], ["news"]])
+
+    async def one_round(*args: Any) -> list[str]:
+        return next(rounds)
+
+    async def blocked(*args: Any) -> bool:
+        await asyncio.Event().wait()
+        return False
+
+    monkeypatch.setattr(br, "stop_round", one_round)
+    monkeypatch.setattr(ts, "desktop_logs", lambda: Path("."))
+    monkeypatch.setattr(ts, "SCAN_SECONDS", 0.02)
+    monkeypatch.setattr(ts.asyncio, "to_thread", blocked)
+
+    async def run() -> str:
+        return await asyncio.wait_for(br.stop({"session_id": "thread", "wait_s": "60"}, {}), 2)
+
+    assert json.loads(asyncio.run(run()))["reason"] == "news"
