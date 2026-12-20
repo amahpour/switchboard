@@ -977,7 +977,10 @@ def main(argv: list[str] | None = None) -> int:
         "stop", "status", "login", "logout", "rooms", "create", "say", "cmd", "who", "tail", "report",
         "backup", "restore",
     }:
-        print("switchboard: Windows has no Unix socket CLI. Use the web UI or Ctrl+C to stop.", file=sys.stderr)
+        message = "Use the web UI or Ctrl+C to stop. Unix socket commands are unavailable on Windows."
+        if args.cmd in {"backup", "restore"}:
+            message = "Backup and restore are unavailable in the Windows preview."
+        print(f"switchboard: {message}", file=sys.stderr)
         return EXIT_USAGE
     from switchboard.mcp.client import BrokerDown, RpcError
     from switchboard.paths import UnsafePathError

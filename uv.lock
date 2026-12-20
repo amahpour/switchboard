@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 2
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.15'",
@@ -2390,6 +2390,7 @@ dependencies = [
     { name = "fido2" },
     { name = "httpx" },
     { name = "mcp" },
+    { name = "pywin32", marker = "sys_platform == 'win32'" },
     { name = "sqlalchemy" },
     { name = "starlette" },
     { name = "truststore" },
@@ -2435,6 +2436,7 @@ requires-dist = [
     { name = "httpx", specifier = "==0.28.1" },
     { name = "mcp", specifier = "==2.2.0" },
     { name = "psycopg", extras = ["binary"], marker = "extra == 'postgres'", specifier = "==3.3.8" },
+    { name = "pywin32", marker = "sys_platform == 'win32'", specifier = "==312" },
     { name = "sqlalchemy", specifier = "==2.1.8" },
     { name = "starlette", specifier = "==1.7.0" },
     { name = "truststore", specifier = "==0.10.4" },

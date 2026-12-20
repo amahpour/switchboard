@@ -89,6 +89,8 @@ The broker sends `version` and `commit` in `GET /api/me` and `sys.status`. The s
 
 ## 2. Runtime layout
 
+On native Windows (#1174), the foreground broker binds an exclusive TCP socket and omits Unix RPC and process identity files. Python 3.13 creates private directories with mode 0700. The Windows home layer verifies ownership and a DACL limited to the user, owner rights, administrators and SYSTEM. It rejects reparse points and holds a nonblocking msvcrt byte lock until the descriptor closes. The foreground terminal receives the one-time desktop sign-in link because there is no RPC login command. Codex uses the same HTTP MCP tools and Stop hook as on Linux.
+
 **`SWITCHBOARD_HOME`** defaults to `~/.switchboard`, and `--home DIR` overrides it on every subcommand. Tests always use a temp dir. Every entry point (the CLI and `run_foreground`, not `create_app`, §3.1) calls `os.umask(0o077)`.
 
 ```

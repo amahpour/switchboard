@@ -1,27 +1,41 @@
-"""Native Windows broker home. Imported only on Windows (Python 3.13+)."""
+"""Native Windows broker home (DESIGN.md §2). Python 3.13+."""
+
+from __future__ import annotations
 
 import errno
-import msvcrt
 import os
+import sys
 from pathlib import Path
 
-import win32api
-import win32con
-import win32file
-import win32security as sec
-
 from switchboard.paths import UnsafePathError
+
+if sys.platform == "win32":
+    import msvcrt
+
+    import win32api
+    import win32con
+    import win32file
+    import win32security as sec
 
 
 def check_private(path: Path) -> None:
     """Accept Python 3.13 mkdir(0700)'s private ACL. Never repair a shared directory."""
+    if sys.platform != "win32":
+        raise NotImplementedError
     if path.lstat().st_file_attributes & win32con.FILE_ATTRIBUTE_REPARSE_POINT:
         raise UnsafePathError(f"{path} is a reparse point")
     token = sec.OpenProcessToken(win32api.GetCurrentProcess(), win32con.TOKEN_QUERY)
     user = sec.GetTokenInformation(token, sec.TokenUser)[0]
     sd = sec.GetFileSecurity(str(path), sec.OWNER_SECURITY_INFORMATION | sec.DACL_SECURITY_INFORMATION)
     acl = sd.GetSecurityDescriptorDacl()
-    if sd.GetSecurityDescriptorOwner() != user or acl is None:
+    # Elevated accounts can create directories owned by BUILTIN\Administrators.
+    # Accept that SID only when it is this process token's default owner.
+    owner = sd.GetSecurityDescriptorOwner()
+    admin_owner = (
+        sec.ConvertSidToStringSid(owner) == "S-1-5-32-544"
+        and owner == sec.GetTokenInformation(token, sec.TokenOwner)
+    )
+    if (owner != user and not admin_owner) or acl is None:
         raise UnsafePathError(f"{path} needs a private directory owned by this user")
     # Local System, Administrators, Owner Rights and the signed-in user.
     allowed = {"S-1-5-18", "S-1-5-32-544", "S-1-3-4", sec.ConvertSidToStringSid(user)}
@@ -33,6 +47,8 @@ def check_private(path: Path) -> None:
 
 def lock(path: Path) -> int:
     """Lock byte zero until close, opening the link itself to avoid following reparse points."""
+    if sys.platform != "win32":
+        raise NotImplementedError
     handle = win32file.CreateFile(
         str(path),
         win32con.GENERIC_READ | win32con.GENERIC_WRITE,

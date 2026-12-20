@@ -124,7 +124,7 @@ def tcp_listener(host: str, port: int) -> socket.socket:
     """The broker's TCP socket on ``host`` (``--listen``; see ``loopback_listener``)."""
     tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP)
     try:
-        option = socket.SO_EXCLUSIVEADDRUSE if os.name == "nt" else socket.SO_REUSEADDR
+        option = socket.SO_EXCLUSIVEADDRUSE if sys.platform == "win32" else socket.SO_REUSEADDR
         tcp.setsockopt(socket.SOL_SOCKET, option, 1)
         tcp.bind((host, port))
     except OSError:
@@ -146,7 +146,7 @@ def loopback_listener(port: int) -> socket.socket:
     """
     tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP)
     try:
-        option = socket.SO_EXCLUSIVEADDRUSE if os.name == "nt" else socket.SO_REUSEADDR
+        option = socket.SO_EXCLUSIVEADDRUSE if sys.platform == "win32" else socket.SO_REUSEADDR
         tcp.setsockopt(socket.SOL_SOCKET, option, 1)
         tcp.bind((LOOPBACK, port))
     except OSError:
