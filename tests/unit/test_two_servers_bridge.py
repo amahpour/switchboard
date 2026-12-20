@@ -275,3 +275,102 @@ def test_blocked_scan_does_not_hold_stop(monkeypatch: pytest.MonkeyPatch) -> Non
         return await asyncio.wait_for(br.stop({"session_id": "thread", "wait_s": "60"}, {}), 2)
 
     assert json.loads(asyncio.run(run()))["reason"] == "news"
+
+
+# ------------------------------------------------------------------ one server (#1186)
+ONE = {"SWITCHBOARD_URL": "http://127.0.0.1:1", "SWITCHBOARD_AGENT_TOKEN": "tok-one"}
+TWO = {"SWITCHBOARD_URL_2": "http://127.0.0.1:2", "SWITCHBOARD_AGENT_TOKEN_2": "tok-two"}
+
+
+def set_env(monkeypatch: pytest.MonkeyPatch, **values: str) -> None:
+    for var in (*ONE, *TWO):
+        monkeypatch.delenv(var, raising=False)
+    for var, value in values.items():
+        monkeypatch.setenv(var, value)
+
+
+def test_config_with_only_the_first_pair_gives_one_upstream(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The second pair is optional: unset or empty, the bridge has one server; both set, two. Fails on main,
+    where ``config`` exits unless both pairs are set."""
+    set_env(monkeypatch, **ONE)
+    primary, second = ts.config()
+    assert primary.url == "http://127.0.0.1:1/mcp" and second is None
+    set_env(monkeypatch, **ONE, SWITCHBOARD_URL_2="", SWITCHBOARD_AGENT_TOKEN_2="")
+    assert ts.config()[1] is None
+    set_env(monkeypatch, **ONE, **TWO)
+    assert ts.config()[1].url == "http://127.0.0.1:2/mcp"
+
+
+@pytest.mark.parametrize("missing", ["SWITCHBOARD_URL_2", "SWITCHBOARD_AGENT_TOKEN_2"])
+def test_a_half_set_second_server_exits_naming_the_missing_variable(
+    monkeypatch: pytest.MonkeyPatch, missing: str
+) -> None:
+    """Exactly one of the second pair set is a mistake: exit naming the missing variable, never a value.
+    Fails if the bridge quietly drops to one server, or prints what was set."""
+    set_env(monkeypatch, **ONE, **{k: v for k, v in TWO.items() if k != missing})
+    with pytest.raises(SystemExit) as e:
+        ts.config()
+    message = str(e.value)
+    assert missing in message and "tok-two" not in message and "127.0.0.1:2" not in message
+
+
+def test_the_first_pair_is_still_required(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One server needs the first pair: with only the second set, the bridge exits."""
+    set_env(monkeypatch, **TWO)
+    with pytest.raises(SystemExit) as e:
+        ts.config()
+    assert "SWITCHBOARD_URL" in str(e.value)
+
+
+def one_server(tools: list[str]) -> Any:
+    up = ts.Upstream("primary", "http://127.0.0.1:1/mcp", "t1", "one")
+    up.tools = [{"name": n} for n in tools]
+    return ts.Bridge(up)
+
+
+def test_one_server_has_no_second_tools_and_refuses_a_second_call() -> None:
+    """With one upstream a ``second_`` name is no tool: it is not stripped to reach the server's own. Fails
+    on main, where ``Bridge`` needs a second upstream."""
+    br = one_server(["say"])
+    assert br.owner("say") is not None and br.owner("second_say") is None
+    with pytest.raises(ts.Unavailable, match="unknown tool"):
+        asyncio.run(br.tools_call({"name": "second_say", "arguments": {}}))
+
+
+def test_one_server_lists_its_own_tools_only() -> None:
+    br = one_server(["say"])
+
+    async def listed(up: Any) -> list[dict[str, Any]]:
+        return [{"name": "say", "description": "d"}]
+
+    br._list = listed  # type: ignore[method-assign]
+    tools = asyncio.run(br.tools_list())["tools"]
+    assert [t["name"] for t in tools] == ["say"]
+    assert tools[0]["description"].startswith("[switchboard server: one]")
+
+
+def test_one_server_steer_releases_a_quiet_stop_after_the_request_finished(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A quiet Stop on one server is released by a desktop steer once its one request has answered, and a
+    room message still wins. Fails on main, where a bridge has no one-server form to release."""
+    quiet = ([], "{}")
+    wake = (
+        ["room delivery"],
+        json.dumps({"decision": "block", "reason": "[switchboard server: one]\nroom delivery"}),
+    )
+    for parts, want in (quiet, wake):
+        br = one_server(["say"])
+        rounds: list[str] = []
+
+        async def hook_call(
+            up: Any, fields: Any, meta: Any, read_s: float, _p: list[str] = parts, _r: list[str] = rounds
+        ) -> str:
+            _r.append(up.label)
+            return json.dumps({"decision": "block", "reason": _p[0]}) if _p else "{}"
+
+        monkeypatch.setattr(br, "_hook_call", hook_call)
+        monkeypatch.setattr(ts, "desktop_logs", lambda: Path("."))
+        monkeypatch.setattr(ts, "desktop_steered", lambda *_, _r=rounds: bool(_r))  # true after the request
+        assert asyncio.run(br.stop({"session_id": "thread", "wait_s": "86390"}, {})) == want
+        assert rounds == ["one"]

@@ -1,0 +1,3 @@
+### Added
+
+- **The Codex bridge now also runs with one server, for the Windows desktop's release of a typed message.** On the Windows desktop a message typed while the thread shows Thinking waited behind the Stop hook until you pressed Esc. The opt-in `SWITCHBOARD_WINDOWS_STEER=1` release needed the two-server bridge, so a desktop on one server could not use it. Set only `SWITCHBOARD_URL` and `SWITCHBOARD_AGENT_TOKEN` for `bin/two-servers.py`; see [One server on the Windows desktop](https://amahpour.github.io/switchboard/guide/codex-two-servers/#one-server-on-the-windows-desktop). Anyone else on one server keeps the usual `url` entry, and two servers work as before.

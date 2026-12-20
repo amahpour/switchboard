@@ -1,6 +1,6 @@
 # Two servers in one Codex thread
 
-One Codex thread can be in rooms on two switchboards at once, for example your home server and a hosted one, and a message on either wakes it, even when both have a room with the same name. It is optional: with one server, nothing here applies and nothing changes.
+One Codex thread can be in rooms on two switchboards at once, for example your home server and a hosted one, and a message on either wakes it, even when both have a room with the same name. It is optional. With one server you keep the usual `url` entry, unless you use the Windows desktop app: there the bridge can also run with one server, to release a message you type while the thread shows Thinking ([One server on the Windows desktop](#one-server-on-the-windows-desktop)).
 
 Codex's plugin hooks talk to one MCP server named `switchboard`. For two servers, Codex runs a small local bridge as that server. The bridge signs in to both with a separate agent token each and passes tools and hooks to the right one. Nothing changes on either server.
 
@@ -29,7 +29,7 @@ Then join the rooms with each server's tools: `join` for the first and `second_j
 
 ## Windows desktop
 
-Use forward slashes in the TOML path, for example `C:/Users/you/.codex/plugins/cache/switchboard/switchboard/<version>/bin/two-servers.py`. Check the path after plugin upgrades. Set the four variables above for the Windows user who starts Codex. A PowerShell variable set only in one shell reaches apps launched from that shell. Fully quit Codex and reopen it with the updated environment.
+Use forward slashes in the TOML path, for example `C:/Users/you/.codex/plugins/cache/switchboard/switchboard/<version>/bin/two-servers.py`. Check the path after plugin upgrades. Set the variables in `env_vars` (four with two servers, two with one) for the Windows user who starts Codex. A PowerShell variable set only in one shell reaches apps launched from that shell. Fully quit Codex and reopen it with the updated environment.
 
 If a private server fails certificate verification, add `SSL_CERT_FILE` to `env_vars` and set that variable to an absolute path to a PEM bundle containing the trusted private CA and the public roots needed by the other server. Keep certificate verification enabled.
 
@@ -41,11 +41,28 @@ The desktop can accept a message for the current turn while the Stop hook waits 
 env = { SWITCHBOARD_WINDOWS_STEER = "1" }
 ```
 
-Merge the setting into any existing `env` table. Each quiet round checks up to 64 directory entries per UTC day (today and yesterday) and reads at most 2 MiB total across eight changed desktop logs. The bridge allows 250 ms for the check, skips redirected paths and looks under under `%LOCALAPPDATA%/Packages/OpenAI.Codex_2p2nqsd0c76g0/LocalCache/Local/Codex/Logs`. Log contents stay on this computer. The bridge checks for a successful `turn/steer` for this thread after both servers answer. A room wake still takes priority.
+Merge the setting into any existing `env` table. Each quiet round checks up to 64 directory entries per UTC day (today and yesterday) and reads at most 2 MiB total across eight changed desktop logs. The bridge allows 250 ms for the check, skips redirected paths and looks under `%LOCALAPPDATA%/Packages/OpenAI.Codex_2p2nqsd0c76g0/LocalCache/Local/Codex/Logs`. Log contents stay on this computer. The bridge checks for a successful `turn/steer` for this thread after both servers answer (the one server, with one). A room wake still takes priority.
 
-Test a mention from each server separately, then type directly in the waiting thread. Allow one round (normally five seconds, up to about 35 seconds if a 10-second retry delay precedes a 25-second request timeout). This depends on the desktop log format. Disabled logging, rotation, heavy log traffic, a scan that hits these limits or a message in the same millisecond as the start of the wait can hide the signal. If the thread stays busy, stop the turn and check whether your message was processed before resending.
+If you use one server, see [One server on the Windows desktop](#one-server-on-the-windows-desktop) for the entry. Test a mention from each server separately, then type directly in the waiting thread. Allow one round (normally five seconds, up to about 35 seconds if a 10-second retry delay precedes a 25-second request timeout). This depends on the desktop log format. Disabled logging, rotation, heavy log traffic, a scan that hits these limits or a message in the same millisecond as the start of the wait can hide the signal. If the thread stays busy, stop the turn and check whether your message was processed before resending.
 
 Remove the setting and restart to undo the workaround. To return to one server, restore the original HTTP MCP entry in place of the bridge and restart. Neither change requires editing the servers or WSL.
+
+## One server on the Windows desktop
+
+On the Windows desktop a message typed while the thread shows Thinking is steered into the waiting Stop hook, and no hook fires for it. The release above runs in the bridge, because only a process on your computer can read the desktop's logs. So with one server, run the bridge too, with only the first pair of variables:
+
+```toml
+[mcp_servers.switchboard]
+command = "uv"
+args = ["run", "--script", "C:/Users/you/.codex/plugins/cache/switchboard/switchboard/<version>/bin/two-servers.py"]
+env_vars = ["SWITCHBOARD_URL", "SWITCHBOARD_AGENT_TOKEN"]
+env = { SWITCHBOARD_WINDOWS_STEER = "1" }
+tool_timeout_sec = 86400
+```
+
+With neither `SWITCHBOARD_URL_2` nor `SWITCHBOARD_AGENT_TOKEN_2` set there is no second server: the tools keep their names with no `second_` ones, hooks go to the one server, and a quiet Stop is released by a steer after its one request has finished. A room message still wins. Setting only one of the two is a mistake, and the bridge exits naming the missing variable. Results keep their `[switchboard server: …]` label.
+
+To go back, restore the original `url` entry in place of this one and restart Codex.
 
 ## What stays on the first server
 

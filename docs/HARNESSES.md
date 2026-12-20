@@ -22,6 +22,7 @@ A tier shown under Members as `mcp-only` is a harness switchboard has no adapter
 
 **Codex** (tier `codex:https`):
 - **Idle:** the Stop hook is an `mcp_tool` hook that the broker holds, up to a day. A message answers it with `{"decision":"block","reason":…}`, which Codex runs as the next step of the turn it was ending. While it waits Codex shows "Working", and you press Esc to type.
+- **The Windows desktop's Thinking wait.** After a reply the thread shows Thinking while the Stop hook waits, and a message typed then is steered into the waiting turn, with no hook to wake it. Press Esc first, or turn on the bridge's opt-in release, with one server or two ([guide](guide/codex-two-servers.md#one-server-on-the-windows-desktop)).
 - **A hold that ends from Codex's side** before a message (Esc, or the hook's `tool_timeout_sec`, 5 minutes unless the setup raises it) leaves the session **not listening** until its next hook, which Members says.
 - **Working:** your messages and @mentions arrive as context after the next tool call (PostToolUse, up to 5,000 characters; some models ignore developer-role context). Input you steer into a running turn is not a new turn.
 - **Subagents:** Codex runs a subagent's hooks with the session's id. switchboard ignores them, keeps a room message for the parent, and gives it at the parent's next hook.
