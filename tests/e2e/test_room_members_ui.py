@@ -215,7 +215,13 @@ def test_a_room_you_are_not_in_is_a_preview_and_join_makes_it_yours(
     join = page.locator("#preview-join")
     expect(join).to_have_text(f"Join {look}")
     expect(join).to_be_focused()
-    expect(page.locator("#room-menu-wrap")).to_be_hidden()
+    if not is_phone(options):
+        # alice is an admin (#1185): a preview has her Make private… but no Leave, since she isn't a member
+        page.click("#room-menu-btn")
+        expect(page.locator("#room-menu-private")).to_be_visible()
+        expect(page.locator("#room-menu-leave")).to_have_count(0)
+        page.keyboard.press("Escape")
+        join.focus()
     leave_row = page.locator('#more-list [data-more="leave"]')
     if is_phone(options):
         assert join.bounding_box()["height"] >= 44
@@ -263,7 +269,7 @@ def test_leave_says_what_changes_and_keeps_the_room_readable(
     item = page.locator('#more-list [data-more="leave"]' if phone else "#room-menu-leave")
     expect(item).to_have_text(f"Leave {bye}")
     if not phone:
-        expect(item).to_be_focused()  # the menu's one item; the More sheet starts on its first row
+        expect(page.locator("#room-menu-private")).to_be_focused()  # an admin's first row (#1185)
     page.keyboard.press("Escape")
     expect(page.locator("#more-sheet" if phone else "#room-menu")).to_be_hidden()
     expect(menu_btn).to_be_focused()
@@ -276,6 +282,7 @@ def test_leave_says_what_changes_and_keeps_the_room_readable(
     expect(dialog).to_contain_text("anything waiting on you there leaves Home")
     page.click("#app-dialog-cancel")
     expect(page.locator("#composer")).to_be_visible()
+    expect(menu_btn).to_be_focused()  # the menu's row went away: Cancel returns to what opened the menu
     menu_btn.click()
     item.click()
     page.click("#app-dialog-action")

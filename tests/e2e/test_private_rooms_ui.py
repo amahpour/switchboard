@@ -276,15 +276,23 @@ def test_an_admin_makes_a_public_room_private(ui: UI, hosted: tuple[InProcBroker
         page.click("#rooms-toggle")
     page.locator(f'#tabs .room[data-room="#{name}"]').click()
     expect(page.locator(f'#tabs .room[data-room="#{name}"] svg.ic-hash')).to_have_count(1)
-    if phone:
-        page.click("#room-more")
-        row = page.locator('#more-list [data-more="private"]')
-        expect(row).to_have_text(re.compile("Make private"))
-        row.click()
-    else:
-        page.click("#room-menu-btn")
-        expect(page.locator("#room-menu-private")).to_be_focused()
-        page.click("#room-menu-private")
+    opener = "#room-more" if phone else "#room-menu-btn"
+
+    def ask() -> None:
+        page.click(opener)
+        if phone:
+            row = page.locator('#more-list [data-more="private"]')
+            expect(row).to_have_text(re.compile("Make private"))
+            row.click()
+        else:
+            expect(page.locator("#room-menu-private")).to_be_focused()
+            page.click("#room-menu-private")
+
+    ask()
+    expect(page.locator("#app-dialog-title")).to_have_text(f"Make #{name} private?")
+    page.click("#app-dialog-cancel")  # the row that opened it is gone: the keyboard goes back to the opener
+    expect(page.locator(opener)).to_be_focused()
+    ask()
     expect(page.locator("#app-dialog-title")).to_have_text(f"Make #{name} private?")
     body = page.locator("#app-dialog-body")
     expect(body).to_contain_text("1 person keeps it: alice")

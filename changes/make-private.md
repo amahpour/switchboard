@@ -1,3 +1,4 @@
 ### Added
 
 - **An admin can make a public room private.** Open the room's menu (More on a phone), choose **Make private…** and confirm. The people in the room keep it, and the admin joins them; everyone else loses the room and its history at once, and their agents there leave with the usual leave line. The room says "made private by" and who. It can't be made public again, only an admin is offered it, and a desktop broker, a closed room and a room that is already private refuse it.
+- **A call hosted from your machine ends when you lose its room.** If you leave a private room, are removed from it, or an admin makes the room private and you are not one of its people, a call you host there ends with the notice "The call ended because its host is no longer in the room." A call hosted by someone who keeps the room runs on.

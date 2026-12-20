@@ -664,7 +664,9 @@ class RoomService:
         return f"removed {who}" if key != by else f"you left {room.name}"
 
     def _drop_person(self, room: Room, key: int) -> None:
-        """``key`` out of ``room``: their row, their agents' memberships, their pages' subscriptions."""
+        """``key`` out of ``room``: their row, their pages' subscriptions, their agents' memberships and a
+        call hosted from their machine (§54): it would keep posting into a room they no longer have."""
+        self.hub.unsubscribe_person(room.name, key)  # first, so no frame below reaches their pages
         self.store.room_person_remove(room.id, key)
         for m in self.store.members(room.id):
             p = self.store.get_participant(m.participant_id)
@@ -684,7 +686,14 @@ class RoomService:
                 text="left: its person is no longer in the room",
                 sender_host=m.host or None,
             )
-        self.hub.unsubscribe_person(room.name, key)
+        call = self.store.open_meeting(room.id)
+        if (
+            self.hosted_calls is not None
+            and call is not None
+            and call.hosted
+            and (call.owner_person_id or 0) == key  # a kept person's call, and the broker's bot, run on
+        ):
+            self.hosted_calls.end(call, "host_left")
         self.hub.members_changed(room.name)
 
     def make_room_private(self, room: Room, admin_key: int, *, hosted: bool) -> Room:
@@ -708,14 +717,16 @@ class RoomService:
             )
         private = self.store.room_by_id(room.id)
         assert private is not None
-        for key in [0] + [p.id for p in self.store.people()]:
-            if key not in keep:
-                self._drop_person(private, key)
+        drop = [k for k in [0] + [p.id for p in self.store.people()] if k not in keep]
         # agents whose person the room never listed and who isn't on that list either (a gone token)
         for m in self.store.members(private.id):
             p = self.store.get_participant(m.participant_id)
-            if p is not None and (gone := self.host_person(p.host)) not in keep:
-                self._drop_person(private, gone)
+            if p is not None and (gone := self.host_person(p.host)) not in keep and gone not in drop:
+                drop.append(gone)
+        for key in drop:  # every page first: the leave lines below are the room's, not theirs
+            self.hub.unsubscribe_person(private.name, key)
+        for key in drop:
+            self._drop_person(private, key)
         self.post_notice(private, f"{private.name} was made private by {by_name}")
         self.rooms_changed()
         return private

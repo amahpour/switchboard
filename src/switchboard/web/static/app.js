@@ -2397,6 +2397,7 @@
       priv.id = 'room-menu-private';
       priv.setAttribute('role', 'menuitem');
       priv.addEventListener('click', function () {
+        b.focus();  // the row goes with the menu; the dialog this opens hands focus back to the button
         setRoomMenu(false);
         makeRoomPrivate(r);
       });
@@ -2407,6 +2408,7 @@
       leave.id = 'room-menu-leave';
       leave.setAttribute('role', 'menuitem');
       leave.addEventListener('click', function () {
+        b.focus();  // the row goes with the menu; the dialog this opens hands focus back to the button
         setRoomMenu(false);
         leaveRoom(r);
       });

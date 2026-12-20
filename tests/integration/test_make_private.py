@@ -11,8 +11,9 @@ import pytest
 from conftest import InProcBroker
 from fakes.fake_agent import FakeAgent
 from test_passkeys import Browser, hosted_broker, stop
-from test_people import join_as_bob, messages, set_up
+from test_people import add, join_as_bob, messages, set_up, signin
 
+from switchboard.broker import agent_tokens
 from switchboard.broker.hub import WsSubscriber
 from switchboard.broker.service import PRIVATE_NEEDS_PEOPLE, ServiceError
 from switchboard.broker.web import _ws_hello
@@ -193,3 +194,94 @@ def test_no_command_and_no_tool_can_do_it() -> None:
         if "make_room_private" in p.read_text() or "set_room_private" in p.read_text()
     )
     assert users == ["broker/service.py", "broker/web.py", "store.py"]
+
+
+def hosted_call_of(hosted: InProcBroker, room: str, person: int | None, device: str, tag: str) -> int:
+    """A call hosted on ``person``'s machine (§54) open in ``room``, registered as the host script does."""
+    store = hosted.state.store
+    token = hosted.on_loop(agent_tokens.make, hosted.state, person, device, "alice")
+    row = hosted.on_loop(
+        lambda: store.insert_hosted_meeting(
+            store.get_room(room).id,  # type: ignore[union-attr]
+            started_by="x",
+            platform="zoom",
+            key_hash=tag * 64,
+            token_id=token["id"],
+            owner_person_id=person,
+            host=device,
+            model="",
+        )
+    )
+    return int(row.id)
+
+
+def call_ended(hosted: InProcBroker, mid: int) -> bool:
+    row = hosted.state.store.meeting_by_id(mid)
+    return row is not None and row.ended_at is not None
+
+
+def test_making_a_room_private_ends_a_non_keepers_hosted_call_and_leaves_a_keepers(
+    hosted: InProcBroker,
+) -> None:
+    """Fails if a call hosted from a dropped person's machine keeps posting into the room (F1), or if the
+    sweep also ends a call owned by a person who keeps the room."""
+    admin = set_up(hosted)
+    bob = join_as_bob(hosted, admin)
+    make_admin(admin, hosted, "bob")
+    bob_id = hosted.state.store.person_named("bob").id
+    assert bob.post("/api/rooms", {"name": "#open"}).status_code == 200
+    mid = hosted_call_of(hosted, "#open", None, "alice-laptop", "a")  # the owner's: dropped
+    assert bob.post("/api/rooms/open/private").status_code == 200
+    assert call_ended(hosted, mid)
+    assert ("notice", "switchboard", "The call ended because its host is no longer in the room.") in messages(
+        bob, "open"
+    )
+    # and a keeper's call runs on
+    assert bob.post("/api/rooms", {"name": "#two"}).status_code == 200
+    kept = hosted_call_of(hosted, "#two", bob_id, "bob-laptop", "b")
+    assert bob.post("/api/rooms/two/private").status_code == 200
+    assert not call_ended(hosted, kept)
+
+
+def test_a_person_leaving_a_private_room_ends_their_own_hosted_call_there(hosted: InProcBroker) -> None:
+    """Fails if leaving a private room (§44.3) leaves the leaver's hosted call open in it."""
+    admin = set_up(hosted)
+    bob = join_as_bob(hosted, admin)
+    assert admin.post("/api/rooms", {"name": "#priv", "private": True}).status_code == 200
+    assert admin.post("/api/rooms/priv/people", {"action": "add", "name": "bob"}).status_code == 200
+    bob_id = hosted.state.store.person_named("bob").id
+    mine = hosted_call_of(hosted, "#priv", bob_id, "bob-laptop", "c")
+    assert bob.post("/api/rooms/priv/people", {"action": "remove", "name": "bob"}).status_code == 200
+    assert call_ended(hosted, mine)
+
+
+async def test_no_non_keepers_page_gets_a_leave_line_or_the_notice(hosted: InProcBroker) -> None:
+    """Fails if a later non-keeper's open page still gets the earlier one's agent's leave line (F2)."""
+    admin = set_up(hosted)
+    carol_pw = add(admin, "carol")["password"]
+    carol = Browser(hosted)
+    assert signin(carol, "carol@example.com", carol_pw).status_code == 200
+    assert carol.post("/api/me/password", {"password": "carol's own secret 1"}).status_code == 200
+    bob = join_as_bob(hosted, admin)
+    make_admin(admin, hosted, "carol")
+    assert carol.post("/api/rooms", {"name": "#open"}).status_code == 200
+    hosted.state.test_mode = True
+    async with FakeAgent(hosted.home, "k1") as agent:
+        assert (await agent.join("#open", "claude-1"))["ok"]  # the owner's agent: dropped first (key 0)
+        assert admin.post("/api/rooms/open/people", {"action": "remove", "name": "alice"}).status_code == 200
+        bob_id = hosted.state.store.person_named("bob").id
+        subs = []
+        for who in (0, bob_id):
+            sub = WsSubscriber()
+            sub.person = who
+            sub.rooms = {"#open"}
+            hosted.on_loop(lambda s=sub: hosted.state.hub.add(s))
+            subs.append(sub)
+        assert carol.post("/api/rooms/open/private").status_code == 200
+        for sub in subs:
+            frames = []
+            while not sub.q.empty():
+                frames.append(sub.q.get_nowait())
+            texts = [f["msg"]["text"] for f in frames if f and f.get("t") == "msg"]
+            assert not texts, (sub.person, texts)
+    assert bob  # signed in, never a member

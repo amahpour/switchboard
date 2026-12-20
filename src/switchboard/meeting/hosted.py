@@ -112,6 +112,10 @@ ENDS: dict[str, tuple[str | None, str | None]] = {
     "bot_stopped": ("its bot stopped", "The call ended: its bot stopped."),
     "join_failed": ("its bot could not join", "The call ended: its bot could not join."),
     "joinly_lost": ("its bot lost the call", "The call ended: its bot lost the call."),
+    "host_left": (
+        "its host is no longer in the room",
+        "The call ended because its host is no longer in the room.",
+    ),
     "quiet": ("its host went quiet", "The call ended: its host went quiet."),
 }
 
