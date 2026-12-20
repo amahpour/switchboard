@@ -436,3 +436,26 @@ def test_a_coordinator_removes_an_offline_agent_from_this_room_only_and_the_room
     ended = svc.store.last_ended_membership(pid)
     assert ended is not None and ended.left_reason == "removed"
     assert len(svc.store.coordinator_uses(mid, 0.0)) == 1
+
+
+@pytest.mark.parametrize("src", ["restart", "restart:idle"])
+def test_an_agent_a_restart_took_offline_keeps_its_seat_for_the_grace_then_can_be_removed(
+    svc: RoomService, clock: FakeClock, src: str
+) -> None:
+    """After a broker restart every session is offline until it is heard again, though it may be running and
+    about to reconnect (#1192 F1). The coordinator's ``/remove`` is refused for ``RESTART_GRACE_S``, the time
+    a restarted session keeps its name, and runs once that has passed. Fails if the removal goes through at
+    once after a restart, or is still refused after the grace. Advances the ``FakeClock``; never sleeps."""
+    rid, mid = named(svc, "members")
+    pid, _ = add_agent(svc.store, rid, "bob-1")
+    svc.store.update_participant(pid, status="offline", status_src=src, status_at=clock.now())
+    clock.advance(cmds.RESTART_GRACE_S - 1)
+    with pytest.raises(ServiceError) as e:
+        svc.coordinator_command("#build", mid, "/remove bob-1")
+    assert e.value.code == "forbidden"
+    assert "went offline when switchboard restarted and may reconnect: try again in 1 min" in e.value.message
+    assert _member_names(svc) == ["bob-1", "lead-1"]
+    assert svc.store.coordinator_uses(mid, 0.0) == []
+    clock.advance(1)
+    assert svc.coordinator_command("#build", mid, "/remove bob-1")["ok"]
+    assert _member_names(svc) == ["lead-1"]

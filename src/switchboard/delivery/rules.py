@@ -647,6 +647,9 @@ def wait_drop_expired(now: float, dropped_at: float) -> bool:
 NOT_CONNECTED_IDLE_S = 1800.0  # idle with no wait open: 30 minutes
 NOT_CONNECTED_BUSY_S = 7200.0  # busy with no hook: 2 hours (a long build is one tool call)
 NOT_CONNECTED_END_DAYS = 3  # the default for the admin setting: a weekend survives it
+# how long after a broker restart a session that hasn't reconnected is still taken to be running: its name
+# stays reserved (§49.14) and a coordinator may not remove it (§50.2, #1192)
+RESTART_GRACE_S = 600.0
 NOT_CONNECTED_END_KEY = "not_connected_end_days"  # its ``broker_settings`` key
 NOT_CONNECTED_END_DAYS_MAX = 365
 DAY_S = 86400.0

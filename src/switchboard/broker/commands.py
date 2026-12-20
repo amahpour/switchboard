@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any
 
 from switchboard import reviews
 from switchboard.broker import catchup, cloud_agents
-from switchboard.delivery.rules import parse_mentions
+from switchboard.delivery.rules import RESTART_GRACE_S, parse_mentions
 from switchboard.meeting import share, voices
 from switchboard.meeting.links import PLATFORM_LABEL, LinkError, MeetingLink, parse_link
 from switchboard.meeting.screen import Asker
@@ -432,8 +432,8 @@ def _online_word(status: str) -> str:
 def coordinator_remove_refusal(cmd: Command, room: Room, actor: Actor, svc: "RoomService") -> str | None:
     """Why a coordinator may not ``/remove`` this name, or None when it is an agent of this room whose status
     is ``offline`` (the grey dot a person sees): a seat no one is using. A person, the coordinator itself, an
-    agent that is online (idle, busy, starting, waiting on an approval) and a name that is no member each get
-    their own plain reason."""
+    agent that is online (idle, busy, starting, waiting on an approval), one a restart took offline less than
+    ``RESTART_GRACE_S`` ago, and a name that is no member each get their own plain reason."""
     target = cmd.args[0]
     low = target.lower().lstrip("@")
     row = svc.member_row(room.id, low)
@@ -445,6 +445,16 @@ def coordinator_remove_refusal(cmd: Command, room: Room, actor: Actor, svc: "Roo
         return "you cannot remove yourself: only a person can"
     if row.status != "offline":
         return f"{row.name} is {_online_word(row.status)}: only a person can remove it"
+    # offline only because switchboard restarted: its session may be running and about to reconnect, so it
+    # keeps its seat for RESTART_GRACE_S, as it keeps its name (``agents``, #1192 F1)
+    p = svc.store.get_participant(row.participant_id)
+    since = svc.clock.now() - ((p.status_at if p is not None else None) or 0.0)
+    if p is not None and (p.status_src or "").startswith("restart") and since < RESTART_GRACE_S:
+        mins = max(1, int((RESTART_GRACE_S - since + 59) // 60))
+        return (
+            f"{row.name} went offline when switchboard restarted and may reconnect: try again in {mins} min,"
+            " or a person can remove it"
+        )
     return None
 
 
