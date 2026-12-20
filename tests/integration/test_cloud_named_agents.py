@@ -1,5 +1,5 @@
-"""A cloud token's named agents (#1064, DESIGN.md §49.16): one sign-in, up to twenty agents, each the token
-and the name it joins with.
+"""A cloud token's named agents (#1064, DESIGN.md §49.16): one sign-in, any number of agents (#1193), each the
+token and the name it joins with.
 
 The clients are the plain Streamable-HTTP MCP client of ``test_cloud_agents`` (``Cloud``): each ``start()`` is
 a new MCP connection, as a reconnect, a new chat or a new routine run is. Nothing a client says about itself
