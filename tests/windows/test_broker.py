@@ -302,7 +302,7 @@ def test_two_servers_bridge(tmp_path: Path) -> None:
         probe_code = r"""
 import asyncio, importlib.util, os, sys, traceback, httpx
 spec = importlib.util.spec_from_file_location("two_servers", sys.argv[1])
-mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+mod = importlib.util.module_from_spec(spec); sys.modules["two_servers"] = mod; spec.loader.exec_module(mod)
 url = mod.server_url(os.environ["SWITCHBOARD_URL"]); tok = os.environ["SWITCHBOARD_AGENT_TOKEN"]
 async def raw():
     try:
