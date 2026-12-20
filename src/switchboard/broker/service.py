@@ -883,6 +883,12 @@ class RoomService:
             )
         return out
 
+    def member_row(self, room_id: int, name: str) -> Member | None:
+        """One member of a room as ``member_rows`` gives it, with ``not_connected_since`` derived (the
+        store's raw row never has it): the one place Remove asks whether a member is connected."""
+        n = name.strip().lower().lstrip("@")
+        return next((x for x in self.member_rows(room_id) if x.name.lower() == n), None)
+
     def member_detail(self, room_name: str, name: str) -> dict[str, Any]:
         """One member for the web UI's Inspector (DESIGN.md §29): its ``member_dict`` plus
         times, its session id (human-only), its queued message ids, its delivery counts and
@@ -1787,7 +1793,7 @@ class RoomService:
         a member that is connected is refused (use /remove, which takes it out of this room only). Returns
         its screen name."""
         n = name.strip().lower().lstrip("@")
-        m = next((x for x in self.member_rows(room.id) if x.name.lower() == n), None)
+        m = self.member_row(room.id, n)
         if m is None:
             raise ServiceError("not_found", f"{n} is not in {room.name}")
         if m.not_connected_since is None:

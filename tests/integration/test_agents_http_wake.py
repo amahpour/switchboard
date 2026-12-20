@@ -665,7 +665,7 @@ def test_a_session_someone_else_ended_hears_why_from_its_listener(build: InProcB
     build.call("human.command", {"room": "#build", "text": "/remove claude-1"})
     r = listen(build, token, SESSION_1)
     assert r.status_code == 410, r.text
-    assert r.text.startswith("[switchboard] removed from #build by alice; you can join again, at "), r.text
+    assert r.text.startswith("[switchboard] removed from #build by alice; you can join again ("), r.text
     again = listen(build, token, SESSION_1, **{"x-switchboard-again": "1"})
     assert again.status_code == 410  # the same line: the listener keeps it from repeating
     two = Claude(build, token, "00000000-0000-4000-8000-0000000000aa")

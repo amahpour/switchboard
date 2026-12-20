@@ -1566,7 +1566,8 @@ def apply(cmd: Command, room: Room, actor: Actor, svc: "RoomService") -> Result:
         )
     if name == "remove":
         by = actor.who(svc.cfg.human_name)
-        if member.not_connected_since is not None:
+        row = svc.member_row(room.id, member.name)  # the store's row never says "not connected"
+        if row is not None and row.not_connected_since is not None:
             # not connected: the Remove button's own rule and scope (§49.14), the whole session
             gone = svc.remove_not_connected(
                 room, member.name, actor.person_id, actor.admin or actor.via == "cli", by

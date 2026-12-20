@@ -487,8 +487,9 @@ class AgentService:
             why = f"it was not connected for {days} day{'s' if days != 1 else ''}: join again"
         when = time.strftime("%H:%M UTC", time.gmtime(m.left_at))
         if m.left_reason == "removed":
-            # /remove (§49.14): says who, and that the way back is open. The time is in the line so a
-            # second removal reads differently from the first, which a listener says only once (§49.4)
+            # /remove (§49.14): says who, and that the way back is open. The ended membership's id is in
+            # the line so a second removal reads differently from the first, even in the same minute: a
+            # listener says a line only once (§49.4)
             by = next(
                 (
                     e.data.get("by")
@@ -499,7 +500,8 @@ class AgentService:
             )
             where = room.name if room else "its room"
             return (
-                f"[switchboard] removed from {where} by {by or 'your user'}; you can join again, at {when}."
+                f"[switchboard] removed from {where} by {by or 'your user'}; you can join again"
+                f" (removal {m.id})."
             )
         return (
             f"[switchboard] {m.screen_name} is no longer in {room.name if room else 'its room'}: {why},"

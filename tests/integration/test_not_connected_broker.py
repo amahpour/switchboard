@@ -19,6 +19,8 @@ from pg_suite import raw_db
 from test_agents_http_claude import SESSION_1, Claude
 from test_agents_http_wake import joined_claude, listen, parked, participant, row, until
 
+from switchboard.broker.commands import Actor
+from switchboard.broker.service import ServiceError
 from switchboard.config import Config
 from switchboard.delivery import rules
 
@@ -192,3 +194,77 @@ def test_the_admin_setting_is_read_and_written_with_a_closed_range(build: InProc
         r = web.put("/api/settings/not-connected", json=bad, headers=h)
         assert r.status_code == 400, (bad, r.text)
     assert web.get("/api/settings/not-connected").json() == {"days": 0}  # none of them changed it
+
+
+def two_rooms_gone(b: InProcBroker, clock: FakeClock) -> tuple[Claude, str]:
+    """claude-1 in #build and #other, not connected (an hour quiet); claude-2 keeps calling in #build."""
+    one, two, token = two_sessions(b)
+    web: Any = b.web  # type: ignore[attr-defined]
+    assert web.post("/api/rooms", json={"name": "#other"}, headers=b.write_headers()).status_code == 200
+    assert one.call("join", room="#other", screen_name="claude-1")["ok"]
+    one.call("read", room="#other")
+    clock.advance(rules.NOT_CONNECTED_IDLE_S + 1)
+    two.call("read", room="#build")
+    return one, token
+
+
+def member_names(b: InProcBroker, room: str) -> list[str]:
+    return [m["name"] for m in b.call("room.who", {"room": room})["members"]]
+
+
+def web_actor(person_id: int | None, name: str, admin: bool = False) -> Actor:
+    return Actor(role="human", via="web", name=name, person_id=person_id, admin=admin)
+
+
+def test_a_typed_remove_of_someone_elses_not_connected_agent_is_refused_to_a_non_admin(
+    build: InProcBroker, clock: FakeClock
+) -> None:
+    """claude-1 runs on the owner's machine and is not connected. bob (person 7, not an admin) types
+    /remove claude-1 on the web: forbidden, as the Remove button's route is, and nothing ends. Fails if the
+    command decides "connected" from the store's raw row (which never says not connected), skips the
+    owner-or-admin check and takes the agent out of the room anyway."""
+    _one, _token = two_rooms_gone(build, clock)
+    svc = build.state.service
+    with pytest.raises(ServiceError) as e:
+        build.on_loop(svc.command, "#build", "/remove claude-1", web_actor(7, "bob"))
+    assert e.value.code == "forbidden", e.value
+    assert "claude-1" in member_names(build, "#build") and "claude-1" in member_names(build, "#other")
+
+
+def test_a_typed_remove_by_the_owner_of_a_not_connected_agent_ends_every_room_of_its_session(
+    build: InProcBroker, clock: FakeClock
+) -> None:
+    """The agent's own person types /remove on the web: the whole session ends, in #build and in #other,
+    with the not-connected line (§49.14), and its listener is told it was removed because it was not
+    connected. Fails if /remove takes the connected path (this room only, its other room kept)."""
+    _one, token = two_rooms_gone(build, clock)
+    r = build.on_loop(build.state.service.command, "#build", "/remove claude-1", web_actor(None, "alice"))
+    assert r["ok"] and r["text"] == "removed claude-1", r
+    assert "claude-1" not in member_names(build, "#build") + member_names(build, "#other")
+    assert "so your user removed it: join again" in listen(build, token, SESSION_1).text
+    assert room_text(build).count("claude-1 was removed by alice: not connected since") == 2
+
+
+def test_the_clis_remove_of_a_not_connected_agent_ends_every_room_of_its_session(
+    build: InProcBroker, clock: FakeClock
+) -> None:
+    """The CLI's RPC (``human.command``) is the person's own machine: /remove of a not-connected agent ends
+    its whole session, as the Remove button does. Fails if the CLI takes the connected path and leaves the
+    session in its other room."""
+    _one, _token = two_rooms_gone(build, clock)
+    r = build.call("human.command", {"room": "#build", "text": "/remove claude-1"})
+    assert r["ok"] and r["text"] == "removed claude-1", r
+    assert "claude-1" not in member_names(build, "#build") + member_names(build, "#other")
+
+
+def test_two_removals_in_the_same_minute_read_differently(build: InProcBroker, clock: FakeClock) -> None:
+    """Remove, join again, remove again with no time passing (the FakeClock does not move):
+    the two 410 lines differ, since a listener says a line it has said already only once (§49.4). Fails if
+    the line is built from the clock's minute alone."""
+    claude, token = joined_claude(build)
+    build.call("human.command", {"room": "#build", "text": "/remove claude-1"})
+    first = listen(build, token, SESSION_1).text
+    assert claude.call("join", room="#build", screen_name="claude-1")["ok"]
+    build.call("human.command", {"room": "#build", "text": "/remove claude-1"})
+    second = listen(build, token, SESSION_1).text
+    assert first.startswith("[switchboard] removed from #build by alice") and first != second, (first, second)
