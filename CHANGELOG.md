@@ -2,6 +2,16 @@
 
 Notes for what's merged but not released yet are in [changes/](changes/README.md), one file per pull request. Each release gathers them into a section here.
 
+## 1.30.0 (2026-12-20)
+
+### Added
+
+- **A room's coordinator can remove an offline agent.** A new **Members** box in the coordinator's dialog (`/coordinator <name> members`, unticked until you tick it) lets it run `/remove <agent>` for an agent whose session ended and whose seat stayed. A review board used to wait on such a seat until you freed it, because a finding can be taken over only once its raiser has left. The coordinator can now free the seat, and another reviewer takes the findings over. It is refused for a person, for an agent that is online, busy or idle, and for the coordinator itself, with a plain reason, and it removes the agent from that room only. The room shows "coordinator-1 for alice removed codex-1", and the agent may join again.
+
+### Changed
+
+- **A cloud token may now be 20 named agents, up from 5.** One Claude connector sign-in is one cloud token, and every chat, project or routine that joins under a new name used one of the five, so the cap filled up and a join was refused with "this cloud agent's token is 5 agents already". The cap is now 20, the same as the limit on tokens per person. A name still frees up when its agent has left every room (#1193).
+
 ## 1.29.0 (2026-12-20)
 
 ### Added
