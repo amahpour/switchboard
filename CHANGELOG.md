@@ -2,6 +2,13 @@
 
 Notes for what's merged but not released yet are in [changes/](changes/README.md), one file per pull request. Each release gathers them into a section here.
 
+## 1.31.1 (2026-12-21)
+
+### Fixed
+
+- **A click on a button in the People panel is no longer lost.** If the panel redrew in the background while you were editing an email and you then pressed a button (Done, Remove, Make admin), the redraw could replace the button before you let go, and nothing happened. The redraw now waits for the press to end.
+- **On the Windows desktop, a message typed while Codex waits for the room releases the wait again on installs that keep their logs in `%LOCALAPPDATA%\Codex\Logs`.** With `SWITCHBOARD_WINDOWS_STEER=1`, the bridge looked only in the app's package folder, so on those installs the thread stayed on Thinking until a room message came. It now looks in both places. Point the bridge's path at the new plugin version after upgrading.
+
 ## 1.31.0 (2026-12-20)
 
 ### Added
