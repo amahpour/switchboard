@@ -385,10 +385,11 @@ def scan_logs(
             if before is None:
                 continue
             with path.open("rb", buffering=0) as stream:
-                if not os.path.samestat(before, os.fstat(stream.fileno())):
-                    continue
-                # The bounds are the open handle's, not the lstat taken before the open, which can be older.
+                # One fstat answers both: the same file as the lstat, and the bounds, which are the open
+                # handle's, not the lstat taken before the open, which can be older.
                 opened = os.fstat(stream.fileno())
+                if not os.path.samestat(before, opened):
+                    continue
                 # Walk back to the previous scan or the start of this wait, within the shared budget.
                 offset = opened.st_size
                 previous = seen.get(path)
