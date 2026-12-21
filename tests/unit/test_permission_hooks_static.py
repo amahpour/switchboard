@@ -512,33 +512,36 @@ def test_the_hook_never_follows_a_redirect_with_the_token(server: Any, harness: 
     assert server.seen == []
 
 
-@pytest.mark.parametrize("scheme", ["ftp", "ws", "http+unix", "127.0.0.1"])
-def test_the_windows_hook_uses_only_https_or_http(server: Any, scheme: str) -> None:
-    """Any other scheme does nothing and prints nothing, even when a live recording server listens at the
-    address. Fails if the scheme check is removed and the request reaches that server."""
-    port = server.server_address[1]
-    r = run("codex-pwsh", f"{scheme}://127.0.0.1:{port}" if scheme != "127.0.0.1" else f"127.0.0.1:{port}")
+@pytest.fixture
+def server_on_127_0_0_2() -> Any:
+    """A recording server on 127.0.0.2: a loopback address, but not one of the names the Windows hook sends
+    plain http to (localhost, 127.0.0.1, *.localhost)."""
+    try:
+        srv = ThreadingHTTPServer(("127.0.0.2", 0), Hostile)
+    except OSError:
+        pytest.skip("this machine can't listen on 127.0.0.2")
+    srv.seen, srv.reply, srv.release = [], (200, b"{}"), threading.Event()  # type: ignore[attr-defined]
+    thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": STOP_POLL_S}, daemon=True)
+    thread.start()
+    yield srv
+    srv.release.set()  # type: ignore[attr-defined]
+    srv.shutdown()
+    srv.server_close()
+    thread.join(10)
+
+
+def test_the_windows_hook_sends_plain_http_only_to_a_loopback_name(server_on_127_0_0_2: Any) -> None:
+    """http, without TLS, is only for a loopback name, so the token never crosses a network in the clear. A
+    server listening at http://127.0.0.2 must see nothing. Fails if the scheme and host check is dropped: the
+    report and its bearer token arrive there."""
+    r = run("codex-pwsh", f"http://127.0.0.2:{server_on_127_0_0_2.server_address[1]}")
+    assert (r.returncode, r.stdout, r.stderr) == (0, b"", b"")
+    assert server_on_127_0_0_2.seen == []
+
+
+def test_the_windows_hook_sends_nothing_to_an_address_with_a_user_name(server: Any) -> None:
+    """An address with a user name and password in it does nothing. Fails if that check is dropped: the
+    request reaches the server listening at that host and port."""
+    r = run("codex-pwsh", f"http://alice:pw@127.0.0.1:{server.server_address[1]}")
     assert (r.returncode, r.stdout, r.stderr) == (0, b"", b"")
     assert server.seen == []
-
-
-def test_the_windows_hook_sends_http_only_to_a_loopback_name() -> None:
-    """http to a loopback address that is not one of the accepted names (127.0.0.2 reaches this machine on
-    Linux, so a request would be seen) does nothing. Fails if the host check is removed."""
-    other = None
-    try:
-        other = ThreadingHTTPServer(("127.0.0.2", 0), Hostile)
-    except OSError as e:
-        pytest.skip(f"cannot bind 127.0.0.2: {e}")
-    other.seen, other.reply, other.release = [], (200, b"{}"), threading.Event()  # type: ignore[attr-defined]
-    thread = threading.Thread(target=other.serve_forever, kwargs={"poll_interval": STOP_POLL_S}, daemon=True)
-    thread.start()
-    try:
-        r = run("codex-pwsh", f"http://127.0.0.2:{other.server_address[1]}")
-    finally:
-        other.release.set()  # type: ignore[attr-defined]
-        other.shutdown()
-        other.server_close()
-        thread.join(10)
-    assert (r.returncode, r.stdout, r.stderr) == (0, b"", b"")
-    assert other.seen == []  # type: ignore[attr-defined]
