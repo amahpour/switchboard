@@ -7699,6 +7699,20 @@
   }
 
   let peopleRenderPending = false;
+  // Whether a pointer is held down, and what waits for it to be let go. A press on a panel
+  // button blurs the focused input; a render then would swap the button out before the release,
+  // and the click (press and release on one element) would never be sent (#1200).
+  let pointerHeld = false;
+  let afterPointer = null;
+  document.addEventListener('pointerdown', function () { pointerHeld = true; }, true);
+  function pointerEnded() {
+    pointerHeld = false;
+    const run = afterPointer;
+    afterPointer = null;
+    if (run) run();
+  }
+  document.addEventListener('pointerup', pointerEnded, true);
+  document.addEventListener('pointercancel', pointerEnded, true);
   // byUser: the redraw answers the person's own action (a submit, Add, Remove), so it runs at
   // once even from a focused field (Enter submits from the field): otherwise its "Saved" or its
   // error would wait for the field to lose focus. Every other redraw is in the background.
@@ -7713,11 +7727,15 @@
       if (!peopleRenderPending) {
         peopleRenderPending = true;
         f.addEventListener('blur', function () {
-          requestAnimationFrame(function () {
+          const go = function () {
             if (!peopleRenderPending) return;
             peopleRenderPending = false;
             renderPeoplePanel();
-          });
+          };
+          // Held pointer: wait for its release, then one task, so the click reaches the
+          // button it started on. Tab or a script's blur: the next frame, as before.
+          if (pointerHeld) afterPointer = function () { setTimeout(go, 0); };
+          else requestAnimationFrame(go);
         }, { once: true });
       }
       return;

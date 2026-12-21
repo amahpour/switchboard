@@ -17,6 +17,7 @@ import pytest
 from conftest import InProcBroker, make_tmp_home, sanitize_env
 from playwright.sync_api import Browser, Page, expect
 from test_web_ui import PHASE_REPORTS, UI, open_settings
+from ui_world import next_frames, wait_js
 
 from switchboard.broker.auth import WebOrigin
 
@@ -322,3 +323,60 @@ def test_the_people_page_says_the_workspace_is_full_and_removing_someone_makes_r
     expect(page.locator(".person-card")).to_have_count(1)
     add_one("Carol")
     expect(page.locator("#invite-text")).to_contain_text("carol@example.com")
+
+
+def test_a_click_on_a_people_button_survives_a_render_deferred_by_a_focused_input(
+    ui: UI, capped: InProcBroker
+) -> None:
+    """A render waits while an email input has focus, and runs when the input blurs. Pressing a
+    button blurs it, and a frame before the release the render swapped the button out, so the
+    release landed on another element and Done never got its click (#1200). The press is held
+    for one animation frame here, which is what a person's press always lasts; the invite must
+    still go."""
+    origin = capped.state.web_origin.origin
+    ctx = ui.context()
+    ctx.grant_permissions(["clipboard-read", "clipboard-write"], origin=origin)
+    page = ctx.new_page()
+    page.goto(origin + "/")
+    one_time = capped.paths.test_claim_link.read_text().strip().split("#t=", 1)[1]
+    sign_in(page, "admin", one_time)
+    choose(page, ADMIN_PW, "alice@example.com")
+    page.click("#open-people")
+    page.fill("#person-first", "Bob")
+    page.fill("#person-last", "Builder")
+    page.fill("#person-email", "bob@example.com")
+    page.click("#person-add")
+    expect(page.locator("#invite-text")).to_be_visible()
+    # hold Copy's fade timer: its callback is the render that gets deferred
+    page.evaluate("""() => {
+      const original = window.setTimeout;
+      window.setTimeout = (fn, delay, ...args) => {
+        if (delay === 1600 && !window.releaseCopy) {
+          window.setTimeout = original;
+          window.releaseCopy = () => fn(...args);
+          return 0;
+        }
+        return original(fn, delay, ...args);
+      };
+    }""")
+    page.click("#copy-invite")
+    expect(page.locator("#copy-invite")).to_have_attribute("aria-label", "Copied")
+    email_input = page.locator(".person-card").nth(1).locator('input[type="email"]')
+    email_input.click()
+    expect(email_input).to_be_focused()
+    page.evaluate("() => window.releaseCopy()")  # a render is pending now
+    # the mouse is not Playwright's click, which scrolls: bring Done into view, then take its middle
+    x, y = wait_js(
+        page,
+        """() => {
+          const b = document.getElementById('invite-done');
+          b.scrollIntoView({ block: 'center' });
+          const r = b.getBoundingClientRect();
+          return [r.x + r.width / 2, r.y + r.height / 2];
+        }""",
+    )
+    page.mouse.move(x, y)
+    page.mouse.down()  # blurs the input
+    next_frames(page, 1)
+    page.mouse.up()
+    expect(page.locator("#invite-text")).to_have_count(0)
