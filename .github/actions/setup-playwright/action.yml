@@ -53,8 +53,23 @@ runs:
         printf 'Dir::Cache::Archives "%s/";\nAPT::Keep-Downloaded-Packages "true";\n' "$dir" \
           | sudo tee /etc/apt/apt.conf.d/99playwright-archives > /dev/null
         echo "apt archives restored: $(find "$dir" -maxdepth 1 -name '*.deb' | wc -l) .deb files"
+        # Chromium's libraries all come from Ubuntu's archive, but `apt-get update` fails when any listed
+        # repository fails, and the runner image lists others. On 2026-12-21 packages.microsoft.com answered
+        # 403 and a layout sweep stopped here (#1203). So the install sees only the lists that name Ubuntu's
+        # archive or the runner's mirror list; the others are set aside and put back, even if it fails.
+        aside="$RUNNER_TEMP/apt-sources-aside"
+        mkdir -p "$aside"
+        restore() { sudo find "$aside" -mindepth 1 -maxdepth 1 -exec mv -t /etc/apt/sources.list.d/ {} +; }
+        trap restore EXIT
+        for list in /etc/apt/sources.list.d/*; do
+          [ -f "$list" ] || continue
+          grep -qE 'ubuntu\.com|apt-mirrors\.txt' "$list" || sudo mv "$list" "$aside/"
+        done
+        echo "apt lists set aside for the install: $(ls -A "$aside" | tr '\n' ' ')"
         # $RUN is the job's own command line, split into its words on purpose
         $RUN playwright install --with-deps chromium
+        restore
+        trap - EXIT
         # apt's lock and partial downloads are root's, and the cache's tar could not read them
         sudo rm -rf "$dir/partial" "$dir/lock"
         sudo chown -R "$(id -u):$(id -g)" "$dir"
