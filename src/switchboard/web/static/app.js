@@ -7716,11 +7716,13 @@
   // A release can miss the page (an alert or a context menu during the press, the window left).
   // Without these, the next blur from Tab would wait for some later press to end. A key's
   // keydown comes before the blur it causes, so a keyboard blur renders on the next frame.
+  // A modifier is held with a click (Shift, Ctrl) and moves no focus, so it ends nothing.
   function pointerLost() { if (pointerHeld) pointerEnded(); }
-  document.addEventListener('keydown', pointerLost, true);
+  const MODIFIER_KEYS = new Set(['Shift', 'Control', 'Alt', 'Meta']);
+  document.addEventListener('keydown', function (ev) { if (!MODIFIER_KEYS.has(ev.key)) pointerLost(); }, true);
   document.addEventListener('contextmenu', pointerLost, true);
   document.addEventListener('pointermove', function (ev) { if (ev.buttons === 0) pointerLost(); }, true);
-  window.addEventListener('blur', pointerLost);
+  if (typeof window.addEventListener === 'function') window.addEventListener('blur', pointerLost);
   // byUser: the redraw answers the person's own action (a submit, Add, Remove), so it runs at
   // once even from a focused field (Enter submits from the field): otherwise its "Saved" or its
   // error would wait for the field to lose focus. Every other redraw is in the background.
