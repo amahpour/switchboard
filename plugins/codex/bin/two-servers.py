@@ -289,12 +289,17 @@ def context_of(text: str | None, event: str) -> str | None:
     return None
 
 
-def desktop_logs() -> Path | None:
+# Where the Codex desktop app keeps its logs, under LocalAppData. Installs differ: some keep them in the app's
+# package folder, others in LocalAppData's own Codex folder (#1186's report, Codex Desktop 26.1215).
+DESKTOP_LOG_DIRS = ("Packages/OpenAI.Codex_2p2nqsd0c76g0/LocalCache/Local/Codex/Logs", "Codex/Logs")
+
+
+def desktop_logs() -> tuple[Path, ...]:
     """Opt in only on the Windows desktop. Never take a path from a tool or server."""
     local = os.environ.get("LOCALAPPDATA")
     if sys.platform != "win32" or not local or os.environ.get("SWITCHBOARD_WINDOWS_STEER") != "1":
-        return None
-    return Path(local) / "Packages/OpenAI.Codex_2p2nqsd0c76g0/LocalCache/Local/Codex/Logs"
+        return ()
+    return tuple(Path(local) / folder for folder in DESKTOP_LOG_DIRS)
 
 
 SCAN_SECONDS = 0.25
@@ -324,24 +329,29 @@ def plain_path(path: Path, *, directory: bool) -> os.stat_result | None:
     return info
 
 
-def desktop_steered(root: Path, sid: str, start: dt.datetime, seen: dict[Path, tuple[int, int]]) -> bool:
+def desktop_steered(
+    roots: tuple[Path, ...], sid: str, start: dt.datetime, seen: dict[Path, tuple[int, int]]
+) -> bool:
     """Detect a successful same-thread steer during Stop. Log contents stay local (#1186)."""
     if not re.fullmatch(r"[0-9a-fA-F-]{36}", sid) or not SCAN_LOCK.acquire(blocking=False):
         return False
     try:
-        return scan_logs(root, sid, start, seen)
+        return scan_logs(roots, sid, start, seen)
     except (OSError, ValueError):
         return False
     finally:
         SCAN_LOCK.release()
 
 
-def scan_logs(root: Path, sid: str, start: dt.datetime, seen: dict[Path, tuple[int, int]]) -> bool:
-    """Bound discovery as well as reads. Prioritize recently changed logs across UTC midnight."""
+def scan_logs(
+    roots: tuple[Path, ...], sid: str, start: dt.datetime, seen: dict[Path, tuple[int, int]]
+) -> bool:
+    """Bound discovery as well as reads. Prioritize recently changed logs across UTC midnight. Each layout's
+    day folders are listed within the same limits; the files and bytes read are one budget for all."""
     end = time.monotonic() + SCAN_SECONDS
     today = dt.datetime.now(dt.timezone.utc).date()
     candidates: list[tuple[int, Path]] = []
-    for day in (today, today - dt.timedelta(days=1)):
+    for root, day in ((r, d) for r in roots for d in (today, today - dt.timedelta(days=1))):
         folder = root / day.strftime("%Y/%m/%d")
         try:
             if plain_path(folder, directory=True) is None:

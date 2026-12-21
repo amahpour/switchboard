@@ -158,20 +158,39 @@ def test_desktop_steer_is_local_and_scoped(
         "untrusted text " + line,
     ):
         log.write_text(bad)
-        assert not ts.desktop_steered(tmp_path, sid, start, {})
+        assert not ts.desktop_steered((tmp_path,), sid, start, {})
     seen: dict[Path, tuple[int, int]] = {}
     log.write_text(line.replace("steer", "start"))
-    assert not ts.desktop_steered(tmp_path, sid, start, seen)
+    assert not ts.desktop_steered((tmp_path,), sid, start, seen)
     with log.open("a") as stream:
         stream.write(line)
-    assert ts.desktop_steered(tmp_path, sid, start, seen)
-    assert not ts.desktop_steered(tmp_path, "", start, {})
-    assert not ts.desktop_steered(tmp_path / "missing", sid, start, {})
+    assert ts.desktop_steered((tmp_path,), sid, start, seen)
+    assert not ts.desktop_steered((tmp_path,), "", start, {})
+    assert not ts.desktop_steered((tmp_path / "missing",), sid, start, {})
     monkeypatch.delenv("SWITCHBOARD_WINDOWS_STEER", raising=False)
-    assert ts.desktop_logs() is None
+    assert ts.desktop_logs() == ()
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     monkeypatch.setenv("SWITCHBOARD_WINDOWS_STEER", "1")
-    assert (ts.desktop_logs() is not None) == (sys.platform == "win32")
+    assert bool(ts.desktop_logs()) == (sys.platform == "win32")
+
+
+@pytest.mark.parametrize(
+    "layout", ["Packages/OpenAI.Codex_2p2nqsd0c76g0/LocalCache/Local/Codex/Logs", "Codex/Logs"]
+)
+def test_a_steer_is_found_in_either_desktop_log_layout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, desktop: Any, layout: str
+) -> None:
+    """Codex Desktop keeps its logs in the app's package folder on some installs and in LocalAppData's own
+    Codex folder on others. Fails if the bridge looks in only one, as it did in 1.31.0 (#1186's report)."""
+    log, sid, line, start = desktop
+    local = tmp_path / "local"
+    moved = local / layout / log.parent.relative_to(tmp_path)
+    moved.mkdir(parents=True)
+    (moved / log.name).write_text(line)
+    monkeypatch.setattr(ts, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setenv("LOCALAPPDATA", str(local))
+    monkeypatch.setenv("SWITCHBOARD_WINDOWS_STEER", "1")
+    assert ts.desktop_steered(ts.desktop_logs(), sid, start, {})
 
 
 @pytest.mark.parametrize("parts", [[], ["room delivery"]])
@@ -187,7 +206,7 @@ def test_steer_drains_both_and_preserves_room_reply(
         assert len(calls) == 1
         return parts
 
-    monkeypatch.setattr(ts, "desktop_logs", lambda: Path("."))
+    monkeypatch.setattr(ts, "desktop_logs", lambda: (Path("."),))
     monkeypatch.setattr(ts, "desktop_steered", lambda *_: True)
     monkeypatch.setattr(br, "stop_round", one_round)
     result = asyncio.run(br.stop({"session_id": "thread", "wait_s": "86390"}, {}))
@@ -204,9 +223,9 @@ def test_steer_scan_deadline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, de
     ticks = iter((0.0, ts.SCAN_SECONDS))
     with monkeypatch.context() as patch:
         patch.setattr(ts.time, "monotonic", lambda: next(ticks, ts.SCAN_SECONDS))
-        assert not ts.desktop_steered(tmp_path, sid, start, seen)
+        assert not ts.desktop_steered((tmp_path,), sid, start, seen)
     assert not seen
-    assert ts.desktop_steered(tmp_path, sid, start, seen)
+    assert ts.desktop_steered((tmp_path,), sid, start, seen)
 
 
 def test_steer_scan_limits_and_busy_log(
@@ -215,20 +234,20 @@ def test_steer_scan_limits_and_busy_log(
     """Look past the old 256 KiB cutoff while respecting a shared file and byte budget."""
     log, sid, line, start = desktop
     log.write_bytes(line.encode() + b"noise".ljust(300000, b"x"))
-    assert ts.desktop_steered(tmp_path, sid, start, {})
+    assert ts.desktop_steered((tmp_path,), sid, start, {})
     other = log.with_name("codex-desktop-new.log")
     other.write_bytes(b"x" * 65536)
     stamp = log.stat().st_mtime + 10
     os.utime(other, (stamp, stamp))
     monkeypatch.setattr(ts, "SCAN_FILES", 1)
-    assert not ts.desktop_steered(tmp_path, sid, start, {})
+    assert not ts.desktop_steered((tmp_path,), sid, start, {})
     monkeypatch.setattr(ts, "SCAN_FILES", 2)
     monkeypatch.setattr(ts, "SCAN_BYTES", 350000)
-    assert not ts.desktop_steered(tmp_path, sid, start, {})
+    assert not ts.desktop_steered((tmp_path,), sid, start, {})
     monkeypatch.setattr(ts, "SCAN_BYTES", 400000)
-    assert ts.desktop_steered(tmp_path, sid, start, {})
+    assert ts.desktop_steered((tmp_path,), sid, start, {})
     monkeypatch.setattr(ts, "SCAN_ENTRIES_PER_DAY", 0)
-    assert not ts.desktop_steered(tmp_path, sid, start, {})
+    assert not ts.desktop_steered((tmp_path,), sid, start, {})
 
 
 def test_no_redirects_or_special_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, desktop: Any) -> None:
@@ -243,7 +262,7 @@ def test_no_redirects_or_special_files(tmp_path: Path, monkeypatch: pytest.Monke
         return original(path)
 
     monkeypatch.setattr(Path, "lstat", redirected)
-    assert not ts.desktop_steered(tmp_path, sid, start, {})
+    assert not ts.desktop_steered((tmp_path,), sid, start, {})
     monkeypatch.setattr(Path, "lstat", original)
     log.unlink()
     log.mkdir()
@@ -267,7 +286,7 @@ def test_blocked_scan_does_not_hold_stop(monkeypatch: pytest.MonkeyPatch) -> Non
         return False
 
     monkeypatch.setattr(br, "stop_round", one_round)
-    monkeypatch.setattr(ts, "desktop_logs", lambda: Path("."))
+    monkeypatch.setattr(ts, "desktop_logs", lambda: (Path("."),))
     monkeypatch.setattr(ts, "SCAN_SECONDS", 0.02)
     monkeypatch.setattr(ts.asyncio, "to_thread", blocked)
 
@@ -370,7 +389,7 @@ def test_one_server_steer_releases_a_quiet_stop_after_the_request_finished(
             return json.dumps({"decision": "block", "reason": _p[0]}) if _p else "{}"
 
         monkeypatch.setattr(br, "_hook_call", hook_call)
-        monkeypatch.setattr(ts, "desktop_logs", lambda: Path("."))
+        monkeypatch.setattr(ts, "desktop_logs", lambda: (Path("."),))
         monkeypatch.setattr(ts, "desktop_steered", lambda *_, _r=rounds: bool(_r))  # true after the request
         assert asyncio.run(br.stop({"session_id": "thread", "wait_s": "86390"}, {})) == want
         assert rounds == ["one"]
