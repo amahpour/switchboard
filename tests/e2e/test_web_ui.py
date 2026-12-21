@@ -860,9 +860,11 @@ def test_a_review_board_row_shows_only_in_a_room_that_has_one(ui: UI) -> None:
     icon button did. A room without one has no such row. Fails if the row shows without a board, is missing
     with one, or opens nothing."""
     page = review_room(ui, "more-board", **PHONE)
+    # More lists the rows its icon buttons would show when it opens, and the board arrives after the room
+    # does: opening it first read a sheet with no board yet (a release PR's CI, on Postgres)
+    expect(page.locator("#board-toggle")).not_to_have_class(re.compile(r"\bhidden\b"))
     page.click("#room-more")
-    labels = page.locator("#more-sheet .more-item .more-label").all_inner_texts()
-    assert labels[0] == "Review board", labels
+    expect(page.locator("#more-sheet .more-item .more-label").first).to_have_text("Review board")
     page.locator('#more-sheet .more-item[data-more="board-toggle"]').click()
     expect(page.locator("#more-sheet")).to_be_hidden()
     expect(page.locator("#board .board-card").first).to_be_visible()
