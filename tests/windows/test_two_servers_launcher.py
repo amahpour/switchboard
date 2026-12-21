@@ -42,8 +42,10 @@ def profile_folder(path: Path) -> None:
     headers-launcher does; a Codex cache made by Codex inherits the profile's."""
     path.mkdir()
     grants = [f"*{sid}:(OI)(CI)F" for sid in (me(), "S-1-5-18", "S-1-5-32-544")]
-    subprocess.run(["icacls", str(path), "/grant:r", *grants], check=True, capture_output=True)
-    subprocess.run(["icacls", str(path), "/inheritance:r"], check=True, capture_output=True)
+    # Order matters: a grant first, then /inheritance:r, left an inherit-only OWNER RIGHTS entry (CI run
+    # 50748562490), so cut inheritance, grant the three, and remove OWNER RIGHTS by name.
+    for change in (["/inheritance:r"], ["/grant:r", *grants], ["/remove:g", "*S-1-3-4"]):
+        subprocess.run(["icacls", str(path), *change], check=True, capture_output=True)
 
 
 def own(path: Path) -> None:
