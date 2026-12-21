@@ -226,7 +226,7 @@ In `~/.codex/hooks.json`:
 }}
 ```
 
-The `PermissionRequest` hook runs `plugins/codex/bin/approval` from this repository (POSIX `sh` and `curl`). It must stay a command, and `async`; "A member waiting for approval", below, says why.
+The `PermissionRequest` hook runs `plugins/codex/bin/approval` from this repository (POSIX `sh` and `curl`; on native Windows Codex runs the plugin's `commandWindows`, `bin\approval.cmd`, a PowerShell twin that reports the same and nothing else). It must stay a command, and `async`; "A member waiting for approval", below, says why.
 
 The second PostToolUse group tells switchboard that a tool ran, any tool: only its name, never its input or output. That is how a message for a busy Codex reaches it after its next shell call. Codex allows no `mcp_tool` hook at SessionEnd. On a normal `/quit` or Ctrl-C, Codex closes its MCP session with `DELETE /mcp`; switchboard then shows every thread that session served as offline in Members. The threads keep their room memberships and come back when resumed. A forced kill sends no DELETE, so its threads can still show idle after it quits.
 

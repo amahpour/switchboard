@@ -65,6 +65,7 @@
           {
             "type": "command",
             "command": "\"$PLUGIN_ROOT\"/bin/approval",
+            "commandWindows": "\"%PLUGIN_ROOT%\\bin\\approval.cmd\"",
             "async": true,
             "timeout": 5
           }

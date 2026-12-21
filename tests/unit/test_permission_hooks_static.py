@@ -38,6 +38,16 @@ PLUGINS = ROOT / "plugins"
 PAYLOADS = ROOT / "tests" / "fixtures" / "payloads"
 SECRET = "SECRET-OF-THE-TOOL-9f3a"
 TOKEN = "sbat_" + "a1" * 20
+PWSH = shutil.which("pwsh")
+# CI's Linux jobs set SWITCHBOARD_REQUIRE_PWSH=1, so a missing pwsh fails the Windows twin's tests instead of
+# skipping them; its macOS jobs set SWITCHBOARD_SKIP_PWSH=1 (as test_agent_plugins.py does, #1118)
+if os.environ.get("SWITCHBOARD_REQUIRE_PWSH") == "1" and (
+    PWSH is None or os.environ.get("SWITCHBOARD_SKIP_PWSH") == "1"
+):
+    pytest.fail(
+        "SWITCHBOARD_REQUIRE_PWSH=1 needs pwsh on PATH and SWITCHBOARD_SKIP_PWSH unset", pytrace=False
+    )
+CODEX_WINDOWS_COMMAND = '"%PLUGIN_ROOT%\\bin\\approval.cmd"'
 
 # the files that register hooks, by plugin: the only two plugins with a permission hook, and what it is
 ALLOWED = {
@@ -223,12 +233,18 @@ def test_a_permission_hook_is_a_command_that_runs_its_plugins_script() -> None:
         [group] = files[path][event]
         [hook] = group["hooks"]
         assert hook["type"] == "command", path
-        assert set(hook) <= {"type", "command", "timeout", "async"}, (path, sorted(hook))
+        # Codex alone has a per-hook Windows command (openai/codex#22159): its twin of the script
+        assert set(hook) <= {"type", "command", "commandWindows", "timeout", "async"}, (path, sorted(hook))
+        assert ("commandWindows" in hook) == path.startswith("plugins/codex/"), path
         assert 0 < hook["timeout"] <= 5, path
         assert "/".join(script.split("/")[-2:]) in hook["command"], (path, hook["command"])
         assert (ROOT / script).is_file() and os.access(ROOT / script, os.X_OK), script
     [codex] = files["plugins/codex/hooks/hooks.json"]["PermissionRequest"][0]["hooks"]
     assert codex["command"] == '"$PLUGIN_ROOT"/bin/approval'
+    # cmd.exe expands %PLUGIN_ROOT% (Codex sets it in the hook's environment); quoted for a home with a space
+    assert codex["commandWindows"] == CODEX_WINDOWS_COMMAND
+    assert (PLUGINS / "codex" / "bin" / "approval.cmd").is_file()
+    assert (PLUGINS / "codex" / "bin" / "windows" / "approval.ps1").is_file()
     assert (
         codex["async"] is True
     )  # Codex: a background hook "can't block, approve, rewrite, or otherwise control"
@@ -306,13 +322,22 @@ def server() -> Any:
 
 def payload(harness: str) -> str:
     """The harness's recorded PermissionRequest payload, with a secret where the tool's input is."""
-    name = "codex/PermissionRequest.json" if harness == "codex" else "devin/PermissionRequest_exec.json"
+    name = (
+        "codex/PermissionRequest.json" if harness.startswith("codex") else "devin/PermissionRequest_exec.json"
+    )
     doc = {k: v for k, v in json.loads((PAYLOADS / name).read_text()).items() if not k.startswith("_")}
     doc["tool_input"] = {"command": SECRET}
     return json.dumps(doc)
 
 
 def command(harness: str) -> list[str]:
+    if (
+        harness == "codex-pwsh"
+    ):  # the Windows twin, under PowerShell 7 (CI has no Windows PowerShell 5.1 here)
+        if PWSH is None or os.environ.get("SWITCHBOARD_SKIP_PWSH") == "1":
+            pytest.skip("pwsh is not installed or SWITCHBOARD_SKIP_PWSH=1 (SWITCHBOARD_REQUIRE_PWSH=1 fails)")
+        script = PLUGINS / "codex" / "bin" / "windows" / "approval.ps1"
+        return [PWSH, "-NoProfile", "-NonInteractive", "-File", str(script)]
     return (
         [str(PLUGINS / "codex" / "bin" / "approval")]
         if harness == "codex"
@@ -334,7 +359,7 @@ needs_curl = pytest.mark.skipif(shutil.which("curl") is None, reason="the Codex 
 
 @needs_curl
 @pytest.mark.parametrize("reply", sorted(REPLIES))
-@pytest.mark.parametrize("harness", ["codex", "devin"])
+@pytest.mark.parametrize("harness", ["codex", "devin", "codex-pwsh"])
 def test_the_hook_prints_nothing_whatever_the_server_answers(server: Any, harness: str, reply: str) -> None:
     """The point of the whole design: the hook's output is empty and its exit is 0 -- "no decision", so
     the harness shows its own prompt -- against a server that answers every shape either harness obeys
@@ -349,7 +374,7 @@ def test_the_hook_prints_nothing_whatever_the_server_answers(server: Any, harnes
     assert seen["path"] == "/mcp/event" and seen["auth"] == f"Bearer {TOKEN}"
     body = json.loads(seen["body"])
     assert body == {
-        "harness": harness,
+        "harness": harness.split("-")[0],
         "event": "PermissionRequest",
         "session_id": json.loads(payload(harness))["session_id"],
     }
@@ -357,7 +382,7 @@ def test_the_hook_prints_nothing_whatever_the_server_answers(server: Any, harnes
 
 
 @needs_curl
-@pytest.mark.parametrize("harness", ["codex", "devin"])
+@pytest.mark.parametrize("harness", ["codex", "devin", "codex-pwsh"])
 def test_the_hook_prints_nothing_and_exits_0_when_the_server_is_away_or_silent(
     server: Any, harness: str
 ) -> None:
@@ -381,15 +406,17 @@ def test_the_hook_prints_nothing_and_exits_0_when_the_server_is_away_or_silent(
 
 
 @needs_curl
-def test_the_hook_reports_nothing_for_a_payload_without_a_plain_session_id(server: Any) -> None:
+@pytest.mark.parametrize("harness", ["codex", "codex-pwsh"])
+def test_the_hook_reports_nothing_for_a_payload_without_a_plain_session_id(server: Any, harness: str) -> None:
     """Codex's script takes the session id out of the payload with grep, and sends it only if it needs no
     quoting in JSON (letters, digits, - and _). Fails if a payload without one, or with one that could
-    break the body or name another field, sends a report."""
+    break the body or name another field, sends a report. The Windows twin is held to the same."""
     url = f"http://127.0.0.1:{server.server_address[1]}"
     env = {"PATH": os.environ["PATH"], "SWITCHBOARD_URL": url, "SWITCHBOARD_AGENT_TOKEN": TOKEN}
     for text in ("", "{}", '{"session_id": ""}', '{"session_id": "a b"}', '{"session_id": "a\\"b"}',
-                 '{"tool_input": "\\"session_id\\": \\"x\\""}'):  # fmt: skip
-        r = subprocess.run(command("codex"), input=text.encode(), capture_output=True, timeout=30, env=env)
+                 '{"tool_input": "\\"session_id\\": \\"x\\""}',
+                 '{"session_id": "a\\"b\\"c"}', '{"session_id": "a b"}'):  # fmt: skip
+        r = subprocess.run(command(harness), input=text.encode(), capture_output=True, timeout=30, env=env)
         assert (r.returncode, r.stdout, r.stderr) == (0, b"", b""), text
     assert server.seen == []
 
@@ -412,6 +439,25 @@ def test_the_scripts_cannot_print_what_the_server_says() -> None:
             assert "$(" in x or x.rstrip().endswith("|"), x
     assert not any(x.strip().startswith(("echo", "cat ")) for x in code if "input=$(cat)" not in x)
 
+    # the Windows twin: ASCII, no output at all, no redirects, the token never on a command line
+    ps1 = (PLUGINS / "codex" / "bin" / "windows" / "approval.ps1").read_text()
+    ps1.encode("ascii")
+    ps_code = [x for x in ps1.splitlines() if x.strip() and not x.lstrip().startswith("#")]
+    assert not re.search(
+        r"Write-(Host|Output|Error|Warning|Verbose)|Out-(Host|String|File)|\bConsole\]::(Out|Error|Write)|"
+        r"Invoke-(WebRequest|RestMethod|Expression)|\bStart-Process\b|\biex\b|\bcurl\b|GetResponseStream|"
+        r"StreamReader",
+        "\n".join(ps_code),
+    )
+    assert "AllowAutoRedirect = $false" in ps1 and "$response.Close()" in ps1
+    assert ps_code[-1] == "exit 0" and ps_code[-2] == "} catch { }"  # everything is inside the try
+    cmd = (PLUGINS / "codex" / "bin" / "approval.cmd").read_text()
+    cmd_code = [x for x in cmd.splitlines() if x.strip() and not x.lower().startswith("rem ")]
+    cmd.encode("ascii")
+    [launch] = [x for x in cmd_code if x.startswith("powershell.exe")]
+    assert launch.endswith(">nul 2>nul") and "approval.ps1" in launch and "-ExecutionPolicy Bypass" in launch
+    assert cmd_code[0] == "@echo off" and cmd_code[-1] == "exit /b 0" and len(cmd_code) == 3
+
     tree = ast.parse((PLUGINS / "devin" / "lib" / "hook.py").read_text())
     funcs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
     report = funcs["report_permission"]
@@ -426,3 +472,76 @@ def test_the_scripts_cannot_print_what_the_server_says() -> None:
     )
     assert [type(x).__name__ for x in branch.body] == ["Expr", "Return"]
     assert branch.body[1].value is None  # type: ignore[attr-defined]
+
+
+class Redirect(BaseHTTPRequestHandler):
+    """Answers every POST with a redirect to ``server.target``, as a hijacked address could."""
+
+    def do_POST(self) -> None:
+        self.rfile.read(int(self.headers.get("content-length") or 0))
+        self.send_response(
+            307
+        )  # 307 keeps the method and the body: the form a redirect would carry a token in
+        self.send_header("location", self.server.target)  # type: ignore[attr-defined]
+        self.send_header("content-length", "0")
+        self.end_headers()
+
+    def log_message(self, *args: object) -> None:
+        pass
+
+
+@pytest.mark.parametrize("harness", ["codex", "codex-pwsh"])
+def test_the_hook_never_follows_a_redirect_with_the_token(server: Any, harness: str) -> None:
+    """A server that answers the report with a 307 to a second address must not make the hook send the body
+    and the bearer token there. Fails if the script follows redirects (curl and HttpWebRequest both can)."""
+    if harness == "codex" and shutil.which("curl") is None:
+        pytest.skip("the Codex script needs curl")
+    redirect = ThreadingHTTPServer(("127.0.0.1", 0), Redirect)
+    redirect.target = f"http://127.0.0.1:{server.server_address[1]}/mcp/event"  # type: ignore[attr-defined]
+    thread = threading.Thread(
+        target=redirect.serve_forever, kwargs={"poll_interval": STOP_POLL_S}, daemon=True
+    )
+    thread.start()
+    try:
+        r = run(harness, f"http://127.0.0.1:{redirect.server_address[1]}")
+    finally:
+        redirect.shutdown()
+        redirect.server_close()
+        thread.join(10)
+    assert (r.returncode, r.stdout, r.stderr) == (0, b"", b"")
+    assert server.seen == []
+
+
+@pytest.fixture
+def server_on_127_0_0_2() -> Any:
+    """A recording server on 127.0.0.2: a loopback address, but not one of the names the Windows hook sends
+    plain http to (localhost, 127.0.0.1, *.localhost)."""
+    try:
+        srv = ThreadingHTTPServer(("127.0.0.2", 0), Hostile)
+    except OSError:
+        pytest.skip("this machine can't listen on 127.0.0.2")
+    srv.seen, srv.reply, srv.release = [], (200, b"{}"), threading.Event()  # type: ignore[attr-defined]
+    thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": STOP_POLL_S}, daemon=True)
+    thread.start()
+    yield srv
+    srv.release.set()  # type: ignore[attr-defined]
+    srv.shutdown()
+    srv.server_close()
+    thread.join(10)
+
+
+def test_the_windows_hook_sends_plain_http_only_to_a_loopback_name(server_on_127_0_0_2: Any) -> None:
+    """http, without TLS, is only for a loopback name, so the token never crosses a network in the clear. A
+    server listening at http://127.0.0.2 must see nothing. Fails if the scheme and host check is dropped: the
+    report and its bearer token arrive there."""
+    r = run("codex-pwsh", f"http://127.0.0.2:{server_on_127_0_0_2.server_address[1]}")
+    assert (r.returncode, r.stdout, r.stderr) == (0, b"", b"")
+    assert server_on_127_0_0_2.seen == []
+
+
+def test_the_windows_hook_sends_nothing_to_an_address_with_a_user_name(server: Any) -> None:
+    """An address with a user name and password in it does nothing. Fails if that check is dropped: the
+    request reaches the server listening at that host and port."""
+    r = run("codex-pwsh", f"http://alice:pw@127.0.0.1:{server.server_address[1]}")
+    assert (r.returncode, r.stdout, r.stderr) == (0, b"", b"")
+    assert server.seen == []

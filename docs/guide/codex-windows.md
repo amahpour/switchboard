@@ -59,6 +59,6 @@ In the terminal, trusting needed `TERM=dumb` cleared (a launcher had set it), an
 
 Windows' certificate store holds the CA, but a program may not use it. Trust the CA on this computer. For the bridge, `env_vars` forwards an `SSL_CERT_FILE` set outside Codex ([the bridge guide](codex-two-servers.md#windows-desktop)). One launcher instead set it inside its own process, to a temporary PEM of Windows' trusted roots. Keep certificate verification on.
 
-## Known limit: permission status
+## Permission status
 
-The plugin's `PermissionRequest` hook runs `bin/approval`, a POSIX shell script with no Windows twin. Whether Members shows "waiting for approval" on Windows is unverified: nothing was seen to run it, and nothing was seen to fail. Wakes, status and tools do not depend on it. Follow [#1206](https://github.com/amahpour/switchboard/issues/1206).
+The plugin's `PermissionRequest` hook has a Windows twin: Codex runs the hook's `commandWindows`, `bin\approval.cmd`, which starts a PowerShell script. Like the shell script, it only reports that the thread has an approval prompt open, so Members shows "waiting for approval". It can never approve or deny anything and prints nothing. It needs `SWITCHBOARD_URL` and `SWITCHBOARD_AGENT_TOKEN` in Codex's environment. After updating the plugin, trust its hooks again. Follow [#1206](https://github.com/amahpour/switchboard/issues/1206).
