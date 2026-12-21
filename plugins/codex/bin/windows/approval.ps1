@@ -29,9 +29,9 @@ try {
     if (-not $base -or -not $token) { exit 0 }
     $uri = $null
     if (-not [Uri]::TryCreate("$base/mcp/event", [UriKind]::Absolute, [ref]$uri)) { exit 0 }
-    # TEMPORARY (#1214 F1): user-name check removed to show the tests fail; restored in the next commit
+    if ($uri.UserInfo) { exit 0 }
     $loopback = $uri.Host -cmatch '^(localhost|127\.0\.0\.1|[a-z0-9-]+(\.[a-z0-9-]+)*\.localhost)\z'
-    # TEMPORARY (#1214 F1): scheme and host check removed to show the tests fail; restored in the next commit
+    if (-not ($uri.Scheme -ceq 'https' -or ($uri.Scheme -ceq 'http' -and $loopback))) { exit 0 }
     try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
     $body = [Text.Encoding]::UTF8.GetBytes('{"harness": "codex", "event": "PermissionRequest", "session_id": "' + $sid + '"}')
     $req = [Net.HttpWebRequest]::Create($uri)
