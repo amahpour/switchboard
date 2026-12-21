@@ -154,8 +154,9 @@ def test_installed_cmd_streams_the_mcp_bytes_to_the_newest_bridge_with_nothing_b
     proc.stdin.flush()
     reader.join(60)  # the echo, with stdin still open
     alive = reader.is_alive()
-    if alive:
-        proc.kill()
+    if alive:  # end cmd and everything under it, so the pipes close and the reader finishes
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
+        reader.join(60)
     out, err = proc.communicate(second if not alive else None, timeout=60)
     assert not alive, "no answer came back while stdin was open: something buffers the stream"
     assert echoed == [first], err
@@ -167,15 +168,22 @@ def test_installed_cmd_streams_the_mcp_bytes_to_the_newest_bridge_with_nothing_b
     assert bytes.fromhex(str(got["stdin"])) == first + second
 
 
-def test_installed_cmd_never_runs_a_uv_from_the_working_directory(tmp_path: Path, fake_uv: Path) -> None:
-    """Codex may start the server in a project folder that isn't the person's. cmd looks for a bare ``uv``
-    there before PATH, so a planted uv.cmd would run; the launcher must run the uv found on PATH. Fails if
-    the .cmd names uv (or PowerShell) by a bare name."""
+@pytest.mark.parametrize("planted", ["uv.cmd", "powershell.exe"])
+def test_installed_cmd_never_runs_a_program_from_the_working_directory(
+    tmp_path: Path, fake_uv: Path, planted: str
+) -> None:
+    """Codex may start the server in a project folder that isn't the person's. cmd looks there for a bare
+    name before PATH, so a planted uv.cmd or powershell.exe would run; the launcher must run Windows' own
+    PowerShell and the uv found on PATH. Fails if the .cmd names either by a bare name. The planted
+    powershell.exe is a copy of whoami.exe: run in PowerShell's place, it prints no bridge."""
     launcher, bridge = installed(tmp_path / "home")
     project = tmp_path / "project"
     project.mkdir()
-    planted = project / "planted-ran"
-    (project / "uv.cmd").write_text(f'@echo off\r\necho x> "{planted}"\r\n')
+    marker = project / "planted-ran"
+    if planted == "uv.cmd":
+        (project / planted).write_text(f'@echo off\r\necho x> "{marker}"\r\n')
+    else:
+        shutil.copy(Path(os.environ["SystemRoot"]) / "System32" / "whoami.exe", project / planted)
     env = {**os.environ, "PATH": f"{fake_uv};{os.environ['PATH']}"}
     done = subprocess.run(
         ["cmd.exe", "/d", "/c", str(launcher)],
@@ -185,23 +193,28 @@ def test_installed_cmd_never_runs_a_uv_from_the_working_directory(tmp_path: Path
         capture_output=True,
         timeout=120,
     )
-    assert not planted.exists()
+    assert not marker.exists()
     assert done.returncode == 0, done.stderr
     got = recorded(fake_uv)
     assert got is not None and got["argv"] == ["run", "--script", str(bridge)]
 
 
+@pytest.mark.parametrize("delayed", ["off", "on"])
 def test_installed_cmd_works_from_a_home_whose_path_has_percent_and_bang(
-    tmp_path: Path, fake_uv: Path
+    tmp_path: Path, fake_uv: Path, delayed: str
 ) -> None:
     """``%`` and ``!`` are legal in a Windows folder name. A path inside a for /f command is parsed again by
-    the child cmd, so ``%PATH%`` there would expand; the launcher must keep every path out of it. Fails if
-    the .cmd puts ``%~dp0`` (or any path) in that command."""
+    the child cmd, so ``%PATH%`` there would expand; and a cmd that has delayed expansion on (``/v:on``, or
+    the registry's default) eats ``!c!`` from any line holding the path. The launcher must keep every path
+    out of that command and turn delayed expansion off. Fails if the .cmd puts ``%~dp0`` (or any path) in the
+    for /f command, or drops ``DisableDelayedExpansion``."""
     launcher, bridge = installed(tmp_path / "a%PATH%b!c!")
     env = {**os.environ, "PATH": f"{fake_uv};{os.environ['PATH']}", "SB_LAUNCHER": str(launcher)}
-    # The variable is expanded once by this cmd, so the path reaches the launcher exactly as it is.
+    # This cmd expands the variable once, by % or by ! as its mode allows, so the path reaches the launcher
+    # exactly as it is, and the launcher inherits the mode.
+    name = "%SB_LAUNCHER%" if delayed == "off" else "!SB_LAUNCHER!"
     done = subprocess.run(
-        'cmd.exe /d /v:off /s /c ""%SB_LAUNCHER%""', env=env, input=b"x\n", capture_output=True, timeout=120
+        f'cmd.exe /d /v:{delayed} /s /c ""{name}""', env=env, input=b"x\n", capture_output=True, timeout=120
     )
     assert done.returncode == 0, done.stderr
     got = recorded(fake_uv)
