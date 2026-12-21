@@ -79,9 +79,15 @@ def stable(cache: Path) -> Path:
 
 
 def chosen(result: subprocess.CompletedProcess[str], fake_uv: Path) -> str | None:
-    """The bridge the run chose: uv's last argument (sh), or the one line printed (PowerShell)."""
+    """The bridge the run chose: uv's last argument (sh), or what follows ``|`` in the one line printed
+    (PowerShell prints ``<uv>|<bridge>``, and the uv must be the one on PATH)."""
     if CURRENT_IMPL[0] != "sh":
-        return result.stdout.strip() or None
+        line = result.stdout.strip()
+        if not line:
+            return None
+        uv, _, bridge = line.rpartition("|")
+        assert not uv or Path(uv).parent == fake_uv
+        return bridge
     args = Path(f"{fake_uv / 'uv'}.args")
     return args.read_text().splitlines()[-1] if args.exists() else None
 
