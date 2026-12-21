@@ -2,7 +2,8 @@
 
 PowerShell must only pick the paths: uv runs directly under cmd, so the MCP stream (stdin and stdout) never
 passes through PowerShell. cmd searches the working directory before PATH and parses a for /f command a
-second time, so the launcher must neither find uv there nor put a path in that command. Run with
+second time, so the launcher must neither find uv there nor put a path in that command. Codex started from a
+PowerShell 7 terminal hands on PowerShell 7's module path, so the launcher clears it. Run with
 --confcutdir=tests/windows; CI's Windows job only."""
 
 from __future__ import annotations
@@ -34,6 +35,23 @@ foreach ($p in $args) {
     }
 }
 """
+
+
+def own_powershell() -> dict[str, str]:
+    """The environment of a person's own Windows PowerShell: its module path is its own. pytest may run under
+    PowerShell 7 (CI's default shell), whose module path a child inherits; Windows PowerShell then fails to
+    load Get-Acl from PowerShell 7's modules."""
+    return {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
+
+
+def codex_env(fake_uv: Path, **extra: str) -> dict[str, str]:
+    """What Codex hands the launcher when it was started from a PowerShell 7 terminal: fake uv first on PATH,
+    and PowerShell 7's module path, which the .cmd must not pass on to Windows PowerShell."""
+    env = {**own_powershell(), "PATH": f"{fake_uv};{os.environ['PATH']}", **extra}
+    pwsh = shutil.which("pwsh")
+    if pwsh:
+        env["PSModulePath"] = f"{Path(pwsh).parent / 'Modules'};{os.environ.get('PSModulePath', '')}"
+    return env
 
 
 def me() -> str:
@@ -71,7 +89,9 @@ def access(leaf: Path, top: Path) -> str:
             break
     script = top.parent / "show-access.ps1"
     script.write_text(SHOW_ACCESS)
-    shown = subprocess.run([*POWERSHELL, str(script), *map(str, paths)], capture_output=True, text=True)
+    shown = subprocess.run(
+        [*POWERSHELL, str(script), *map(str, paths)], env=own_powershell(), capture_output=True, text=True
+    )
     return "\n" + shown.stdout + shown.stderr
 
 
@@ -95,7 +115,13 @@ def installed(home: Path) -> tuple[Path, Path]:
     new = plugin(cache, "0.10.0")
     own(home)
     ps1 = old / "bin/windows/two-servers-launcher.ps1"
-    done = subprocess.run([*POWERSHELL, str(ps1), "--install"], capture_output=True, text=True, timeout=120)
+    done = subprocess.run(
+        [*POWERSHELL, str(ps1), "--install"],
+        env=own_powershell(),
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
     assert done.returncode == 0, done.stderr + access(ps1, home)
     own(home)  # the copies --install made
     launcher = cache / "codex-two-servers.cmd"
@@ -135,7 +161,7 @@ def test_installed_cmd_streams_the_mcp_bytes_to_the_newest_bridge_with_nothing_b
     while stdin is still open, byte for byte (UTF-8 beyond ASCII). Fails if anything sits on the stream and
     buffers or re-encodes it, as PowerShell would: fake uv's echo would not come back unchanged before EOF."""
     launcher, bridge = installed(tmp_path / "home")
-    env = {**os.environ, "PATH": f"{fake_uv};{os.environ['PATH']}"}
+    env = codex_env(fake_uv)
     first = '{"jsonrpc":"2.0","method":"ping","note":"héllo ✓ ünïcode"}\n'.encode()
     second = b'{"jsonrpc":"2.0","method":"bye"}\n'
     proc = subprocess.Popen(
@@ -184,7 +210,7 @@ def test_installed_cmd_never_runs_a_program_from_the_working_directory(
         (project / planted).write_text(f'@echo off\r\necho x> "{marker}"\r\n')
     else:
         shutil.copy(Path(os.environ["SystemRoot"]) / "System32" / "whoami.exe", project / planted)
-    env = {**os.environ, "PATH": f"{fake_uv};{os.environ['PATH']}"}
+    env = codex_env(fake_uv)
     done = subprocess.run(
         ["cmd.exe", "/d", "/c", str(launcher)],
         cwd=project,
@@ -209,7 +235,7 @@ def test_installed_cmd_works_from_a_home_whose_path_has_percent_and_bang(
     out of that command and turn delayed expansion off. Fails if the .cmd puts ``%~dp0`` (or any path) in the
     for /f command, or drops ``DisableDelayedExpansion``."""
     launcher, bridge = installed(tmp_path / "a%PATH%b!c!")
-    env = {**os.environ, "PATH": f"{fake_uv};{os.environ['PATH']}", "SB_LAUNCHER": str(launcher)}
+    env = codex_env(fake_uv, SB_LAUNCHER=str(launcher))
     # This cmd expands the variable once, by % or by ! as its mode allows, so the path reaches the launcher
     # exactly as it is, and the launcher inherits the mode.
     name = "%SB_LAUNCHER%" if delayed == "off" else "!SB_LAUNCHER!"

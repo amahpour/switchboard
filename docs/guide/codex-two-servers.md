@@ -47,7 +47,7 @@ Then join the rooms with each server's tools: `join` for the first and `second_j
 
 ## Windows desktop
 
-Use forward slashes in the TOML path, and the `.cmd` the install printed: `command = "C:/Users/you/.codex/plugins/cache/switchboard/codex-two-servers.cmd"` with `args = []`. The `.cmd` asks PowerShell only for the bridge's path (with stdin from nul), then runs `uv` itself, so PowerShell never sits on the stream between Codex and the bridge. Set the variables in `env_vars` (four with two servers, two with one) for the Windows user who starts Codex. A PowerShell variable set only in one shell reaches apps launched from that shell. Fully quit Codex and reopen it with the updated environment.
+Use forward slashes in the TOML path, and the `.cmd` the install printed: `command = "C:/Users/you/.codex/plugins/cache/switchboard/codex-two-servers.cmd"` with `args = []`. The `.cmd` asks PowerShell, by its full path, only for two paths (with stdin from nul): the bridge, and `uv` as found on PATH. It then runs that `uv` itself, so PowerShell never sits on the stream between Codex and the bridge, and a `uv` in the folder Codex starts in is never run. Set the variables in `env_vars` (four with two servers, two with one) for the Windows user who starts Codex. A PowerShell variable set only in one shell reaches apps launched from that shell. Fully quit Codex and reopen it with the updated environment.
 
 If a private server fails certificate verification, add `SSL_CERT_FILE` to `env_vars` and set that variable to an absolute path to a PEM bundle containing the trusted private CA and the public roots needed by the other server. Keep certificate verification enabled.
 

@@ -1,6 +1,7 @@
 # Stable path for the Codex two-servers bridge (DESIGN.md section 49.19, #1206), built like headers-launcher.ps1.
 # Windows PowerShell 5.1, ASCII. --install copies this and its cmd launcher beside the versioned cache.
-# With no arguments it only prints the chosen bridge's path: the cmd launcher runs uv itself, so PowerShell
+# With no arguments it only prints "<uv>|<bridge>": uv as found on PATH (PowerShell never looks in the working
+# directory, which cmd would search first) and the chosen bridge. The cmd launcher runs uv itself, so PowerShell
 # never sits between Codex and the bridge's stdio stream.
 $ErrorActionPreference = 'Stop'
 $windows = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
@@ -67,7 +68,9 @@ try {
         if (-not $checked -or (Get-Item -LiteralPath $manifest).Length -gt 16384) { continue }
         try { $data = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json } catch { continue }
         if ($data.name -cne 'switchboard' -or $data.version -cne $entry.Name) { continue }
-        [Console]::Out.WriteLine($bridge)
+        $uv = Get-Command -Name uv -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $uv) { Fail 'uv is not on PATH' }
+        [Console]::Out.WriteLine($uv.Path + '|' + $bridge)
         exit 0
     }
     None
