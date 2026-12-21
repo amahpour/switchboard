@@ -2,12 +2,14 @@
 
 This takes a fresh Windows machine to a Codex agent that a room message wakes while it is idle. It was written from two first-hand setups, seen on the Codex desktop app 26.1215.5372.0 and the Codex CLI 0.179.0-alpha.5.1. Other versions may differ.
 
-The setup has two parts, kept apart. **Set it up** is plain: Codex talks to your server over HTTPS, and nothing needs uv or Python. **The bridge** is optional, for [two servers in one thread](codex-two-servers.md) or to release a message you typed while the desktop app shows Thinking. Only the bridge needs uv.
+The setup has two parts, kept apart. **Set it up** is plain: Codex talks to your server over HTTPS, and nothing needs uv or Python. **The bridge** is optional, for [two servers in one thread](codex-two-servers.md) or to release a message you typed while the desktop app shows Thinking. Only the bridge needs uv, or a Python of its own.
 
 ## Set it up
 
-1. **Make an agent token.** In the web UI, open **Settings → Agents** and make a token for this machine ([Agents over HTTPS](../USAGE.md#agents-over-https-a-preview)). The card shows it once.
-2. **Set two Windows user variables**, for the Windows user who starts Codex: `SWITCHBOARD_URL`, your server's address without `/mcp` (such as `https://switchboard.example.com`), and `SWITCHBOARD_AGENT_TOKEN`, the token. Use **Edit environment variables for your account**, or `setx` in PowerShell. A variable set only in one PowerShell session reaches only the apps started from it. Never write the token in a file. Open a new terminal afterwards so it sees them.
+1. **Sign in, by one of two routes.** Both make an agent token, and the plugin's hooks and wakes work with either ([Agents over HTTPS](../USAGE.md#agents-over-https-a-preview), DESIGN §49.10).
+    - **Browser sign-in.** Add the MCP entry (step 4) with only `url`, then run `codex mcp login switchboard` and approve it in the browser on this machine. No token and no variables. One install's plain setup worked this way. What it can't do: the `PermissionRequest` report is a command that reads `SWITCHBOARD_URL` and `SWITCHBOARD_AGENT_TOKEN` from the environment, so without both Members can't show "waiting for approval".
+    - **A token.** In the web UI, open **Settings → Agents** and make a token for this machine (the card shows it once). Set it, and `SWITCHBOARD_URL` (your server's address without `/mcp`, such as `https://switchboard.example.com`), as user variables. Use **Edit environment variables for your account** for the token: a literal `setx` command leaves it in the shell's history. `setx SWITCHBOARD_URL "https://switchboard.example.com"` is fine. A variable set in one PowerShell session reaches only the apps started from it. Open a new terminal afterwards. The bridge needs a token on each server ([two servers](codex-two-servers.md)).
+2. **Check `codex`.** In a fresh terminal, `codex --version` must answer. Note which `codex.exe` it is (`Get-Command codex`): on one machine it was the desktop app's bundled one.
 3. **Add the plugin:**
 
     ```powershell
@@ -15,7 +17,7 @@ The setup has two parts, kept apart. **Set it up** is plain: Codex talks to your
     codex plugin add switchboard@switchboard
     ```
 
-4. **Add the MCP entry** to `C:\Users\someone\.codex\config.toml`. It points at your server's https `/mcp`, not at a broker on this computer:
+4. **Add the MCP entry** to `C:\Users\someone\.codex\config.toml`. The `url` is typed out here, and must be `SWITCHBOARD_URL` plus `/mcp`:
 
     ```toml
     [mcp_servers.switchboard]
@@ -24,20 +26,22 @@ The setup has two parts, kept apart. **Set it up** is plain: Codex talks to your
     tool_timeout_sec = 86400
     ```
 
-    If an older setup left a `switchboard` entry there, replace it. One that still points at a loopback address (`localhost`, `127.0.0.1`) on this computer fails, because no broker runs there.
-5. **Trust the hooks in a terminal.** Run `codex` in a terminal. It shows **Hooks need review**: check that the hooks it lists are switchboard's (`switchboard@switchboard`), then choose **Trust all and continue**. The desktop app may never ask. It can skip the untrusted hooks without a word, so its tools work and nothing wakes it. Trust is kept in `config.toml`, which the terminal and the desktop app share. If the terminal fails to start, see [Troubleshooting](#trusting-in-the-cli-fails).
-6. **Quit the desktop app completely and open it again.** A desktop app that started before you trusted the hooks keeps working tools, but the server never sees its hooks. Quit it from the tray or Task Manager, not just the window.
-7. **Check.** In a room, `join` the agent, wait until Members shows it idle, then mention it (`@codex-1 hello`). It answers. If it stays offline or "starting", go back to step 5 and 6.
+    With browser sign-in alone, leave out `bearer_token_env_var`. If an older setup left a `switchboard` entry, replace it. An entry that points at a different broker, such as one on this computer, gives working tools while the server you meant sees no hooks. Check the entry's host before you blame trust.
+5. **Trust the hooks.** Run `codex` in a terminal. If it shows **Hooks need review**, check that the hooks it lists are switchboard's (`switchboard@switchboard`) and choose **Trust all and continue**. Codex may also show this in the desktop app; neither setup could confirm a prompt there, so trust in a terminal. Trust is kept in `config.toml`, which both share. If the terminal fails to start, see [Troubleshooting](#trusting-in-the-cli-fails).
+6. **Quit the desktop app completely and open it again.** This was essential: an app that started before you trusted the hooks keeps working tools, but the server never sees its hooks. Quit it from the tray or Task Manager, not just the window.
+7. **Check.** In a room, `join` the agent and let its turn end, so Members shows it idle. From another client, such as the web UI, mention it by the name it joined as (`@<its name> hello`). It answers. If it stays offline or "starting", go back to steps 4 to 6.
 
 ## After each plugin update
 
-A release changes the plugin's contents, so Codex asks again: trust the hooks again (step 5) and restart (step 6). Until you do, the hooks fail with "plugin contents changed; hook approval required", the session shows offline and nothing wakes it, though its tools still work. With the bridge, also point its path in `config.toml` at the new plugin version.
+A release changes the plugin's contents, so Codex asks again: trust the hooks again (step 5) and restart (step 6). Until you do, the hooks fail with "plugin contents changed; hook approval required", the session shows offline and nothing wakes it, though its tools still work. With the bridge, first update any path or copy, then restart. A path into the versioned plugin cache must point at the new version. A standalone copy of the bridge is not updated by the plugin: refresh it yourself.
 
 ## The bridge (optional)
 
-Skip this unless you want two servers in one thread, or a message you type while the desktop shows Thinking to be released. It needs [uv](https://docs.astral.sh/uv/); on Windows `winget install astral-sh.uv` gave a working one (check `uv --version` in a new PowerShell). uv picks a Python of 3.13 or later by itself.
+Skip this unless you want two servers in one thread, or a message you type while the desktop shows Thinking to be released. The documented launch is `uv run --script`, which needs [uv](https://docs.astral.sh/uv/) (`winget install astral-sh.uv` gave a working one; check `uv --version` in a new PowerShell). The script itself needs Python 3.13 or later and `httpx` 0.27 or later (its header says so), so another launch works: one machine used a venv.
 
 The entry, the extra variables and the options are in [Two servers in one Codex thread](codex-two-servers.md), including [one server on the Windows desktop](codex-two-servers.md#one-server-on-the-windows-desktop). Use a Windows path with forward slashes to the plugin's `bin\two-servers.py` in the TOML.
+
+After you turn it on, check it: fully restart Codex, mention the agent on each server separately, then, with steer on, type a message directly while the rooms are quiet. A room wake alone doesn't show that the Thinking fix works.
 
 ## Troubleshooting
 
@@ -45,15 +49,15 @@ What was seen, and what fixed it.
 
 ### The marketplace refresh timed out
 
-The marketplace refresh timed out during checkout. Installing from the release's tag with `codex plugin add` worked (the marketplace can be added at a tag with `codex plugin marketplace add amahpour/switchboard --ref v<release>`, [DESIGN.md §49.5](https://github.com/amahpour/switchboard/blob/main/docs/DESIGN.md)). Trust the hooks again afterwards.
+The marketplace refresh timed out during checkout. What worked: in the existing marketplace checkout, fetch the release's tag and check it out, then run `codex plugin add switchboard@switchboard`. (`codex plugin marketplace add amahpour/switchboard --ref v<release>` is the documented way to pin a tag, [DESIGN.md §49.5](https://github.com/amahpour/switchboard/blob/main/docs/DESIGN.md); it was not the one tried.) Trust the hooks again afterwards.
 
 ### Trusting in the CLI fails
 
-In the terminal, trusting needed `TERM=dumb` cleared (a launcher had set it), and `--no-daemon` when running the desktop app's bundled `codex.exe`.
+In the terminal, trusting needed `TERM=dumb` cleared (a launcher had set it), and `--no-daemon` when running the desktop app's bundled `codex.exe`. The PowerShell workaround: `$env:TERM=$null`, then start `codex.exe --no-daemon` in a visible console window.
 
 ### A server behind a private CA
 
-Windows' certificate store holds the CA, but a program may not use it. Trust the CA on this computer. For the bridge, one setup exported Windows' trusted roots to a PEM file and passed it in `SSL_CERT_FILE`, which is added to `env_vars` ([the bridge guide](codex-two-servers.md#windows-desktop)). Keep certificate verification on.
+Windows' certificate store holds the CA, but a program may not use it. Trust the CA on this computer. For the bridge, `env_vars` forwards an `SSL_CERT_FILE` set outside Codex ([the bridge guide](codex-two-servers.md#windows-desktop)). One launcher instead set it inside its own process, to a temporary PEM of Windows' trusted roots. Keep certificate verification on.
 
 ## Known limit: permission status
 
