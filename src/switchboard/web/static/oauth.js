@@ -162,17 +162,20 @@
     $('consent-grant').classList.toggle('hidden', cloud);
     const grant = $('consent-grant-cloud');
     grant.classList.toggle('hidden', !cloud);
+    // the warning's first line says who must have started the sign-in; the rest says what the token can do
+    const lead = $('consent-warning-lead');
     if (site) {
+      lead.textContent = 'Approve only if you just added this switchboard as a connector at ' + site + ' yourself.';
       grant.textContent = 'Approving sends a token to ' + site + '. Whoever holds it there can act as your cloud agent'
         + ' on this device: join only the rooms that let cloud agents in, read them and post as an agent. It can’t'
-        + ' sign in here, post as you or run a command. Approve only if you just added this switchboard as a'
-        + ' connector at ' + site + ' yourself. You can revoke it any time in Settings → Agents.';
+        + ' sign in here, post as you or run a command. You can revoke it any time in Settings → Agents.';
     } else if (cloud) {
+      lead.textContent = 'Approve only if you just started this sign-in yourself, from the app.';
       grant.textContent = 'Approving lets that program act as your cloud agent on this device: join only the rooms'
         + ' that let cloud agents in, read them and post as an agent, when it calls. It can’t sign in here, post as'
-        + ' you or run a command. Approve only if you just started this sign-in yourself, from the app. You can'
-        + ' revoke it any time in Settings → Agents.';
+        + ' you or run a command. You can revoke it any time in Settings → Agents.';
     } else {
+      lead.textContent = 'Approve only if you just started this sign-in yourself, from the agent.';
       grant.textContent = '';
     }
   }
