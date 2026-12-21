@@ -30,21 +30,47 @@ def plugin(cache: Path, number: str) -> Path:
     return dest
 
 
-def own(path: Path) -> None:
-    """Give ``path`` and all in it to this account, as a person's own Codex install is. CI's runner is
-    elevated, and an elevated process makes files owned by BUILTIN\\Administrators, which the launcher refuses
-    (as headers-launcher's check does): win_home.py's ``_token_sid`` has the same note."""
+def me() -> str:
     who = subprocess.run(["whoami", "/user", "/fo", "csv", "/nh"], capture_output=True, text=True, check=True)
-    sid = who.stdout.strip().split(",")[-1].strip('"')
+    return who.stdout.strip().split(",")[-1].strip('"')
+
+
+def profile_folder(path: Path) -> None:
+    """Make ``path`` with the access a person's profile folder has: this account, SYSTEM and Administrators,
+    nothing inherited. pytest's own folders come from Python 3.13's mkdir(0o700), which also grants OWNER
+    RIGHTS (S-1-3-4, win_home.py's ``_ALWAYS_ALLOWED``), and the launcher trusts only those three, as
+    headers-launcher does; a Codex cache made by Codex inherits the profile's."""
+    path.mkdir()
+    grants = [f"*{sid}:(OI)(CI)F" for sid in (me(), "S-1-5-18", "S-1-5-32-544")]
+    subprocess.run(["icacls", str(path), "/grant:r", *grants], check=True, capture_output=True)
+    subprocess.run(["icacls", str(path), "/inheritance:r"], check=True, capture_output=True)
+
+
+def own(path: Path) -> None:
+    """Give ``path`` and all in it to this account, as a person's own install is. CI's runner is elevated, and
+    an elevated process makes files owned by BUILTIN\\Administrators, which the launcher refuses (as
+    headers-launcher's check does): win_home.py's ``_token_sid`` has the same note."""
     subprocess.run(
-        ["icacls", str(path), "/setowner", f"*{sid}", "/T", "/C", "/Q"], check=True, capture_output=True
+        ["icacls", str(path), "/setowner", f"*{me()}", "/T", "/C", "/Q"], check=True, capture_output=True
     )
+
+
+def access(leaf: Path, top: Path) -> str:
+    """The owner and access of each folder from ``leaf`` up to ``top``, for a failure's message."""
+    lines = []
+    for p in [leaf, *leaf.parents]:
+        acl = subprocess.run(["icacls", str(p)], capture_output=True, text=True).stdout
+        lines.append(acl.strip())
+        if p == top:
+            break
+    return "\n".join(lines)
 
 
 def test_installed_cmd_launcher_runs_the_newest_bridge_with_stdin_untouched(tmp_path: Path) -> None:
     """``--install`` through the real .ps1, then the installed .cmd: fake uv gets ``run --script <newest>``
     and exactly the stdin line, and nothing from PowerShell reaches stdout."""
     home = tmp_path / "home"
+    profile_folder(home)
     cache = home / ".codex/plugins/cache/switchboard"
     old = plugin(cache, "0.9.0")
     new = plugin(cache, "0.10.0")
@@ -67,7 +93,7 @@ def test_installed_cmd_launcher_runs_the_newest_bridge_with_stdin_untouched(tmp_
         text=True,
         timeout=120,
     )
-    assert install.returncode == 0, install.stderr
+    assert install.returncode == 0, install.stderr + access(ps1, home)
     own(home)  # the copies --install made
     launcher = cache / "codex-two-servers.cmd"
     assert launcher.is_file() and (cache / "codex-two-servers.ps1").is_file()
@@ -93,7 +119,7 @@ def test_installed_cmd_launcher_runs_the_newest_bridge_with_stdin_untouched(tmp_
         text=True,
         timeout=120,
     )
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == 0, result.stderr + access(launcher, home)
     assert result.stdout == line  # only the bridge's own output: nothing from PowerShell
     got = json.loads(record.read_text())
     assert got["argv"] == ["run", "--script", str(new / "bin/two-servers.py"), "--flag"]
