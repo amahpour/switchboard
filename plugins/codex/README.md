@@ -4,7 +4,7 @@ Install and connect the plugin as described in [USAGE.md](https://github.com/ama
 
 On Windows, the [Codex on Windows guide](https://github.com/amahpour/switchboard/blob/main/docs/guide/codex-windows.md) has the whole setup, with no bridge needed.
 
-To wake one thread from two switchboard servers (or, on the Windows desktop, to release a typed message with one), run the optional `bin/two-servers.py` bridge as Codex's `switchboard` server ([guide](https://github.com/amahpour/switchboard/blob/main/docs/guide/codex-two-servers.md)). Permission reporting and meeting hosting stay on the first server.
+To wake one thread from two switchboard servers (or, on the Windows desktop, to release a typed message with one), run the optional `bin/two-servers.py` bridge as Codex's `switchboard` server, through the stable `bin/two-servers-launcher` (`--install` once; a plugin update then needs no `config.toml` edit) ([guide](https://github.com/amahpour/switchboard/blob/main/docs/guide/codex-two-servers.md)). Permission reporting and meeting hosting stay on the first server.
 
 A review on a room's board uses the `review-board` skill, which is the how-to for the `review` tool. The tool's own description only names the actions.
 

@@ -1,0 +1,74 @@
+# Stable path for the Codex two-servers bridge (DESIGN.md section 49.19, #1206), built like headers-launcher.ps1.
+# Windows PowerShell 5.1, ASCII. --install copies this and its cmd launcher beside the versioned cache.
+# With no arguments it only prints the chosen bridge's path: the cmd launcher runs uv itself, so PowerShell
+# never sits between Codex and the bridge's stdio stream.
+$ErrorActionPreference = 'Stop'
+$windows = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
+function Fail([string]$message) { [Console]::Error.WriteLine("codex-two-servers: $message"); exit 1 }
+function None { [Console]::Error.WriteLine('codex-two-servers: no checked switchboard bridge in the plugin cache; update the plugin'); exit 1 }
+function Safe([string]$path) {
+    try {
+        $item = Get-Item -LiteralPath $path -Force
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { return $false }
+        if (-not $windows) {
+            $info = & stat -c '%u %a' $path 2>$null
+            if ($LASTEXITCODE -ne 0) { $info = & stat -f '%u %Lp' $path 2>$null }
+            $parts = "$info".Split(' ')
+            return ($parts[0] -eq (& id -u)) -and (([Convert]::ToInt32($parts[1], 8) -band 18) -eq 0)
+        }
+        $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        $acl = Get-Acl -LiteralPath $path
+        if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $me) { return $false }
+        $trusted = @($me, 'S-1-5-18', 'S-1-5-32-544') # the account, SYSTEM and Administrators
+        $write = [Security.AccessControl.FileSystemRights]'Write, Delete, ChangePermissions, TakeOwnership'
+        foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+            if ($rule.AccessControlType -eq 'Allow' -and ($rule.FileSystemRights -band $write) -and $trusted -notcontains $rule.IdentityReference.Value) { return $false }
+        }
+        return $true
+    } catch { return $false }
+}
+try {
+    $install = $args.Count -gt 0 -and $args[0] -ceq '--install'
+    $dir = $PSScriptRoot
+    $cache = if ($install) { Split-Path -Parent (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $dir))) } else { $dir }
+    $normalized = $cache.Replace('\', '/')
+    if (-not $normalized.EndsWith('/.codex/plugins/cache/switchboard')) { Fail 'expected the personal .codex plugin cache' }
+    $homeDir = $cache.Substring(0, $cache.Length - '/.codex/plugins/cache/switchboard'.Length)
+    $p = $dir
+    while ($true) {
+        if (-not (Safe $p)) { Fail 'the plugin cache must be owned by you, without links or shared write access' }
+        if ($p -eq $homeDir) { break }
+        $p = Split-Path -Parent $p
+        if (-not $p) { Fail 'invalid cache path' }
+    }
+    if (-not (Safe $PSCommandPath)) { Fail 'unsafe launcher' }
+    if ($install) {
+        $pairs = @(@($PSCommandPath, (Join-Path $cache 'codex-two-servers.ps1')), @((Join-Path (Split-Path -Parent $dir) 'two-servers-launcher.cmd'), (Join-Path $cache 'codex-two-servers.cmd')))
+        foreach ($pair in $pairs) {
+            if (-not (Safe $pair[0])) { Fail 'unsafe launcher source' }
+            if ((Test-Path -LiteralPath $pair[1]) -and -not (Safe $pair[1])) { Fail 'unsafe launcher destination' }
+        }
+        foreach ($pair in $pairs) { Copy-Item -LiteralPath $pair[0] -Destination $pair[1] -Force }
+        [Console]::Out.WriteLine('Installed stable bridge launcher: ' + (Join-Path $cache 'codex-two-servers.cmd'))
+        [Console]::Out.WriteLine('Set it as command in [mcp_servers.switchboard] with args = [] yourself; restart Codex.')
+        exit 0
+    }
+    $plugins = Join-Path $cache 'switchboard'
+    if (-not (Safe $plugins)) { None }
+    $versions = Get-ChildItem -LiteralPath $plugins -Directory | Where-Object { $_.Name -cmatch '^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}\z' } | Sort-Object { [version]$_.Name } -Descending
+    foreach ($entry in $versions) {
+        $root = $entry.FullName
+        $meta = Join-Path $root '.codex-plugin'
+        $manifest = Join-Path $meta 'plugin.json'
+        $bin = Join-Path $root 'bin'
+        $bridge = Join-Path $bin 'two-servers.py'
+        $checked = $true
+        foreach ($path in @($root, $meta, $manifest, $bin, $bridge)) { if (-not (Safe $path)) { $checked = $false; break } }
+        if (-not $checked -or (Get-Item -LiteralPath $manifest).Length -gt 16384) { continue }
+        try { $data = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json } catch { continue }
+        if ($data.name -cne 'switchboard' -or $data.version -cne $entry.Name) { continue }
+        [Console]::Out.WriteLine($bridge)
+        exit 0
+    }
+    None
+} catch { if ($install) { Fail 'could not install launcher' }; None }
