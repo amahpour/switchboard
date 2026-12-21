@@ -7,7 +7,7 @@ The setup has two parts, kept apart. **Set it up** is plain: Codex talks to your
 ## Set it up
 
 1. **Sign in, by one of two routes.** Both make an agent token, and the plugin's hooks and wakes work with either ([Agents over HTTPS](../USAGE.md#agents-over-https-a-preview), DESIGN §49.10).
-    - **Browser sign-in.** Add the MCP entry (step 4) with only `url`, then run `codex mcp login switchboard` and approve it in the browser on this machine. No token and no variables. One install's plain setup worked this way. What it can't do: the `PermissionRequest` report is a command that reads `SWITCHBOARD_URL` and `SWITCHBOARD_AGENT_TOKEN` from the environment, so without both Members can't show "waiting for approval".
+    - **Browser sign-in.** You add the MCP entry in step 4 without `bearer_token_env_var`, and sign in at the end of step 4, once `codex` answers and the plugin is added. You approve it in the browser on this machine. No token and no variables. One install's plain setup worked this way. What it can't do: the `PermissionRequest` report is a command that reads `SWITCHBOARD_URL` and `SWITCHBOARD_AGENT_TOKEN` from the environment, so without both Members can't show "waiting for approval".
     - **A token.** In the web UI, open **Settings → Agents** and make a token for this machine (the card shows it once). Set it, and `SWITCHBOARD_URL` (your server's address without `/mcp`, such as `https://switchboard.example.com`), as user variables. Use **Edit environment variables for your account** for the token: a literal `setx` command leaves it in the shell's history. `setx SWITCHBOARD_URL "https://switchboard.example.com"` is fine. A variable set in one PowerShell session reaches only the apps started from it. Open a new terminal afterwards. The bridge needs a token on each server ([two servers](codex-two-servers.md)).
 2. **Check `codex`.** In a fresh terminal, `codex --version` must answer. Note which `codex.exe` it is (`Get-Command codex`): on one machine it was the desktop app's bundled one.
 3. **Add the plugin:**
@@ -17,7 +17,7 @@ The setup has two parts, kept apart. **Set it up** is plain: Codex talks to your
     codex plugin add switchboard@switchboard
     ```
 
-4. **Add the MCP entry** to `C:\Users\someone\.codex\config.toml`. The `url` is typed out here, and must be `SWITCHBOARD_URL` plus `/mcp`:
+4. **Add the MCP entry** to `C:\Users\someone\.codex\config.toml`. The `url` is typed out here: your server's address plus `/mcp`, the same as `SWITCHBOARD_URL` plus `/mcp` if you set it:
 
     ```toml
     [mcp_servers.switchboard]
@@ -26,14 +26,14 @@ The setup has two parts, kept apart. **Set it up** is plain: Codex talks to your
     tool_timeout_sec = 86400
     ```
 
-    With browser sign-in alone, leave out `bearer_token_env_var`. If an older setup left a `switchboard` entry, replace it. An entry that points at a different broker, such as one on this computer, gives working tools while the server you meant sees no hooks. Check the entry's host before you blame trust.
+    With browser sign-in alone, leave out `bearer_token_env_var` and keep `tool_timeout_sec = 86400`, which the Stop hook's day-long wait needs ([USAGE.md](../USAGE.md#agents-over-https-a-preview)). Browser sign-in users: now run `codex mcp login switchboard` and approve it in the browser. If an older setup left a `switchboard` entry, replace it. An entry that points at a different broker, such as one on this computer, gives working tools while the server you meant sees no hooks. Check the entry's host before you blame trust.
 5. **Trust the hooks.** Run `codex` in a terminal. If it shows **Hooks need review**, check that the hooks it lists are switchboard's (`switchboard@switchboard`) and choose **Trust all and continue**. Codex may also show this in the desktop app; neither setup could confirm a prompt there, so trust in a terminal. Trust is kept in `config.toml`, which both share. If the terminal fails to start, see [Troubleshooting](#trusting-in-the-cli-fails).
 6. **Quit the desktop app completely and open it again.** This was essential: an app that started before you trusted the hooks keeps working tools, but the server never sees its hooks. Quit it from the tray or Task Manager, not just the window.
 7. **Check.** In a room, `join` the agent and let its turn end, so Members shows it idle. From another client, such as the web UI, mention it by the name it joined as (`@<its name> hello`). It answers. If it stays offline or "starting", go back to steps 4 to 6.
 
 ## After each plugin update
 
-A release changes the plugin's contents, so Codex asks again: trust the hooks again (step 5) and restart (step 6). Until you do, the hooks fail with "plugin contents changed; hook approval required", the session shows offline and nothing wakes it, though its tools still work. With the bridge, first update any path or copy, then restart. A path into the versioned plugin cache must point at the new version. A standalone copy of the bridge is not updated by the plugin: refresh it yourself.
+A release changes the plugin's contents, check hook trust again in a terminal (step 5), even if the desktop app shows no prompt, and restart (step 6). Until you do, the hooks fail with "plugin contents changed; hook approval required", the session shows offline and nothing wakes it, though its tools still work. With the bridge, first update any path or copy, then restart. A path into the versioned plugin cache must point at the new version. A standalone copy of the bridge is not updated by the plugin: refresh it yourself.
 
 ## The bridge (optional)
 
