@@ -7714,12 +7714,12 @@
   document.addEventListener('pointerup', pointerEnded, true);
   document.addEventListener('pointercancel', pointerEnded, true);
   // A release can miss the page (an alert or a context menu during the press, the window left).
-  // Without these, the next blur from Tab would wait for some later press to end. A key's
-  // keydown comes before the blur it causes, so a keyboard blur renders on the next frame.
-  // A modifier is held with a click (Shift, Ctrl) and moves no focus, so it ends nothing.
+  // Without these, the next blur from Tab would wait for some later press to end. Tab's
+  // keydown comes before the blur it causes, so a Tab-out renders on the next frame.
+  // Only Tab: another key (Shift or Ctrl held with a click, a letter) moves no focus, and a
+  // press it ended would lose its click (#1201's review, F3).
   function pointerLost() { if (pointerHeld) pointerEnded(); }
-  const MODIFIER_KEYS = new Set(['Shift', 'Control', 'Alt', 'Meta']);
-  document.addEventListener('keydown', function (ev) { if (!MODIFIER_KEYS.has(ev.key)) pointerLost(); }, true);
+  document.addEventListener('keydown', function (ev) { if (ev.key === 'Tab') pointerLost(); }, true);
   document.addEventListener('contextmenu', pointerLost, true);
   document.addEventListener('pointermove', function (ev) { if (ev.buttons === 0) pointerLost(); }, true);
   if (typeof window.addEventListener === 'function') window.addEventListener('blur', pointerLost);

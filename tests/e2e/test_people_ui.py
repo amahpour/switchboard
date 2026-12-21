@@ -358,7 +358,7 @@ def invite_with_copy_held(ui: UI, capped: InProcBroker) -> Page:
     return page
 
 
-@pytest.mark.parametrize("key", [None, "Shift"])
+@pytest.mark.parametrize("key", [None, "Shift", "a"])
 def test_a_click_on_a_people_button_survives_a_render_deferred_by_a_focused_input(
     ui: UI, capped: InProcBroker, key: str | None
 ) -> None:
@@ -367,7 +367,7 @@ def test_a_click_on_a_people_button_survives_a_render_deferred_by_a_focused_inpu
     release landed on another element and Done never got its click (#1200). The press is held
     for one animation frame here, which is what a person's press always lasts; the invite must
     still go. With Shift pressed during the press, as a person holds it for a click, it must
-    too: a modifier's keydown doesn't end a press (#1201's review, F3)."""
+    too, and with a letter: only Tab's keydown ends a press (#1201's review, F3)."""
     page = invite_with_copy_held(ui, capped)
     email_input = page.locator(".person-card").nth(1).locator('input[type="email"]')
     email_input.click()
