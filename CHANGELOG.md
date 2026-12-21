@@ -2,6 +2,16 @@
 
 Notes for what's merged but not released yet are in [changes/](changes/README.md), one file per pull request. Each release gathers them into a section here.
 
+## 1.31.0 (2026-12-20)
+
+### Added
+
+- **The Codex bridge now also runs with one server, for the Windows desktop's release of a typed message.** On the Windows desktop a message typed while the thread shows Thinking waited behind the Stop hook until you pressed Esc. The opt-in `SWITCHBOARD_WINDOWS_STEER=1` release needed the two-server bridge, so a desktop on one server could not use it. Set only `SWITCHBOARD_URL` and `SWITCHBOARD_AGENT_TOKEN` for `bin/two-servers.py`; see [One server on the Windows desktop](https://amahpour.github.io/switchboard/guide/codex-two-servers/#one-server-on-the-windows-desktop). Anyone else on one server keeps the usual `url` entry, and two servers work as before.
+
+### Changed
+
+- **A cloud token has no cap on its named agents now.** One Claude connector sign-in is one cloud token, and each chat, project or routine that joined under a new name used one of a fixed number of places (5, then 20), so the places filled up and a join was refused. A cloud token now works like a device token: any number of names. A name still ends when it is in no room any more (a Remove in one room takes it out of that room only), when the not-connected sweep or a person's Remove of an agent that isn't connected ends it in every room, or when the token is revoked. Settings → Agents says "2 agents on this token", with no "of N" (#1193).
+
 ## 1.30.0 (2026-12-20)
 
 ### Added
