@@ -361,10 +361,16 @@ def scan_logs(
                     if time.monotonic() >= end:
                         return False
                     path = Path(entry.path)
-                    if path.match("codex-desktop-*.log"):
-                        info = entry.stat(follow_symlinks=False)
-                        if seen.get(path) != (info.st_size, info.st_mtime_ns):
-                            candidates.append((info.st_mtime_ns, path))
+                    if not path.match("codex-desktop-*.log"):
+                        continue
+                    # scandir only names the file: on Windows its size and mtime are the directory entry's
+                    # cache, stale while the desktop holds the log open (#1210). A fresh lstat decides.
+                    try:
+                        info = plain_path(path, directory=False)
+                    except OSError:
+                        continue
+                    if info is not None and seen.get(path) != (info.st_size, info.st_mtime_ns):
+                        candidates.append((info.st_mtime_ns, path))
         except OSError:
             continue
 
@@ -381,8 +387,10 @@ def scan_logs(
             with path.open("rb", buffering=0) as stream:
                 if not os.path.samestat(before, os.fstat(stream.fileno())):
                     continue
+                # The bounds are the open handle's, not the lstat taken before the open, which can be older.
+                opened = os.fstat(stream.fileno())
                 # Walk back to the previous scan or the start of this wait, within the shared budget.
-                offset = before.st_size
+                offset = opened.st_size
                 previous = seen.get(path)
                 floor = max(0, previous[0] - 4096) if previous and previous[0] < offset else 0
                 suffix = b""
@@ -407,7 +415,7 @@ def scan_logs(
                         break
                     suffix = data[:4096]
                 # At the byte limit, skip older unread bytes rather than rescan the same tail.
-                seen[path] = (before.st_size, before.st_mtime_ns)
+                seen[path] = (opened.st_size, opened.st_mtime_ns)
         except OSError:
             continue
     return False
