@@ -393,3 +393,63 @@ def test_one_server_steer_releases_a_quiet_stop_after_the_request_finished(
         monkeypatch.setattr(ts, "desktop_steered", lambda *_, _r=rounds: bool(_r))  # true after the request
         assert asyncio.run(br.stop({"session_id": "thread", "wait_s": "86390"}, {})) == want
         assert rounds == ["one"]
+
+
+def test_a_stale_directory_entry_does_not_hide_a_grown_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, desktop: Any
+) -> None:
+    """On Windows scandir's size and mtime are the directory entry's cache, which stays stale while the
+    desktop holds its log open and appends. Fails if a file whose entry equals `seen` is skipped (#1210)."""
+    log, sid, line, start = desktop
+    log.write_text(line.replace("steer", "start"))
+    seen: dict[Path, tuple[int, int]] = {}
+    assert not ts.desktop_steered((tmp_path,), sid, start, seen)
+    stale = seen[log]
+    with log.open("a") as stream:
+        stream.write(line)
+    assert log.stat().st_size > stale[0]
+    real = os.scandir
+
+    class StaleEntry:
+        def __init__(self, entry: os.DirEntry[str]) -> None:
+            self.path = entry.path
+
+        def stat(self, *, follow_symlinks: bool = True) -> Any:
+            return SimpleNamespace(st_size=stale[0], st_mtime_ns=stale[1])
+
+    class StaleScan:
+        def __init__(self, folder: Any) -> None:
+            self.inner = real(folder)
+
+        def __enter__(self) -> Any:
+            return (StaleEntry(entry) for entry in self.inner.__enter__())
+
+        def __exit__(self, *exc: Any) -> Any:
+            return self.inner.__exit__(*exc)
+
+    monkeypatch.setattr(ts.os, "scandir", StaleScan)
+    assert ts.desktop_steered((tmp_path,), sid, start, seen)
+
+
+def test_the_read_bounds_come_from_the_open_handle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, desktop: Any
+) -> None:
+    """The size from `lstat` before the open can be older than the file. A line past it is still read, and
+    `seen` records what the handle reported (#1210)."""
+    log, sid, line, start = desktop
+    junk = b"x\n" * 8
+    log.write_bytes(junk + line.encode())
+    original = Path.lstat
+
+    def short(path: Path) -> Any:
+        info = original(path)
+        if path != log:
+            return info
+        fields = {n: getattr(info, n) for n in dir(info) if n.startswith("st_")}
+        return SimpleNamespace(**{**fields, "st_size": len(junk)})
+
+    monkeypatch.setattr(Path, "lstat", short)
+    assert ts.desktop_steered((tmp_path,), sid, start, {})
+    seen: dict[Path, tuple[int, int]] = {}
+    assert not ts.desktop_steered((tmp_path,), sid, start + dt.timedelta(seconds=1), seen)
+    assert seen[log][0] == len(junk) + len(line.encode())
