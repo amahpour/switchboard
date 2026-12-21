@@ -30,6 +30,17 @@ def plugin(cache: Path, number: str) -> Path:
     return dest
 
 
+def own(path: Path) -> None:
+    """Give ``path`` and all in it to this account, as a person's own Codex install is. CI's runner is
+    elevated, and an elevated process makes files owned by BUILTIN\\Administrators, which the launcher refuses
+    (as headers-launcher's check does): win_home.py's ``_token_sid`` has the same note."""
+    who = subprocess.run(["whoami", "/user", "/fo", "csv", "/nh"], capture_output=True, text=True, check=True)
+    sid = who.stdout.strip().split(",")[-1].strip('"')
+    subprocess.run(
+        ["icacls", str(path), "/setowner", f"*{sid}", "/T", "/C", "/Q"], check=True, capture_output=True
+    )
+
+
 def test_installed_cmd_launcher_runs_the_newest_bridge_with_stdin_untouched(tmp_path: Path) -> None:
     """``--install`` through the real .ps1, then the installed .cmd: fake uv gets ``run --script <newest>``
     and exactly the stdin line, and nothing from PowerShell reaches stdout."""
@@ -37,6 +48,7 @@ def test_installed_cmd_launcher_runs_the_newest_bridge_with_stdin_untouched(tmp_
     cache = home / ".codex/plugins/cache/switchboard"
     old = plugin(cache, "0.9.0")
     new = plugin(cache, "0.10.0")
+    own(home)
     ps1 = old / "bin/windows/two-servers-launcher.ps1"
     base = {k: v for k, v in os.environ.items() if k not in {"SWITCHBOARD_AGENT_TOKEN"}}
     install = subprocess.run(
@@ -56,6 +68,7 @@ def test_installed_cmd_launcher_runs_the_newest_bridge_with_stdin_untouched(tmp_
         timeout=120,
     )
     assert install.returncode == 0, install.stderr
+    own(home)  # the copies --install made
     launcher = cache / "codex-two-servers.cmd"
     assert launcher.is_file() and (cache / "codex-two-servers.ps1").is_file()
     shutil.rmtree(old)
