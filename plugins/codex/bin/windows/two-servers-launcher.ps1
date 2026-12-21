@@ -4,6 +4,9 @@
 # directory, which cmd would search first) and the chosen bridge. The cmd launcher runs uv itself, so PowerShell
 # never sits between Codex and the bridge's stdio stream.
 $ErrorActionPreference = 'Stop'
+# Windows PowerShell started from a PowerShell 7 terminal (directly, or through Codex and the cmd launcher) inherits
+# PowerShell 7's module path, and Get-Acl then fails to load: the check below would fail closed. Use its own modules.
+if ($PSVersionTable.PSEdition -eq 'Desktop') { $env:PSModulePath = Join-Path $PSHOME 'Modules' }
 $windows = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
 function Fail([string]$message) { [Console]::Error.WriteLine("codex-two-servers: $message"); exit 1 }
 function None { [Console]::Error.WriteLine('codex-two-servers: no checked switchboard bridge in the plugin cache; update the plugin'); exit 1 }

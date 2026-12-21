@@ -2,9 +2,9 @@
 
 PowerShell must only pick the paths: uv runs directly under cmd, so the MCP stream (stdin and stdout) never
 passes through PowerShell. cmd searches the working directory before PATH and parses a for /f command a
-second time, so the launcher must neither find uv there nor put a path in that command. Codex started from a
-PowerShell 7 terminal hands on PowerShell 7's module path, so the launcher clears it. Run with
---confcutdir=tests/windows; CI's Windows job only."""
+second time, so the launcher must neither find uv there nor put a path in that command. Everything runs as
+if from a PowerShell 7 terminal, whose module path Windows PowerShell inherits, so the launcher sets its own.
+Run with --confcutdir=tests/windows; CI's Windows job only."""
 
 from __future__ import annotations
 
@@ -44,14 +44,20 @@ def own_powershell() -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
 
 
-def codex_env(fake_uv: Path, **extra: str) -> dict[str, str]:
-    """What Codex hands the launcher when it was started from a PowerShell 7 terminal: fake uv first on PATH,
-    and PowerShell 7's module path, which the .cmd must not pass on to Windows PowerShell."""
-    env = {**own_powershell(), "PATH": f"{fake_uv};{os.environ['PATH']}", **extra}
+def from_pwsh(**extra: str) -> dict[str, str]:
+    """The environment of a process started from a PowerShell 7 terminal: PowerShell 7's module path first,
+    which a Windows PowerShell child inherits. The launcher must not take Get-Acl from there, at --install
+    (run by hand) or at a run (through Codex and the .cmd)."""
+    env = {**own_powershell(), **extra}
     pwsh = shutil.which("pwsh")
     if pwsh:
         env["PSModulePath"] = f"{Path(pwsh).parent / 'Modules'};{os.environ.get('PSModulePath', '')}"
     return env
+
+
+def codex_env(fake_uv: Path, **extra: str) -> dict[str, str]:
+    """What Codex started from a PowerShell 7 terminal hands the launcher, with fake uv first on PATH."""
+    return from_pwsh(PATH=f"{fake_uv};{os.environ['PATH']}", **extra)
 
 
 def me() -> str:
@@ -117,7 +123,7 @@ def installed(home: Path) -> tuple[Path, Path]:
     ps1 = old / "bin/windows/two-servers-launcher.ps1"
     done = subprocess.run(
         [*POWERSHELL, str(ps1), "--install"],
-        env=own_powershell(),
+        env=from_pwsh(),
         capture_output=True,
         text=True,
         timeout=120,
