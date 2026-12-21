@@ -33,13 +33,13 @@ The setup has two parts, kept apart. **Set it up** is plain: Codex talks to your
 
 ## After each plugin update
 
-A release changes the plugin's contents, check hook trust again in a terminal (step 5), even if the desktop app shows no prompt, and restart (step 6). Until you do, the hooks fail with "plugin contents changed; hook approval required", the session shows offline and nothing wakes it, though its tools still work. With the bridge, first update any path or copy, then restart. A path into the versioned plugin cache must point at the new version. A standalone copy of the bridge is not updated by the plugin: refresh it yourself.
+A release changes the plugin's contents, check hook trust again in a terminal (step 5), even if the desktop app shows no prompt, and restart (step 6). Until you do, the hooks fail with "plugin contents changed; hook approval required", the session shows offline and nothing wakes it, though its tools still work. With the bridge run through the stable launcher (`codex-two-servers.cmd`), nothing needs editing: the next start runs the newest checked version. A `config.toml` that still names a versioned `two-servers.py` must be pointed at the new version. A standalone copy of the bridge is not updated by the plugin: refresh it yourself.
 
 ## The bridge (optional)
 
 Skip this unless you want two servers in one thread, or a message you type while the desktop shows Thinking to be released. The documented launch is `uv run --script`, which needs [uv](https://docs.astral.sh/uv/) (`winget install astral-sh.uv` gave a working one; check `uv --version` in a new PowerShell). The script itself needs Python 3.13 or later and `httpx` 0.27 or later (its header says so), so another launch works: one machine used a venv.
 
-The entry, the extra variables and the options are in [Two servers in one Codex thread](codex-two-servers.md), including [one server on the Windows desktop](codex-two-servers.md#one-server-on-the-windows-desktop). Use a Windows path with forward slashes to the plugin's `bin\two-servers.py` in the TOML.
+The entry, the extra variables and the options are in [Two servers in one Codex thread](codex-two-servers.md), including [one server on the Windows desktop](codex-two-servers.md#one-server-on-the-windows-desktop). Install the stable launcher once (`two-servers-launcher.ps1 --install`) and put the `codex-two-servers.cmd` it prints, with forward slashes, in the TOML as `command`; a plugin update then needs no edit.
 
 After you turn it on, check it: fully restart Codex, mention the agent on each server separately, then, with steer on, type a message directly while the rooms are quiet. A room wake alone doesn't show that the Thinking fix works.
 

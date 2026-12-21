@@ -15,23 +15,39 @@ Codex's plugin hooks talk to one MCP server named `switchboard`. For two servers
 
 ## Set it up
 
+First install the stable launcher once. It copies itself beside the plugin's versioned folders, to `~/.codex/plugins/cache/switchboard/codex-two-servers`, and prints that path:
+
+```sh
+sh ~/.codex/plugins/cache/switchboard/switchboard/<version>/bin/two-servers-launcher --install
+```
+
+On Windows, in PowerShell:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.codex\plugins\cache\switchboard\switchboard\<version>\bin\windows\two-servers-launcher.ps1" --install
+```
+
+On every start the launcher runs the newest checked version's `bin/two-servers.py` with `uv run --script`, so a plugin update needs nothing in `config.toml`: only the usual re-trust of hooks and a full restart of Codex. It checks what the headers helper does (a release version, owned by you, no links or shared write access, a manifest that names the same version) and never takes a path from the environment. With no checked version it prints one line and exits 1, and Codex shows the server as failed. `uv` must be on the PATH Codex starts with. Run `--install` again only when a release's notes say the launcher changed.
+
+**To roll back**, point `command` and `args` at a versioned file as before (`command = "uv"`, `args = ["run", "--script", "<home>/.codex/plugins/cache/switchboard/switchboard/<version>/bin/two-servers.py"]`; that form still works), or remove the newer version's folder from the cache so the launcher picks the one before it.
+
 Put the two tokens in the environment that starts Codex, and the second server's address too. Never write a token in `config.toml`. Codex forwards the variables a stdio server names in `env_vars` (checked in Codex's MCP configuration reference: a stdio server takes `command`, `args`, `env` and `env_vars`, a list of variable names forwarded from Codex's environment):
 
 ```toml
 [mcp_servers.switchboard]
-command = "uv"
-args = ["run", "--script", "/Users/someone/.codex/plugins/cache/switchboard/switchboard/<version>/bin/two-servers.py"]
+command = "/Users/someone/.codex/plugins/cache/switchboard/codex-two-servers"
+args = []
 env_vars = ["SWITCHBOARD_URL", "SWITCHBOARD_AGENT_TOKEN", "SWITCHBOARD_URL_2", "SWITCHBOARD_AGENT_TOKEN_2"]
 tool_timeout_sec = 86400
 ```
 
-Use this in place of the usual `url` entry. `SWITCHBOARD_URL` and `SWITCHBOARD_URL_2` are the servers' addresses (https, with or without `/mcp`). To name them in what Codex sees, also forward `SWITCHBOARD_LABEL` and `SWITCHBOARD_LABEL_2` (up to 40 characters, such as `home server`); without them a server is named by its host. On Windows use the same entry with a Windows path to the plugin's `bin\two-servers.py`.
+Use this in place of the usual `url` entry. `SWITCHBOARD_URL` and `SWITCHBOARD_URL_2` are the servers' addresses (https, with or without `/mcp`). To name them in what Codex sees, also forward `SWITCHBOARD_LABEL` and `SWITCHBOARD_LABEL_2` (up to 40 characters, such as `home server`); without them a server is named by its host. On Windows use the same entry with the `.cmd` launcher (below).
 
 Then join the rooms with each server's tools: `join` for the first and `second_join` for the second. Join a room on both to hear both.
 
 ## Windows desktop
 
-Use forward slashes in the TOML path, for example `C:/Users/you/.codex/plugins/cache/switchboard/switchboard/<version>/bin/two-servers.py`. Check the path after plugin upgrades. Set the variables in `env_vars` (four with two servers, two with one) for the Windows user who starts Codex. A PowerShell variable set only in one shell reaches apps launched from that shell. Fully quit Codex and reopen it with the updated environment.
+Use forward slashes in the TOML path, and the `.cmd` the install printed: `command = "C:/Users/you/.codex/plugins/cache/switchboard/codex-two-servers.cmd"` with `args = []`. The `.cmd` asks PowerShell, by its full path, only for two paths (with stdin from nul): the bridge, and `uv` as found on PATH. It then runs that `uv` itself, so PowerShell never sits on the stream between Codex and the bridge, and a `uv` in the folder Codex starts in is never run. Set the variables in `env_vars` (four with two servers, two with one) for the Windows user who starts Codex. A PowerShell variable set only in one shell reaches apps launched from that shell. Fully quit Codex and reopen it with the updated environment.
 
 If a private server fails certificate verification, add `SSL_CERT_FILE` to `env_vars` and set that variable to an absolute path to a PEM bundle containing the trusted private CA and the public roots needed by the other server. Keep certificate verification enabled.
 
@@ -55,8 +71,8 @@ On the Windows desktop a message typed while the thread shows Thinking is steere
 
 ```toml
 [mcp_servers.switchboard]
-command = "uv"
-args = ["run", "--script", "C:/Users/you/.codex/plugins/cache/switchboard/switchboard/<version>/bin/two-servers.py"]
+command = "C:/Users/you/.codex/plugins/cache/switchboard/codex-two-servers.cmd"
+args = []
 env_vars = ["SWITCHBOARD_URL", "SWITCHBOARD_AGENT_TOKEN"]
 env = { SWITCHBOARD_WINDOWS_STEER = "1" }
 tool_timeout_sec = 86400

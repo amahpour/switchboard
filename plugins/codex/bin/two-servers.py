@@ -11,8 +11,9 @@ desktop's local logs, so only this local process can release a Stop that a typed
 one server there is no ``second_`` prefix and Stop's wait is that server's alone; the file keeps its name so
 no existing config breaks.
 
-An optional local stdio MCP server. Codex runs it as its ``switchboard`` server (``uv run --script
-<this file>``), so the plugin's hooks reach it unchanged. It opens two independent MCP sessions over
+An optional local stdio MCP server. Codex runs it as its ``switchboard`` server, through the stable
+``two-servers-launcher`` (#1206), which runs ``uv run --script <this file>`` from the newest checked plugin
+version, so the plugin's hooks reach it unchanged and an update needs no ``config.toml`` edit. It opens two independent MCP sessions over
 HTTPS, one to ``SWITCHBOARD_URL`` with ``SWITCHBOARD_AGENT_TOKEN`` and one to ``SWITCHBOARD_URL_2`` with
 ``SWITCHBOARD_AGENT_TOKEN_2``, and nothing else of switchboard changes: the brokers don't know it exists.
 
