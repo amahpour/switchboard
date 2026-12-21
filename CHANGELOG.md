@@ -2,6 +2,17 @@
 
 Notes for what's merged but not released yet are in [changes/](changes/README.md), one file per pull request. Each release gathers them into a section here.
 
+## 1.32.0 (2026-12-21)
+
+### Changed
+
+- **The sign-in approval card now ends in a visible warning, right above Approve.** It is a red-edged note that says who must have started the sign-in: "Approve only if you just started this sign-in yourself, from the agent" (or "from the app", or, for a Claude or ChatGPT connector, "you just added this switchboard as a connector at the site yourself"), then "If someone sent you this link, click Deny", and what the token can do. It used to be a line of small grey print that was easy to skip. Screen readers read it with the Approve button.
+
+### Fixed
+
+- **ChatGPT signs in with the one redirect URI it uses for every server that names its issuer.** Every answer the sign-in sends back to a client (the code, a denial and an error) now carries `iss`, and the server's metadata says so (`authorization_response_iss_parameter_supported`, RFC 9207). Before, ChatGPT used a redirect URI of its own for each connection (`https://chatgpt.com/connector/oauth/<id>`), so its first sign-in was refused until an admin listed that exact address under Connector sign-in; now an admin lists `https://chatgpt.com/connector_platform_oauth_redirect` once. Claude, Claude Code and Codex ignore `iss` and sign in as before. Listing the stable address lets a sign-in from any ChatGPT account reach your approve screen, as Claude's callback already does for any Claude account: approve only a connector you just started. Tokens already made keep working, and so does a per-connection address already listed; a new ChatGPT connection needs the stable address listed.
+- **A typed message on the Codex desktop for Windows now releases a parked Stop even while the app is writing its log.** The bridge decided whether a desktop log had changed from the directory entry's cached size and time, which Windows leaves stale while the app holds the log open, so a new `turn/steer` line could go unread for minutes. It now checks the file itself, and reads up to the size the open file reports.
+
 ## 1.31.1 (2026-12-21)
 
 ### Fixed
