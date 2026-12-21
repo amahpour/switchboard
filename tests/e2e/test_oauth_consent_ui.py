@@ -100,6 +100,12 @@ class Agent:
     def url(self, **over: str | None) -> str:
         return f"{self.origin}/oauth/authorize?{self.query(**over)}"
 
+    def issuer(self) -> str:
+        """The issuer the server's metadata names, which every answer to the agent carries (RFC 9207)."""
+        r = self.c.get(oauth.AS_PATH)
+        assert r.status_code == 200 and r.json()["authorization_response_iss_parameter_supported"] is True
+        return str(r.json()["issuer"])
+
     def exchange(self, code: str) -> httpx.Response:
         return self.c.post(
             "/oauth/token",
@@ -172,7 +178,8 @@ def test_approve_hands_the_code_to_the_agent_and_the_agent_gets_a_token(
     expect(page).to_have_url(AT_THE_AGENT)
     assert len(got) == 1 and got[0].startswith(REDIRECT + "?"), (got, page.url)
     q = urllib.parse.parse_qs(urllib.parse.urlsplit(got[0]).query)
-    assert q["state"] == [agent.state] and set(q) == {"code", "state"}
+    assert q["state"] == [agent.state] and set(q) == {"code", "state", "iss"}
+    assert q["iss"] == [agent.issuer()]
     t = agent.exchange(q["code"][0])
     assert t.status_code == 200, t.text
     row = b.on_loop(lambda: b.state.store.agent_token_for_device("work-laptop"))
@@ -207,7 +214,8 @@ def test_deny_sends_the_agent_access_denied(ui: UI, hosted: tuple[InProcBroker, 
     page, got = open_consent(ui, hosted, agent)
     page.click("#consent-deny")
     expect(page).to_have_url(AT_THE_AGENT)
-    assert got == [f"{REDIRECT}?error=access_denied&state={agent.state}"]
+    iss = urllib.parse.quote(agent.issuer(), safe="")
+    assert got == [f"{REDIRECT}?error=access_denied&state={agent.state}&iss={iss}"]
     assert b.on_loop(lambda: b.state.store.agent_tokens_of(None)) == []
 
 
