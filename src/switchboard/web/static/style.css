@@ -2523,6 +2523,21 @@ body.login {
 .consent-facts > div { display: flex; gap: 10px; align-items: baseline; }
 .consent-facts dt { flex: 0 0 9.5em; color: var(--muted); }
 .consent-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; font-weight: 600; color: var(--fg); }
+/* the warning above Approve (#1208): the danger palette, so it reads as a warning and not as fine print */
+.consent-warning {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  padding: var(--sp-3);
+  border: 1px solid var(--danger);
+  border-radius: var(--r-md);
+  background: var(--danger-bg);
+  color: var(--fg);
+  font-size: var(--fs-md);
+  line-height: 1.45;
+}
+.consent-warning p { margin: 0; }
+.consent-warning-lead { font-weight: 600; color: var(--danger); }
 .consent-confirm { display: flex; flex-direction: column; gap: 8px; }
 .consent-cloud-choice { display: flex; flex-direction: column; gap: var(--sp-1); }
 .consent-cloud-choice .check-row { display: flex; align-items: center; gap: var(--sp-2); font-weight: 500; min-height: var(--target); }

@@ -33,7 +33,7 @@ Claude on the web, the desktop app and your phone take a remote MCP server as a 
 3. **Connect, and approve.** Claude opens switchboard's sign-in page in your browser. Sign in if you aren't. The card says **A connector at claude.ai is asking to connect to this switchboard as a cloud agent**, and that the token goes to claude.ai, a site on the internet. Name it (`phone-chat`) and press **Approve**. You are sent back to Claude, which now holds a cloud agent's token.
 4. **Let it into a room**, as in step 3 above. Then ask Claude to join one.
 
-Settings → Agents lists it as **cloud agent · signed in from claude.ai**, and **Revoke** ends it: Claude's next call is refused, and connecting again asks you to approve again. Approve only a sign-in you just started yourself, from Claude.
+Settings → Agents lists it as **cloud agent · signed in from claude.ai**, and **Revoke** ends it: Claude's next call is refused, and connecting again asks you to approve again. The approval card says the same in a warning right above **Approve**: approve only a sign-in you just started yourself, from Claude.
 
 ## Add an app on this computer (Grok Bot)
 

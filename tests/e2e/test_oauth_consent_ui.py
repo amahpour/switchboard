@@ -204,6 +204,35 @@ def test_approve_hands_the_code_to_the_agent_and_the_agent_gets_a_token(
     assert b.on_loop(lambda: b.state.store.agent_token_by_hash(row.token_hash)) is None
 
 
+def test_the_warning_sits_directly_above_approve_and_describes_it(
+    ui: UI, hosted: tuple[InProcBroker, str]
+) -> None:
+    """The consent card ends in a visible warning (#1208): a note that is the element right above the
+    Approve/Deny row, that Approve names with ``aria-describedby``, and that says once "Approve only if you
+    just started this sign-in yourself, from the agent" (the old fine-print sentence moved into it, not
+    repeated). With the cloud box ticked the sentence says "from the app". Fails if the warning is plain
+    fine print outside the note, not tied to Approve, said twice, or its source no longer follows the kind."""
+    b, _ = hosted
+    revoke_all(hosted)
+    checked_now(hosted)
+    try:
+        b.on_loop(cloud_agents.set_enabled, b.state, True, "admin")
+        page, _ = open_consent(ui, hosted, Agent(b.state.web_origin.origin))
+        warning = page.locator("#consent-warning")
+        expect(warning).to_be_visible()
+        expect(warning).to_have_attribute("role", "note")
+        expect(page.locator("#consent-approve")).to_have_attribute("aria-describedby", "consent-warning")
+        expect(warning.locator("xpath=following-sibling::*[1]")).to_have_class(re.compile(r"login-actions"))
+        expect(warning).to_contain_text("Approve only if you just started this sign-in yourself, from the agent.")
+        expect(page.locator("#step-consent")).to_contain_text("Approve only", timeout=2000)
+        assert page.locator("#step-consent").inner_text().count("Approve only") == 1
+        page.check("#consent-as-cloud")
+        expect(warning).to_contain_text("Approve only if you just started this sign-in yourself, from the app.")
+        assert page.locator("#step-consent").inner_text().count("Approve only") == 1
+    finally:
+        b.on_loop(cloud_agents.set_enabled, b.state, False, "admin")
+
+
 def test_deny_sends_the_agent_access_denied(ui: UI, hosted: tuple[InProcBroker, str]) -> None:
     """Deny answers the agent at its own address with ``access_denied`` and its state, so it stops
     waiting, and makes nothing. Fails if Deny leaves the agent hanging or a token behind."""

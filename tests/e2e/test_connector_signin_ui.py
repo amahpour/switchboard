@@ -141,6 +141,12 @@ def test_a_connectors_card_names_its_site_and_approve_hands_the_code_there(
     )
     expect(page.locator("#consent-grant-cloud")).to_contain_text("Approving sends a token to claude.ai.")
     expect(page.locator("#consent-grant")).to_be_hidden()
+    # the warning above Approve names the site and carries the one "Approve only" sentence (#1208)
+    warning = page.locator("#consent-warning")
+    expect(warning).to_be_visible()
+    expect(page.locator("#consent-approve")).to_have_attribute("aria-describedby", "consent-warning")
+    expect(warning).to_contain_text("Approve only if you just added this switchboard as a connector at claude.ai yourself.")
+    assert page.locator("#step-consent").inner_text().count("Approve only") == 1
     expect(page.locator("#consent-device-rule-cloud")).to_be_visible()
     expect(page.locator("#consent-device-rule")).to_be_hidden()
 
