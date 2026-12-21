@@ -325,14 +325,9 @@ def test_the_people_page_says_the_workspace_is_full_and_removing_someone_makes_r
     expect(page.locator("#invite-text")).to_contain_text("carol@example.com")
 
 
-def test_a_click_on_a_people_button_survives_a_render_deferred_by_a_focused_input(
-    ui: UI, capped: InProcBroker
-) -> None:
-    """A render waits while an email input has focus, and runs when the input blurs. Pressing a
-    button blurs it, and a frame before the release the render swapped the button out, so the
-    release landed on another element and Done never got its click (#1200). The press is held
-    for one animation frame here, which is what a person's press always lasts; the invite must
-    still go."""
+def invite_with_copy_held(ui: UI, capped: InProcBroker) -> Page:
+    """The admin signed in with Bob's invite showing, Copy clicked and its fade timer held:
+    `window.releaseCopy()` runs that timer's callback, a render that isn't the person's own."""
     origin = capped.state.web_origin.origin
     ctx = ui.context()
     ctx.grant_permissions(["clipboard-read", "clipboard-write"], origin=origin)
@@ -347,7 +342,6 @@ def test_a_click_on_a_people_button_survives_a_render_deferred_by_a_focused_inpu
     page.fill("#person-email", "bob@example.com")
     page.click("#person-add")
     expect(page.locator("#invite-text")).to_be_visible()
-    # hold Copy's fade timer: its callback is the render that gets deferred
     page.evaluate("""() => {
       const original = window.setTimeout;
       window.setTimeout = (fn, delay, ...args) => {
@@ -361,6 +355,18 @@ def test_a_click_on_a_people_button_survives_a_render_deferred_by_a_focused_inpu
     }""")
     page.click("#copy-invite")
     expect(page.locator("#copy-invite")).to_have_attribute("aria-label", "Copied")
+    return page
+
+
+def test_a_click_on_a_people_button_survives_a_render_deferred_by_a_focused_input(
+    ui: UI, capped: InProcBroker
+) -> None:
+    """A render waits while an email input has focus, and runs when the input blurs. Pressing a
+    button blurs it, and a frame before the release the render swapped the button out, so the
+    release landed on another element and Done never got its click (#1200). The press is held
+    for one animation frame here, which is what a person's press always lasts; the invite must
+    still go."""
+    page = invite_with_copy_held(ui, capped)
     email_input = page.locator(".person-card").nth(1).locator('input[type="email"]')
     email_input.click()
     expect(email_input).to_be_focused()
@@ -380,3 +386,21 @@ def test_a_click_on_a_people_button_survives_a_render_deferred_by_a_focused_inpu
     next_frames(page, 1)
     page.mouse.up()
     expect(page.locator("#invite-text")).to_have_count(0)
+
+
+def test_a_release_that_missed_the_page_does_not_hold_a_render_after_tab(
+    ui: UI, capped: InProcBroker
+) -> None:
+    """A press whose release never reaches the page (an alert or a context menu during it)
+    left the panel thinking a pointer was still down. The next blur from Tab then waited for
+    some later press to end, and the held render (Copy's label going back) never ran (#1201's
+    review). The keydown of Tab must end that stale press, so the render runs on the blur."""
+    page = invite_with_copy_held(ui, capped)
+    page.evaluate("() => document.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))")
+    email_input = page.locator(".person-card").nth(1).locator('input[type="email"]')
+    email_input.focus()  # no pointer events: the press above is never released
+    expect(email_input).to_be_focused()
+    page.evaluate("() => window.releaseCopy()")  # held while the input has focus
+    expect(page.locator("#copy-invite")).to_have_attribute("aria-label", "Copied")
+    page.keyboard.press("Tab")
+    expect(page.locator("#copy-invite")).to_have_attribute("aria-label", "Copy the invite")
