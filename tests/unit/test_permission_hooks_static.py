@@ -512,11 +512,33 @@ def test_the_hook_never_follows_a_redirect_with_the_token(server: Any, harness: 
     assert server.seen == []
 
 
-@pytest.mark.parametrize(
-    "url", ["ftp://127.0.0.1:9", "http://example.com", "file:///etc/passwd", "127.0.0.1:9"]
-)
-def test_the_windows_hook_uses_only_https_or_http_to_a_loopback_name(server: Any, url: str) -> None:
-    """Any other scheme, or http to a name that is not loopback, does nothing and prints nothing."""
-    r = run("codex-pwsh", url)
+@pytest.mark.parametrize("scheme", ["ftp", "ws", "http+unix", "127.0.0.1"])
+def test_the_windows_hook_uses_only_https_or_http(server: Any, scheme: str) -> None:
+    """Any other scheme does nothing and prints nothing, even when a live recording server listens at the
+    address. Fails if the scheme check is removed and the request reaches that server."""
+    port = server.server_address[1]
+    r = run("codex-pwsh", f"{scheme}://127.0.0.1:{port}" if scheme != "127.0.0.1" else f"127.0.0.1:{port}")
     assert (r.returncode, r.stdout, r.stderr) == (0, b"", b"")
     assert server.seen == []
+
+
+def test_the_windows_hook_sends_http_only_to_a_loopback_name() -> None:
+    """http to a loopback address that is not one of the accepted names (127.0.0.2 reaches this machine on
+    Linux, so a request would be seen) does nothing. Fails if the host check is removed."""
+    other = None
+    try:
+        other = ThreadingHTTPServer(("127.0.0.2", 0), Hostile)
+    except OSError as e:
+        pytest.skip(f"cannot bind 127.0.0.2: {e}")
+    other.seen, other.reply, other.release = [], (200, b"{}"), threading.Event()  # type: ignore[attr-defined]
+    thread = threading.Thread(target=other.serve_forever, kwargs={"poll_interval": STOP_POLL_S}, daemon=True)
+    thread.start()
+    try:
+        r = run("codex-pwsh", f"http://127.0.0.2:{other.server_address[1]}")
+    finally:
+        other.release.set()  # type: ignore[attr-defined]
+        other.shutdown()
+        other.server_close()
+        thread.join(10)
+    assert (r.returncode, r.stdout, r.stderr) == (0, b"", b"")
+    assert other.seen == []  # type: ignore[attr-defined]
