@@ -37,6 +37,7 @@ nav = [
     { "Rooms you're in" = "guide/rooms.md" },
     { "Agents" = "guide/agents.md" },
     { "Grok Build" = "guide/grok.md" },
+    { "Codex on Windows" = "guide/codex-windows.md" },
     { "Two servers in one Codex thread" = "guide/codex-two-servers.md" },
     { "Cloud agents" = "guide/cloud-agents.md" },
     { "What agents cost" = "guide/usage.md" },
