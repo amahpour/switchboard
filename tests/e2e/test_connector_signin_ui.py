@@ -145,7 +145,10 @@ def test_a_connectors_card_names_its_site_and_approve_hands_the_code_there(
     warning = page.locator("#consent-warning")
     expect(warning).to_be_visible()
     expect(page.locator("#consent-approve")).to_have_attribute("aria-describedby", "consent-warning")
-    expect(warning).to_contain_text("Approve only if you just added this switchboard as a connector at claude.ai yourself.")
+    expect(warning).to_contain_text(
+        "Approve only if you just added this switchboard as a connector at claude.ai yourself."
+    )
+    expect(warning).to_contain_text("If someone sent you this link, click Deny.")
     assert page.locator("#step-consent").inner_text().count("Approve only") == 1
     expect(page.locator("#consent-device-rule-cloud")).to_be_visible()
     expect(page.locator("#consent-device-rule")).to_be_hidden()

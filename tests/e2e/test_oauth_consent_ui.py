@@ -210,8 +210,9 @@ def test_the_warning_sits_directly_above_approve_and_describes_it(
     """The consent card ends in a visible warning (#1208): a note that is the element right above the
     Approve/Deny row, that Approve names with ``aria-describedby``, and that says once "Approve only if you
     just started this sign-in yourself, from the agent" (the old fine-print sentence moved into it, not
-    repeated). With the cloud box ticked the sentence says "from the app". Fails if the warning is plain
-    fine print outside the note, not tied to Approve, said twice, or its source no longer follows the kind."""
+    repeated), then "If someone sent you this link, click Deny." With the cloud box ticked the sentence says
+    "from the app". Fails if the warning is plain fine print outside the note, not tied to Approve, said
+    twice, without the Deny line, or its source no longer follows the kind."""
     b, _ = hosted
     revoke_all(hosted)
     checked_now(hosted)
@@ -223,11 +224,14 @@ def test_the_warning_sits_directly_above_approve_and_describes_it(
         expect(warning).to_have_attribute("role", "note")
         expect(page.locator("#consent-approve")).to_have_attribute("aria-describedby", "consent-warning")
         expect(warning.locator("xpath=following-sibling::*[1]")).to_have_class(re.compile(r"login-actions"))
-        expect(warning).to_contain_text("Approve only if you just started this sign-in yourself, from the agent.")
+        lead = page.locator("#consent-warning-lead")
+        expect(lead).to_have_text("Approve only if you just started this sign-in yourself, from the agent.")
+        deny_line = page.locator("#consent-warning-deny")
+        expect(deny_line).to_have_text("If someone sent you this link, click Deny.")
         expect(page.locator("#step-consent")).to_contain_text("Approve only", timeout=2000)
         assert page.locator("#step-consent").inner_text().count("Approve only") == 1
         page.check("#consent-as-cloud")
-        expect(warning).to_contain_text("Approve only if you just started this sign-in yourself, from the app.")
+        expect(lead).to_have_text("Approve only if you just started this sign-in yourself, from the app.")
         assert page.locator("#step-consent").inner_text().count("Approve only") == 1
     finally:
         b.on_loop(cloud_agents.set_enabled, b.state, False, "admin")
