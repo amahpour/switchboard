@@ -41,6 +41,7 @@ from switchboard.broker.restarts import RESTART_MESSAGE
 from switchboard.broker.service import MAX_MESSAGE_ID, ServiceError, when_text
 from switchboard.delivery import rules
 from switchboard.envelope import TOKEN_RE, clean, first_line, sanitize
+from switchboard.files import TextShare, prepare_text, with_card
 from switchboard.models import (
     NAME_REUSE_S,
     REPORT_ONLY_EVENTS,
@@ -292,6 +293,7 @@ class QueuedSay:
     file_ids: list[str]
     key_hash: str | None
     receipt: dict[str, Any]
+    attachment: TextShare | None
 
 
 def _model_ok(model: Any) -> bool:
@@ -734,6 +736,7 @@ class AgentService:
             room_rules=room.rules_text,
             quiet=m.quiet,
             coordinator_note=self.coordinator_note(room, m),
+            cloud=cloud,
         )
         self.store.mark_rules_seen(m.id, room.rules_version)
         text += self.svc.plugin_join_note(p)
@@ -1014,7 +1017,7 @@ class AgentService:
         if not isinstance(text, str):
             raise ServiceError("bad_request", "text is required")
         text = text.rstrip()
-        if not clean(text).strip():
+        if "attachment" not in params and not clean(text).strip():
             raise ServiceError("bad_request", "empty message")
         if len(text) > self.cfg.delivery.max_msg_chars:
             raise ServiceError(
@@ -1025,6 +1028,19 @@ class AgentService:
         # the length check, so no text over the limit is searched, and a marker that makes the text a little
         # longer than what it replaced is not a reason to refuse it
         text, kinds = redact(text)
+        attachment = None
+        files = self.state.attachments
+        if "attachment" in params:
+            if p.harness != cloud_agents.HARNESS:
+                raise ServiceError("forbidden", cloud_agents.NO_SHARE)
+            if files is None:
+                raise ServiceError("bad_request", "this broker keeps no files")
+            try:
+                attachment, removed = prepare_text(*params["attachment"])
+                files.check_size(room.id, len(attachment.data))
+            except ValueError as e:
+                raise ServiceError("bad_request", str(e)) from None
+            kinds = list(dict.fromkeys(kinds + removed))
         if kinds:
             log.info("redacted %s from a message in %s", ", ".join(kinds), room.name)
         if "since" in params:
@@ -1072,8 +1088,10 @@ class AgentService:
         retry = self.engine.check_say(p, m, target)
         file_ids: list[str] = []
         share = ""
-        if self.state.attachments is not None:
-            file_ids, share = self.state.attachments.prepare_pending(room.id, m.screen_name, text)
+        if files is not None:
+            file_ids, share = files.prepare_pending(room.id, m.screen_name, text)
+            if file_ids and p.harness == cloud_agents.HARNESS:
+                share += "\n" + cloud_agents.SHARE_HINT
         if retry is not None:
             utext, bid, count, _more, acts = self.engine.pull(p, m, "say", 50)
             self.run(acts)
@@ -1099,14 +1117,14 @@ class AgentService:
                 },
                 kinds,
             )
-            queue.append(QueuedSay(text, reply_to, file_ids, key_hash, receipt))
+            queue.append(QueuedSay(text, reply_to, file_ids, key_hash, receipt, attachment))
             if len(queue) == 1:
                 self._schedule_say(m.id, retry)
             queued = {**receipt, **unread}
             if share:
                 queued["share"] = share
             return queued
-        msg = self._post_say(p, m, room, text, reply_to, file_ids, key_hash=key_hash)
+        msg = self._post_say(p, m, room, text, reply_to, file_ids, key_hash, attachment)
         utext, bid, count, _more, acts = self.engine.pull(p, m, "say", 50, before_id=msg.id)
         self.run(acts)
         posted = {
@@ -1197,9 +1215,22 @@ class AgentService:
             return
         entry = queue.popleft()
         target = self.store.get_message(entry.reply_to) if entry.reply_to is not None else None
-        self._post_say(
-            p, m, room, entry.text, target.id if target else None, entry.file_ids, key_hash=entry.key_hash
-        )
+        try:
+            self._post_say(
+                p,
+                m,
+                room,
+                entry.text,
+                target.id if target else None,
+                entry.file_ids,
+                entry.key_hash,
+                entry.attachment,
+            )
+        except ServiceError:
+            if entry.attachment is None:
+                raise
+            # Another upload may have filled the room. Keep draining the rest of the queue.
+            log.warning("could not post queued share of membership %d", membership_id)
         if queue and not flushing:
             self._schedule_say(membership_id, self.cfg.delivery.rate_limit_s)
         elif not queue:
@@ -1212,9 +1243,40 @@ class AgentService:
         room: Room,
         text: str,
         reply_to: int | None,
-        file_ids: list[str] | None = None,
-        *,
-        key_hash: str | None = None,
+        file_ids: list[str],
+        key_hash: str | None,
+        attachment: TextShare | None,
+    ) -> Message:
+        """Write a share only when it posts. The generated line costs none of the note's budget."""
+        files = self.state.attachments
+        try:
+            if attachment is not None:
+                try:
+                    row = files.store_bytes(room.id, m.screen_name, "agent", attachment.name, attachment.data)
+                except ValueError as e:
+                    raise ServiceError("bad_request", str(e)) from None
+                except OSError:
+                    raise ServiceError("storage", "could not store the file") from None
+                file_ids.append(row.id)
+                text = with_card(text, row)
+            msg = self._send_say(p, m, room, text, reply_to, file_ids, key_hash)
+        except BaseException:
+            if file_ids:
+                files.drop(file_ids)  # only unbound files, never a message already committed
+            raise
+        if attachment is not None:
+            log.info("file %s stored (%d bytes)", row.id, row.size)
+        return msg
+
+    def _send_say(
+        self,
+        p: Participant,
+        m: Membership,
+        room: Room,
+        text: str,
+        reply_to: int | None,
+        file_ids: list[str],
+        key_hash: str | None,
     ) -> Message:
         """Post an agent's say: what it had pending counts as answered, and the message goes out
         like any other (the delivery, the wake budget and the loop guard)."""

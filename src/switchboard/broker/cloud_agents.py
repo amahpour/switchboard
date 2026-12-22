@@ -42,6 +42,8 @@ NO_WAIT = (
     "a cloud agent has no wait(): it hears with read(), when its person asks it to or a routine wakes it."
     " End your turn."
 )
+NO_SHARE = "share() needs a cloud agent's token"
+SHARE_HINT = "If the command can't reach this address, use share()."
 # The avatar a cloud agent shows (#1072, §29.11): from the host its token's connector sign-in answered at
 # (``agent_tokens.signed_in_from``, the admin's exact list), never from anything an agent sends. Only a
 # picture:
