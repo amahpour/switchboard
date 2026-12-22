@@ -15,7 +15,7 @@ from typing import Any
 import httpx
 import pytest
 from conftest import InProcBroker, make_tmp_home, sanitize_env
-from playwright.sync_api import Browser, Page, expect
+from playwright.sync_api import Browser, Page, Request, expect
 from test_web_ui import PHASE_REPORTS, PHONE, UI, no_horizontal_scroll, rgb
 
 from switchboard.broker.auth import WebOrigin
@@ -169,8 +169,22 @@ PASTE = """([parts, text]) => {
 }"""
 
 
+def _uploads(page: Page) -> list[str]:
+    """Every upload the page starts from now on. A card can come late; the request can't: the page
+    starts it before anything the test does next, so a message sent and seen after a paste means
+    the paste's upload, if there was one, is already in this list."""
+    seen: list[str] = []
+
+    def note(request: Request) -> None:
+        if request.method == "POST" and request.url.endswith("/files"):
+            seen.append(request.url)
+
+    page.on("request", note)
+    return seen
+
+
 def _send_marker(page: Page, text: str) -> None:
-    """Send a message and wait for it: whatever a paste would have posted comes before it."""
+    """Send a message and wait for it in the room (what `_uploads` needs after a paste)."""
     page.fill("#input", text)
     page.press("#input", "Enter")
     expect(page.locator("#log")).to_contain_text(text)
@@ -211,24 +225,24 @@ def test_a_pasted_picture_file_keeps_its_own_name(ui: UI, hosted: tuple[InProcBr
 
 
 def test_paste_with_text_leaves_the_event_to_the_browser(ui: UI, hosted: tuple[InProcBroker, str]) -> None:
-    """A clipboard with text and a picture (cells from a spreadsheet) posts no card and the page
+    """A clipboard with text and a picture (cells from a spreadsheet) uploads nothing and the page
     does not cancel the event, so the browser pastes the text. A synthetic paste never inserts
     text by itself, so this checks that the page left the event alone. Fails if the picture wins."""
     page = open_room(ui, hosted)
-    before = page.locator("#log .md-artifact").count()
+    uploads = _uploads(page)
     assert page.evaluate(PASTE, [[["image.png", "image/png", "pic"]], "a1\tb1"]) is False
     _send_marker(page, "after the text paste")
-    expect(page.locator("#log .md-artifact")).to_have_count(before)
+    assert uploads == []
 
 
 def test_pasted_file_that_is_not_a_picture_is_left_alone(ui: UI, hosted: tuple[InProcBroker, str]) -> None:
-    """A pasted file that is not image/* is left to the browser: no card, event not cancelled.
+    """A pasted file that is not image/* is left to the browser: no upload, event not cancelled.
     Fails if every pasted file is uploaded."""
     page = open_room(ui, hosted)
-    before = page.locator("#log .md-artifact").count()
+    uploads = _uploads(page)
     assert page.evaluate(PASTE, [[["notes.txt", "text/plain", "hi"]], ""]) is False
     _send_marker(page, "after the file paste")
-    expect(page.locator("#log .md-artifact")).to_have_count(before)
+    assert uploads == []
 
 
 def test_files_settings_take_no_input_until_the_saved_value_arrives(

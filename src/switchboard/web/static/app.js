@@ -10202,7 +10202,8 @@
   }
 
   // A browser names a screenshot or a copied picture image.png: those get a name that tells them
-  // apart (local time). A picture file copied from a folder keeps its own name.
+  // apart (local time). A picture file copied from a folder keeps its own name,
+  // unless that is image.png too: the two look the same here.
   function pastedName(file) {
     const m = /^image\.([a-z0-9]+)$/i.exec(file.name);
     if (file.name && !m) return file.name;
