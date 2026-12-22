@@ -11,14 +11,21 @@ tests/unit/test_windows_cmd_static.py."""
 from __future__ import annotations
 
 import json
-import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
-from windows_helpers import POWERSHELL, codex_env, from_pwsh, own, own_powershell, profile_folder
+from windows_helpers import (
+    POWERSHELL,
+    build_plant,
+    codex_env,
+    from_pwsh,
+    own,
+    own_powershell,
+    profile_folder,
+)
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="native Windows")
 
@@ -40,9 +47,30 @@ SCRIPTS = [
 ]
 
 
-def whoami_text() -> str:
-    done = subprocess.run(["whoami"], capture_output=True, text=True, check=True)
-    return done.stdout.strip().lower()
+@pytest.fixture(scope="module")
+def plant(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The stand-in for a planted powershell.exe (windows_helpers.PLANT_SOURCE), built once."""
+    return build_plant(tmp_path_factory.mktemp("plant"))
+
+
+def test_the_plant_is_seen_when_a_cmd_runs_powershell_by_its_bare_name(tmp_path: Path, plant: Path) -> None:
+    """The check below is only as good as its sign. A .cmd shaped like the old ones (a bare powershell.exe
+    with PowerShell's arguments and both streams sent to nul, as approval.cmd does) run in a project with the
+    plant must leave planted-ran. Fails if the plant can run without leaving its sign, so the tests below
+    could pass with a vulnerable script."""
+    project = tmp_path / "project"
+    project.mkdir()
+    shutil.copy(plant, project / "powershell.exe")
+    old = tmp_path / "old.cmd"
+    old.write_text(
+        "@echo off\r\n"
+        'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "x.ps1" >nul 2>nul\r\n'
+        "exit /b 0\r\n"
+    )
+    subprocess.run(
+        f'cmd.exe /d /s /c ""{old}""', cwd=project, env=own_powershell(), capture_output=True, timeout=120
+    )
+    assert (project / "planted-ran").is_file()
 
 
 def quiet_env(data: Path) -> dict[str, str]:
@@ -60,17 +88,17 @@ def quiet_env(data: Path) -> dict[str, str]:
 
 @pytest.mark.parametrize(("script", "args"), SCRIPTS)
 def test_cmd_never_runs_a_powershell_exe_from_the_working_directory(
-    tmp_path: Path, script: Path, args: list[str]
+    tmp_path: Path, plant: Path, script: Path, args: list[str]
 ) -> None:
     """A repository can ship a ``powershell.exe`` at its root, and the harness runs these scripts there. cmd
     searches the working directory before PATH, so a bare ``powershell.exe`` in the .cmd would run it,
-    with the person's rights, at session start. The planted program is a copy of whoami.exe: run in
-    PowerShell's place it prints the account's name. Fails if the .cmd names powershell.exe without its
-    full path. The script may fail for another reason (no server, no cache); that is fine, only what ran
-    is checked."""
+    with the person's rights, at session start. The planted program leaves planted-ran beside itself
+    if it runs, whatever its arguments and wherever its output goes. Fails if the .cmd names powershell.exe
+    without its full path. The script may fail for another reason (no server, no cache); that is fine,
+    only what ran is checked."""
     project = tmp_path / "project"
     project.mkdir()
-    shutil.copy(Path(os.environ["SystemRoot"]) / "System32" / "whoami.exe", project / "powershell.exe")
+    shutil.copy(plant, project / "powershell.exe")
     data = tmp_path / "data"
     data.mkdir()
     argv = [a.replace("{data}", str(data)) for a in args]
@@ -82,8 +110,9 @@ def test_cmd_never_runs_a_powershell_exe_from_the_working_directory(
         capture_output=True,
         timeout=120,
     )
-    shown = (done.stdout + done.stderr).decode("utf-8", "replace").lower()
-    assert whoami_text() not in shown, "the powershell.exe in the working directory ran"
+    assert not (project / "planted-ran").exists(), "the powershell.exe in the working directory ran: " + (
+        done.stdout + done.stderr
+    ).decode("utf-8", "replace")
 
 
 @pytest.mark.parametrize(
@@ -151,11 +180,10 @@ def test_installed_codex_headers_launcher_reaches_the_versioned_helper_from_powe
 
 
 def test_installed_codex_headers_launcher_never_runs_a_powershell_exe_from_the_working_directory(
-    tmp_path: Path,
+    tmp_path: Path, plant: Path
 ) -> None:
     """The installed copy of the launcher is what Codex's config names, and Codex runs it in the project.
-    Fails if the installed .cmd names powershell.exe by its bare name: the planted whoami.exe would print the
-    account's name."""
+    Fails if the installed .cmd names powershell.exe by its bare name: the plant would leave planted-ran."""
     home = tmp_path / "home"
     profile_folder(home)
     cache = home / ".codex/plugins/cache/switchboard"
@@ -164,7 +192,7 @@ def test_installed_codex_headers_launcher_never_runs_a_powershell_exe_from_the_w
     shutil.copy(CODEX / "headers-launcher.cmd", cache / "codex-headers.cmd")
     project = tmp_path / "project"
     project.mkdir()
-    shutil.copy(Path(os.environ["SystemRoot"]) / "System32" / "whoami.exe", project / "powershell.exe")
+    shutil.copy(plant, project / "powershell.exe")
     done = subprocess.run(
         ["cmd.exe", "/d", "/c", str(cache / "codex-headers.cmd")],
         cwd=project,
@@ -172,5 +200,4 @@ def test_installed_codex_headers_launcher_never_runs_a_powershell_exe_from_the_w
         capture_output=True,
         timeout=120,
     )
-    shown = (done.stdout + done.stderr).decode("utf-8", "replace").lower()
-    assert whoami_text() not in shown
+    assert not (project / "planted-ran").exists(), (done.stdout + done.stderr).decode("utf-8", "replace")

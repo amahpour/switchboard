@@ -44,6 +44,42 @@ def from_pwsh(**extra: str) -> dict[str, str]:
     return env
 
 
+# A stand-in for a powershell.exe a repository ships. Whatever arguments it gets and wherever its output
+# goes (approval.cmd sends both streams to nul), it leaves a file named planted-ran beside itself: a sign
+# that it ran which doesn't depend on what the .cmd prints.
+PLANT_SOURCE = r"""
+public static class Plant {
+    public static int Main(string[] args) {
+        string here = System.AppDomain.CurrentDomain.BaseDirectory;
+        System.IO.File.WriteAllText(System.IO.Path.Combine(here, "planted-ran"), "ran");
+        return 0;
+    }
+}
+"""
+
+
+def build_plant(folder: Path) -> Path:
+    """Compile PLANT_SOURCE to ``folder/plant.exe`` with Windows PowerShell's Add-Type, which needs no SDK."""
+    out = folder / "plant.exe"
+    script = folder / "build-plant.ps1"
+    script.write_text(
+        "param([string]$src, [string]$out)\r\n"
+        "$code = Get-Content -Raw -LiteralPath $src\r\n"
+        "Add-Type -TypeDefinition $code -OutputAssembly $out -OutputType ConsoleApplication\r\n"
+    )
+    src = folder / "plant.cs"
+    src.write_text(PLANT_SOURCE)
+    done = subprocess.run(
+        [*POWERSHELL, str(script), str(src), str(out)],
+        env=own_powershell(),
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert done.returncode == 0 and out.is_file(), done.stdout + done.stderr
+    return out
+
+
 def codex_env(fake_uv: Path, **extra: str) -> dict[str, str]:
     """What Codex started from a PowerShell 7 terminal hands the launcher, with fake uv first on PATH."""
     return from_pwsh(PATH=f"{fake_uv};{os.environ['PATH']}", **extra)
