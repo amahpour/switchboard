@@ -495,14 +495,9 @@ def test_a_save_replaces_the_old_saved_while_its_answer_is_out(ui: UI, hook: Tls
         if field:
             page.fill(field, value)
         out = page.locator("#" + status)
-        with page.expect_request(lambda r: r.method == "PUT" and r.url.endswith("/api/me/webhook")):
-            page.click("#" + save)
-        expect(out).to_have_text("Saving…")
-        route = held.pop()
-        route.continue_()
-        expect(out).to_have_text(done)
-        if done == "Saved.":
-            # the second save of the same section: the old words must go while its answer is held
+        # Each section is saved twice: the second time its last save's words are showing, and they must go
+        # while this one's answer is held.
+        for _ in range(2):
             with page.expect_request(lambda r: r.method == "PUT" and r.url.endswith("/api/me/webhook")):
                 page.click("#" + save)
             expect(out).to_have_text("Saving…")
