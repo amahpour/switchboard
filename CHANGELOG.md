@@ -2,6 +2,19 @@
 
 Notes for what's merged but not released yet are in [changes/](changes/README.md), one file per pull request. Each release gathers them into a section here.
 
+## 1.33.0 (2026-12-22)
+
+### Added
+
+- **The Codex two-servers bridge has a stable path** (#1206). Run `bin/two-servers-launcher --install` once (on Windows, `bin\windows\two-servers-launcher.ps1 --install`) and set `command` in `config.toml` to the `codex-two-servers` it prints, with `args = []`: each start runs the newest checked version's bridge, so a plugin update no longer means editing the path. A versioned path still works, for a rollback. See the guide "Two servers in one Codex thread".
+
+### Fixed
+
+- **On native Windows, a Codex thread waiting on an approval now shows it in the room.** The plugin's report-only `PermissionRequest` hook was a POSIX shell script, which Windows' `cmd.exe` could not run, so the room never showed "waiting for approval" for a Windows Codex. It now has a Windows twin (`bin/approval.cmd` and a PowerShell script) that, like the shell script, only reports and can never approve or deny anything. Update the plugin and trust its hooks again when Codex asks (#1206).
+- **A room listener no longer stops on a gateway's 520 to 524 and asks you to sign in again.** On a hosted switchboard behind Cloudflare (Render's edge), a long wait is cut about once an hour with a 520. Claude Code's, Cursor's, Grok Build's and OpenCode V2's listeners now retry 520 to 524 like 502 to 504, with the same backoff, and wait again at once when a proxy cut a long wait (#1216).
+- **Saving the webhook, second alert or quiet hours now says "Saving…" at once.** The last "Saved." used to stay up until the new answer arrived, so it read as if the new save had already finished (#1218).
+- **The Claude Code and Codex plugins' Windows scripts no longer run a `powershell.exe` from the project folder, and work from PowerShell 7.** The `.cmd` scripts started `powershell.exe` by its bare name, and cmd.exe looks in the working directory (the project you opened) first, so a repository that shipped one would have run it with your rights when a session started. They now start Windows' own PowerShell by its full path. Started from PowerShell 7, the scripts' ownership checks also failed (for Codex's headers helper that meant no headers, so Codex couldn't reach the server); they now use Windows PowerShell's own modules. Update the plugin. If you installed Codex's stable headers launcher (`bin/windows/headers-launcher.ps1 --install`), run that install once more from the updated plugin: the installed `codex-headers.cmd` and `.ps1` are copies, and a plugin update doesn't change them (#1217).
+
 ## 1.32.0 (2026-12-21)
 
 ### Changed
