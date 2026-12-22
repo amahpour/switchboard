@@ -1,6 +1,9 @@
 # Stable Codex HTTP helper (DESIGN.md section 49.11, #665). No runtime environment executable paths.
 # Windows PowerShell 5.1, ASCII. --install copies this and its cmd launcher beside the versioned cache.
 $ErrorActionPreference = 'Stop'
+# Windows PowerShell started from a PowerShell 7 terminal inherits PowerShell 7's module path, and Get-Acl then fails to load:
+# the ownership checks would fail closed. Use its own modules, before the first cmdlet (#1217).
+if ($PSVersionTable.PSEdition -eq 'Desktop') { $env:PSModulePath = Join-Path $PSHOME 'Modules' }
 $windows = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
 function Fail([string]$message) { [Console]::Error.WriteLine("codex-headers: $message"); exit 1 }
 function None { [Console]::Error.WriteLine('codex-headers: no checked switchboard helper in the plugin cache; update the plugin'); [Console]::Out.WriteLine('{}'); exit 0 }

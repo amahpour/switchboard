@@ -3,6 +3,9 @@
 # The inherited-rule-free access list is installed before writing a secret, as in Claude's helper.
 # Keep ASCII and Windows PowerShell 5.1 compatibility.
 $ErrorActionPreference = 'Stop'
+# Windows PowerShell started from a PowerShell 7 terminal inherits PowerShell 7's module path, and Get-Acl then fails to load:
+# the ownership checks would fail closed. Use its own modules, before the first cmdlet (#1217).
+if ($PSVersionTable.PSEdition -eq 'Desktop') { $env:PSModulePath = Join-Path $PSHOME 'Modules' }
 $tmp = ''
 $windows = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
 function Show([string]$text) {

@@ -52,7 +52,11 @@ from test_agent_plugins import (  # noqa: F401  (impl is a fixture)
 )
 
 BIN = CLAUDE_PLUGIN / "bin"
-POWERSHELL_LINE = "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File"
+# By its full path: cmd searches the working directory before PATH (#1217).
+POWERSHELL_LINE = (
+    r"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
+    " -NoProfile -NonInteractive -ExecutionPolicy Bypass -File"
+)
 TOKEN = "sbat_" + "x" * 43
 
 
@@ -281,6 +285,7 @@ def test_the_cmd_file_starts_the_powershell_script_and_returns_its_code(name: st
     lines = raw.decode().splitlines()
     assert lines[0] == "@echo off"
     assert [ln for ln in lines if not ln.lower().startswith("rem ")][1:] == [
+        "setlocal DisableDelayedExpansion",
         f'{POWERSHELL_LINE} "%~dp0windows\\{name}.ps1" %*',
         "exit /b %ERRORLEVEL%",
     ]
@@ -419,6 +424,7 @@ def test_headers_cmd_starts_the_powershell_helper_with_the_data_folder() -> None
     lines = [ln for ln in raw.decode().splitlines() if not ln.lower().startswith("rem ")]
     assert lines == [
         "@echo off",
+        "setlocal DisableDelayedExpansion",
         # the first slot's entry passes the folder alone, the others' add the slot (#1082, #1121)
         'if "%~2"=="" (',
         f'  {POWERSHELL_LINE} "%~dp0windows\\headers.ps1" "%~1"',
