@@ -104,9 +104,9 @@ def test_the_rounds_end_at_the_hook_s_own_deadline(monkeypatch: pytest.MonkeyPat
 def test_a_gateway_error_is_retried_and_the_wake_still_arrives(
     monkeypatch: pytest.MonkeyPatch, status: int
 ) -> None:
-    """Cloudflare's 520 to 524 (an edge that dropped a long wait; the broker never saw it, #1216) are tried
-    again like 503, and the wake that follows is delivered with no sign-in notice. Fails if the status ends
-    the wait."""
+    """A gateway's 520 to 524 (Cloudflare's origin errors, made by the gateway, not the broker; one is how
+    a hosted switchboard's edge cuts a long wait, #1216) are tried again like 503, and the wake that follows
+    is delivered with no sign-in notice. Fails if the status ends the wait."""
     import io
     import urllib.error
 
