@@ -40,7 +40,7 @@ try {
     $homeDir = $cache.Substring(0, $cache.Length - '/.codex/plugins/cache/switchboard'.Length)
     $p = $dir
     while ($true) {
-        if (-not (Safe $p)) { Fail 'the plugin cache must be owned by you, without links or shared write access' }
+        if (-not (Safe $p)) { Fail 'the plugin cache must be owned by you, without links or shared write access. If --install was run from an elevated (administrator) PowerShell, its copies belong to Administrators: run --install again from a normal PowerShell' }
         if ($p -eq $homeDir) { break }
         $p = Split-Path -Parent $p
         if (-not $p) { Fail 'invalid cache path' }
@@ -50,9 +50,37 @@ try {
         $pairs = @(@($PSCommandPath, (Join-Path $cache 'codex-two-servers.ps1')), @((Join-Path (Split-Path -Parent $dir) 'two-servers-launcher.cmd'), (Join-Path $cache 'codex-two-servers.cmd')))
         foreach ($pair in $pairs) {
             if (-not (Safe $pair[0])) { Fail 'unsafe launcher source' }
-            if ((Test-Path -LiteralPath $pair[1]) -and -not (Safe $pair[1])) { Fail 'unsafe launcher destination' }
+            if ((Test-Path -LiteralPath $pair[1]) -and -not (Safe $pair[1])) { Fail 'unsafe launcher destination (an --install from an elevated PowerShell makes copies owned by Administrators: remove them and run --install again from a normal PowerShell)' }
         }
-        foreach ($pair in $pairs) { Copy-Item -LiteralPath $pair[0] -Destination $pair[1] -Force }
+        # Copy, then rename (#1219), as the POSIX launcher does: never write onto a launcher Codex may be reading.
+        # Both copies are made beside their destinations and checked first; then each is moved into place, and a
+        # failure removes the copies and puts the old pair back.
+        $temps = @(); $saved = @{}; $moved = @()
+        try {
+            foreach ($pair in $pairs) {
+                $tmp = Join-Path $cache ('.' + (Split-Path -Leaf $pair[1]) + '.' + [Guid]::NewGuid().ToString('N') + '.tmp')
+                $temps += $tmp
+                [IO.File]::Copy($pair[0], $tmp, $false)
+                if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($tmp)) -cne [Convert]::ToBase64String([IO.File]::ReadAllBytes($pair[0]))) { throw 'the copy differs from its source' }
+            }
+            foreach ($pair in $pairs) {
+                if (Test-Path -LiteralPath $pair[1]) {
+                    $old = Join-Path $cache ('.' + (Split-Path -Leaf $pair[1]) + '.' + [Guid]::NewGuid().ToString('N') + '.old')
+                    $temps += $old
+                    [IO.File]::Copy($pair[1], $old, $false)
+                    $saved[$pair[1]] = $old
+                }
+            }
+            for ($i = 0; $i -lt $pairs.Count; $i++) {
+                Move-Item -LiteralPath $temps[$i] -Destination $pairs[$i][1] -Force
+                $moved += $pairs[$i][1]
+            }
+        } catch {
+            foreach ($dest in $moved) { if ($saved.ContainsKey($dest)) { try { Move-Item -LiteralPath $saved[$dest] -Destination $dest -Force } catch { } } else { Remove-Item -LiteralPath $dest -Force -ErrorAction SilentlyContinue } }
+            foreach ($file in $temps) { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
+            Fail 'could not install launcher; the old launcher is unchanged'
+        }
+        foreach ($file in $temps) { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
         [Console]::Out.WriteLine('Installed stable bridge launcher: ' + (Join-Path $cache 'codex-two-servers.cmd'))
         [Console]::Out.WriteLine('Set it as command in [mcp_servers.switchboard] with args = [] yourself; restart Codex.')
         exit 0
