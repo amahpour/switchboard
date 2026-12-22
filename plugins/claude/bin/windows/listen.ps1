@@ -331,7 +331,7 @@ while (Alive) {
             $unreachableSince = $null
             $backoff = 1; Start-Sleep -Seconds 1
         }
-        { $_ -in '', '429', '500', '502', '503', '504' } {
+        { $_ -in '', '429', '500', '502', '503', '504', '520', '521', '522', '523', '524' } {
             $now = Get-Date
             if (($now - $began).TotalSeconds -ge 10) {
                 $unreachableSince = $null

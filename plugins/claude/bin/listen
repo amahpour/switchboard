@@ -285,7 +285,7 @@ while active; do
       unreachable_since=
       backoff=1; sleep 1
       ;;
-    '' | 000 | 429 | 500 | 502 | 503 | 504)
+    '' | 000 | 429 | 500 | 502 | 503 | 504 | 520 | 521 | 522 | 523 | 524)
       now=$(date +%s)
       if [ "$((now - began))" -ge 10 ]; then
         unreachable_since=

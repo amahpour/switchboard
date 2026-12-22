@@ -31,7 +31,7 @@ OTHER = ("post-other", "failure-other")
 OWN_TOOL = "MCP:switchboard_"  # how Cursor names the tools of the plugin's server
 ID_MAX = 128  # an id or a tool's name longer than this is not relayed (the broker takes no more)
 OTHER_TIMEOUT = 1.5  # under the group's own timeout (2 s): the script ends itself, Cursor never kills it
-RETRY_STATUSES = (429, 500, 502, 503, 504)
+RETRY_STATUSES = (429, 500, 502, 503, 504, 520, 521, 522, 523, 524)
 OUTAGE_LIMIT_S = 120
 
 

@@ -67,7 +67,7 @@ test('an OpenCode listener reports a two-minute outage and stops retrying', asyn
   assert.deepEqual(logs, ['[switchboard] Switchboard has been unreachable for at least 2 minutes. The listener stopped.']);
 });
 
-for (const status of [0, 504]) {
+for (const status of [0, 504, 520, 521, 522, 523, 524]) {
   test(`OpenCode keeps listening after four 60-second proxy cuts (status ${status})`, async () => {
     let clock = 0, requests = 0;
     const logs = [];

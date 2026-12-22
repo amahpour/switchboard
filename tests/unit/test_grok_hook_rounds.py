@@ -98,3 +98,49 @@ def test_the_rounds_end_at_the_hook_s_own_deadline(monkeypatch: pytest.MonkeyPat
     answers = [(895.0, "again", {})] * 4 + [(45.0, "again", {})]
     got, waits = park(monkeypatch, answers)
     assert got is None and waits == [900, 900, 900, 900, 50]
+
+
+@pytest.mark.parametrize("status", [503, 520, 521, 522, 523, 524])
+def test_a_gateway_error_is_retried_and_the_wake_still_arrives(
+    monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    """A gateway's 520 to 524 (Cloudflare's origin errors, made by the gateway, not the broker; one is how
+    a hosted switchboard's edge cuts a long wait, #1216) are tried again like 503, and the wake that follows
+    is delivered with no sign-in notice. Fails if the status ends the wait."""
+    import io
+    import urllib.error
+
+    clock = Clock()
+    calls: list[int] = []
+
+    class Opener:
+        def open(self, req: Any, timeout: float = 0) -> Any:
+            calls.append(1)
+            if len(calls) == 1:
+                raise urllib.error.HTTPError(req.full_url, status, "edge", {}, io.BytesIO())  # type: ignore[arg-type]
+            return _Reply(b'{"decision": "block", "reason": "wake"}')
+
+    class _Reply:
+        status = 200
+        headers: dict[str, str] = {"X-Switchboard-Park": "ended"}
+
+        def __init__(self, raw: bytes) -> None:
+            self.raw = raw
+
+        def __enter__(self) -> _Reply:
+            return self
+
+        def __exit__(self, *a: Any) -> None:
+            return None
+
+        def read(self, n: int = -1) -> bytes:
+            return self.raw
+
+    monkeypatch.setattr(hook, "time", clock)
+    monkeypatch.setattr(hook, "opener", lambda: Opener())
+    monkeypatch.setenv("SWITCHBOARD_URL", "https://switchboard.example.com")
+    monkeypatch.setenv("SWITCHBOARD_AGENT_TOKEN", "sbat_" + "x" * 43)
+    monkeypatch.delenv(hook.ROUND_ENV, raising=False)
+    got = hook.park({"harness": "grok", "event": "Stop", "session_id": "s"})
+    assert got == {"decision": "block", "reason": "wake"}
+    assert len(calls) == 2
