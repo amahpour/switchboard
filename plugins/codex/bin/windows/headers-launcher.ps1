@@ -55,6 +55,7 @@ try {
         # move never changed (a .cmd a running Codex holds open). A file it cannot put back or remove is kept, the
         # pair may then be mixed, and the error names what was left.
         function Same([string]$a, [string]$b) { [Convert]::ToBase64String([IO.File]::ReadAllBytes($a)) -ceq [Convert]::ToBase64String([IO.File]::ReadAllBytes($b)) }
+        function Tidy($files) { $stray = @(); foreach ($f in @($files)) { try { if ($f -and (Test-Path -LiteralPath $f)) { Remove-Item -LiteralPath $f -Force } } catch { $stray += $f } }; return ,$stray }
         $temps = @(); $saved = @{}; $attempted = @()
         try {
             foreach ($pair in $pairs) {
@@ -87,11 +88,13 @@ try {
                     }
                 } catch { $left += $(if ($saved.ContainsKey($dest)) { $saved[$dest] } else { $dest }) }
             }
-            foreach ($file in $temps) { if ($left -notcontains $file) { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue } }
-            if ($left.Count -gt 0) { Fail ('could not install launcher, and could not put the old one back; left as they are: ' + ($left -join ', ') + '. Close Codex and run --install again') }
+            $stray = Tidy @($temps | Where-Object { $left -notcontains $_ })
+            if ($left.Count -gt 0) { Fail ('could not install launcher, and could not put the old one back; left as they are: ' + ((@($left) + @($stray)) -join ', ') + '. Close Codex and run --install again') }
+            if ($stray.Count -gt 0) { Fail ('could not install launcher; the old launcher is unchanged, but these could not be removed: ' + ($stray -join ', ')) }
             Fail 'could not install launcher; the old launcher is unchanged'
         }
-        foreach ($file in $temps) { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
+        $stray = Tidy $temps
+        if ($stray.Count -gt 0) { [Console]::Error.WriteLine('codex-headers: installed, but these could not be removed: ' + ($stray -join ', ')) }
         [Console]::Out.WriteLine('Installed stable helper: ' + (Join-Path $cache 'codex-headers.cmd'))
         [Console]::Out.WriteLine('Add its quoted absolute path to http_headers_helper yourself; restart Codex.')
         exit 0
