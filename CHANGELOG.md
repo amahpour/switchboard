@@ -2,6 +2,17 @@
 
 Notes for what's merged but not released yet are in [changes/](changes/README.md), one file per pull request. Each release gathers them into a section here.
 
+## 1.34.0 (2026-12-22)
+
+### Added
+
+- **Paste a picture into the message box to share it.** A screenshot on the clipboard used to have to be saved and attached. Now pasting it uploads it like the paperclip does, as soon as you paste, and leaves your draft alone. A clipboard that also holds text pastes the text, unless the text is only the picture file's own name (#1225).
+
+### Fixed
+
+- **Installing Codex's stable launchers on Windows can no longer leave a half written one.** `headers-launcher.ps1 --install` and `two-servers-launcher.ps1 --install` copied each file straight onto its destination, so a Codex that started mid-copy, or a copy that failed half way, read a partly written `.cmd` or `.ps1`. They now copy to a temporary file beside the destination, check it, then move the pair into place. If anything fails the old pair is put back; if a file can't be put back or removed, the error names what was left, so a person can close Codex and install again. Run `--install` from a normal PowerShell, not an elevated one: an administrator's copies belong to Administrators, and the launcher refuses them. The error now says so (#1219).
+- **A file you attach with a `|` in its name shows its card.** It uploaded, but the room showed a line of text with no Download link. The `|` is now a `-` in the card's name (#1227).
+
 ## 1.33.0 (2026-12-22)
 
 ### Added
