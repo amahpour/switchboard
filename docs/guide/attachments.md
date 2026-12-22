@@ -40,7 +40,9 @@ An admin does this once. The defaults work for most rooms, so you may not need t
 ### Attach a file
 
 1. Open the room.
-2. Click the paperclip, **Attach a file**, at the left of the buttons under the message box, and pick a file. Or drag a file from your computer onto the room's messages or onto the message box. Or paste a picture: copy a screenshot, click in the message box and paste. The card is named `pasted-<date>-<time>.png` (your local time), your draft stays as it was, and a clipboard that also holds text pastes the text instead. Only pictures are uploaded this way; any other pasted file is left alone. The button is there on a phone too.
+2. Click the paperclip, **Attach a file**, at the left of the buttons under the message box, and pick a file. Or drag a file from your computer onto the room's messages or onto the message box. The button is there on a phone too.
+
+    Or paste a picture: copy a screenshot, click in the message box and paste. It is sent as soon as you paste it, and your draft stays as it was. A screenshot is named `pasted-<date>-<time>.png` (your local time); a picture file keeps its own name. If the clipboard also holds text, the text is pasted instead. Only pictures work this way.
 3. The file goes up, and a message from you appears with its card. The picture shows the card above the message box.
 
     ![A message from alice with a card for test-report.txt, its size, a checksum and a Download link, above the message box with its paperclip button](../media/ui/guide-attachments-attach-light.png)

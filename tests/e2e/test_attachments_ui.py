@@ -198,6 +198,18 @@ def test_pasted_picture_posts_a_card_and_keeps_the_draft(ui: UI, hosted: tuple[I
     expect(page.locator("#log")).not_to_contain_text("my draft")
 
 
+def test_a_pasted_picture_file_keeps_its_own_name(ui: UI, hosted: tuple[InProcBroker, str]) -> None:
+    """A picture file copied from a folder uploads under its own name, also when the clipboard
+    holds that name as text, as a file manager may put it there. Fails if every pasted picture
+    is renamed, or if the name alone counts as text and the picture is left out."""
+    page = open_room(ui, hosted)
+    before = page.locator("#log .md-artifact").count()
+    assert page.evaluate(PASTE, [[["diagram.png", "image/png", "pic"]], "diagram.png"]) is True
+    cards = page.locator("#log .md-artifact")
+    expect(cards).to_have_count(before + 1)
+    expect(cards.nth(before).locator(".md-artifact-name")).to_have_text("diagram.png")
+
+
 def test_paste_with_text_leaves_the_event_to_the_browser(ui: UI, hosted: tuple[InProcBroker, str]) -> None:
     """A clipboard with text and a picture (cells from a spreadsheet) posts no card and the page
     does not cancel the event, so the browser pastes the text. A synthetic paste never inserts
