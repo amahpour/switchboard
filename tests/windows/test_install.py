@@ -75,7 +75,9 @@ def setup(tmp_path: Path, stem: str) -> tuple[Path, Path, Path, Path]:
 
 
 def leftovers(cache: Path) -> list[str]:
-    return sorted(p.name for p in cache.iterdir() if p.name.startswith(".") and p.suffix in (".tmp", ".old"))
+    return sorted(
+        p.name for p in cache.iterdir() if p.name.startswith(".") and p.suffix in (".tmp", ".old", ".bak")
+    )
 
 
 def reaches(tmp_path: Path, cache: Path, kind: str) -> str:
@@ -180,18 +182,18 @@ def test_an_install_onto_a_launcher_in_use_puts_back_what_it_moved(tmp_path: Pat
     assert reaches(tmp_path, cache, kind) == newest(cache, kind)
 
 
-# Runs a launcher's --install with Move-Item shadowed by a function in the caller's scope, which the
-# launcher's own Move-Item calls resolve to (a function outranks a cmdlet): the first move is real, every
-# later one is refused. The launcher itself is unchanged.
+# Runs a launcher's --install with its own Put (the step that moves a file into place) intercepted from
+# outside: PowerShell asks PostCommandLookupAction about every command it resolves, and the action may swap in
+# another script block. The first Put is real, every later one is refused. The launcher itself is unchanged.
 REFUSING_RUNNER = r"""
 $ErrorActionPreference = 'Stop'
-$script:moves = 0
-function Move-Item {
-    param([string]$LiteralPath, [string]$Destination, [switch]$Force)
-    $script:moves++
-    if ($script:moves -gt 1) { throw "refused by the test: $Destination" }
-    Microsoft.PowerShell.Management\Move-Item -LiteralPath $LiteralPath `
-        -Destination $Destination -Force:$Force
+$global:puts = 0
+$ExecutionContext.InvokeCommand.PostCommandLookupAction = {
+    param($name, $lookup)
+    if ($name -ceq 'Put') {
+        $global:puts++
+        if ($global:puts -gt 1) { $lookup.CommandScriptBlock = { throw 'refused by the test' } }
+    }
 }
 & $args[0] --install
 exit $LASTEXITCODE
@@ -202,7 +204,7 @@ exit $LASTEXITCODE
 def test_an_install_whose_restore_is_refused_keeps_the_saved_copy_and_names_it(
     tmp_path: Path, kind: str
 ) -> None:
-    """The second install moves the new .ps1 into place, the .cmd's move is refused, and so is putting the old
+    """The second install puts the new .ps1 in place, the .cmd's Put is refused, and so is putting the old
     .ps1 back. The pair is now mixed, so the install must not say the old launcher is unchanged: it must exit
     1, name the saved copy it kept, and that copy must hold the old .ps1's bytes. Fails if a refused restore
     is swallowed and its saved copy deleted with the other temporaries (the old launcher then lost), or if

@@ -53,23 +53,27 @@ try {
             if ((Test-Path -LiteralPath $pair[1]) -and -not (Safe $pair[1])) { Fail 'unsafe launcher destination (an --install from an elevated PowerShell makes copies owned by Administrators: remove them and run --install again from a normal PowerShell)' }
         }
         # Copy, then rename (#1219), as the POSIX launcher does: never write onto a launcher Codex may be reading.
-        # Both copies are made beside their destinations and checked, and each old file is saved; then each copy
-        # is moved into place. A failure puts the old files back, the last move first, and skips a file the failed
-        # move never changed (a .cmd a running Codex holds open). A file it cannot put back or remove is kept, the
-        # pair may then be mixed, and the error names what was left.
+        # Both copies are made beside their destinations and checked, and each old file is saved; then Put moves
+        # each copy into place. Over an existing file Put is ReplaceFile, which swaps the name in one step (Move-Item
+        # -Force deletes the old file first, and Codex could start in that gap); its aside name keeps both files
+        # if it fails. A failure puts the old files back, the last move first, and skips a file the failed move never
+        # changed (a .cmd a running Codex holds open). A file it cannot put back or remove is kept, the pair may then
+        # be mixed, and the error names what was left.
         function Same([string]$a, [string]$b) { [Convert]::ToBase64String([IO.File]::ReadAllBytes($a)) -ceq [Convert]::ToBase64String([IO.File]::ReadAllBytes($b)) }
+        function Beside([string]$dest, [string]$kind) { Join-Path $cache ('.' + (Split-Path -Leaf $dest) + '.' + [Guid]::NewGuid().ToString('N') + '.' + $kind) }
+        function Put([string]$from, [string]$to, [string]$aside) { if ([IO.File]::Exists($to)) { [void][IO.File]::Replace($from, $to, $aside) } else { [IO.File]::Move($from, $to) } }
         function Tidy($files) { $stray = @(); foreach ($f in @($files)) { try { if ($f -and (Test-Path -LiteralPath $f)) { Remove-Item -LiteralPath $f -Force } } catch { $stray += $f } }; return ,$stray }
         $temps = @(); $saved = @{}; $attempted = @()
         try {
             foreach ($pair in $pairs) {
-                $tmp = Join-Path $cache ('.' + (Split-Path -Leaf $pair[1]) + '.' + [Guid]::NewGuid().ToString('N') + '.tmp')
+                $tmp = Beside $pair[1] 'tmp'
                 $temps += $tmp
                 [IO.File]::Copy($pair[0], $tmp, $false)
                 if (-not (Same $tmp $pair[0])) { throw 'the copy differs from its source' }
             }
             foreach ($pair in $pairs) {
                 if (Test-Path -LiteralPath $pair[1]) {
-                    $old = Join-Path $cache ('.' + (Split-Path -Leaf $pair[1]) + '.' + [Guid]::NewGuid().ToString('N') + '.old')
+                    $old = Beside $pair[1] 'old'
                     $temps += $old
                     [IO.File]::Copy($pair[1], $old, $false)
                     $saved[$pair[1]] = $old
@@ -77,7 +81,8 @@ try {
             }
             for ($i = 0; $i -lt $pairs.Count; $i++) {
                 $attempted += $pairs[$i][1]  # before the move: a move that fails part way may have changed it
-                Move-Item -LiteralPath $temps[$i] -Destination $pairs[$i][1] -Force
+                $aside = Beside $pairs[$i][1] 'bak'; $temps += $aside
+                Put $temps[$i] $pairs[$i][1] $aside
             }
         } catch {
             $left = @()
@@ -85,7 +90,7 @@ try {
                 $dest = $attempted[$i]
                 try {
                     if ($saved.ContainsKey($dest)) {
-                        if (-not ((Test-Path -LiteralPath $dest) -and (Same $dest $saved[$dest]))) { Move-Item -LiteralPath $saved[$dest] -Destination $dest -Force }
+                        if (-not ((Test-Path -LiteralPath $dest) -and (Same $dest $saved[$dest]))) { $aside = Beside $dest 'bak'; $temps += $aside; Put $saved[$dest] $dest $aside }
                     } elseif (Test-Path -LiteralPath $dest) {
                         Remove-Item -LiteralPath $dest -Force
                     }

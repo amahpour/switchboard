@@ -32,10 +32,14 @@ def test_install_does_not_copy_straight_onto_a_destination(path: Path) -> None:
 
 @pytest.mark.parametrize("path", LAUNCHERS, ids=lambda p: p.name)
 def test_install_moves_checked_temporary_copies_into_place(path: Path) -> None:
-    """Fails if --install stops writing a temporary file beside the destination and moving it over it."""
+    """Fails if --install stops writing a temporary file beside the destination and moving it over it, or
+    moves it with Move-Item: on Windows PowerShell 5.1, Move-Item -Force deletes the old launcher before the
+    move, and a Codex that starts in that gap finds none. ReplaceFile swaps the name in one step."""
     text = code(path)
     assert "[IO.File]::Copy($pair[0], $tmp, $false)" in text
-    assert "Move-Item -LiteralPath $temps[$i] -Destination $pairs[$i][1] -Force" in text
+    assert "Put $temps[$i] $pairs[$i][1] $aside" in text
+    assert "[IO.File]::Replace($from, $to, $aside)" in text
+    assert "Move-Item" not in text
 
 
 @pytest.mark.parametrize("path", LAUNCHERS, ids=lambda p: p.name)
