@@ -23,7 +23,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from switchboard.envelope import clean
 from switchboard.paths import ensure_private_dir
+from switchboard.redact import redact
 
 log = logging.getLogger("switchboard.files")
 
@@ -33,6 +35,7 @@ DOWNLOAD_TTL_S = 600.0
 RETENTION_DEFAULT = 30
 RETENTION_MAX = 365
 RETENTION_KEY = "files_retention_days"
+SHARE_MAX_BYTES = 256 * 1024
 NAME_MAX = 200
 WHERE_MAX = 2048
 SIZE_MAX = 32
@@ -79,13 +82,42 @@ def content_disposition(name: str) -> str:
     return f'attachment; filename="{cleaned}"'
 
 
-def clean_name(raw: str) -> str:
+def clean_name(raw: str, *, fallback: str = "file") -> str:
     """A file's display name: the last path segment, no controls, at most 200 characters. A ``|``
     becomes ``-``: the artifact line that names the file separates its fields with one (#1227)."""
     name = str(raw).replace("\\", "/").rsplit("/", 1)[-1]
     name = "".join(ch for ch in name if ch >= " " and ch != "\x7f").replace("|", "-")
     name = name.strip()[:NAME_MAX]
-    return name or "file"
+    return name or fallback
+
+
+@dataclass(frozen=True)
+class TextShare:
+    """A cloud agent's file while its say waits. Only redacted bytes enter the queue."""
+
+    name: str
+    data: bytes
+
+
+def prepare_text(name: str, content: str) -> tuple[TextShare, list[str]]:
+    """Validate before searching for secrets. Only the name goes through display hygiene."""
+    if not isinstance(content, str) or not content:
+        raise ValueError("content must be non-empty text")
+    if len(content) > SHARE_MAX_BYTES or len(content.encode()) > SHARE_MAX_BYTES:
+        raise ValueError("content is larger than 256 KB of UTF-8")
+    if not isinstance(name, str) or len(name) > WHERE_MAX:
+        raise ValueError(f"name must be text of at most {WHERE_MAX} characters")
+    if not clean_name(name, fallback=""):
+        raise ValueError("a file name is required")
+    name, kinds = redact(name)
+    name = clean_name(clean(name), fallback="")
+    if not name:
+        raise ValueError("a file name is required")
+    # Removing controls can join two halves of a secret. The page counts UTF-16 code units.
+    name, cleaned = redact(name)
+    name = name.encode("utf-16-le")[: NAME_MAX * 2].decode("utf-16-le", errors="ignore").rstrip()
+    content, removed = redact(content)
+    return TextShare(name, content.encode()), list(dict.fromkeys(kinds + cleaned + removed))
 
 
 def clean_type(raw: str | None) -> str:
@@ -241,6 +273,10 @@ def parse_artifact_line(line: str) -> ArtifactLine | None:
 
 def artifact_lines(text: str) -> list[ArtifactLine]:
     """The artifact lines of ``text``, skipping a fenced block (an example, not a file)."""
+    return _scan_artifacts(text)[0]
+
+
+def _scan_artifacts(text: str) -> tuple[list[ArtifactLine], tuple[str, int] | None]:
     out: list[ArtifactLine] = []
     open_fence: tuple[str, int] | None = None
     for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
@@ -255,7 +291,23 @@ def artifact_lines(text: str) -> list[ArtifactLine]:
         art = parse_artifact_line(line)
         if art is not None:
             out.append(art)
-    return out
+    return out, open_fence
+
+
+def with_card(text: str, row: Any) -> str:
+    line = f"artifact: {row.name} | {row.size} | sha256:{row.sha256} | switchboard:file/{row.id}"
+    return with_share_line(text, line)
+
+
+def with_share_line(text: str, line: str) -> str:
+    """Keep the card or refusal outside even an unfinished code example in the note."""
+    _, fence = _scan_artifacts(text)
+    if fence:
+        text += "\n" + fence[0] * fence[1]
+    # A table in md.js keeps taking lines with bars until a blank line.
+    elif "|" in text:
+        text += "\n"
+    return f"{text}\n{line}" if text else line
 
 
 def file_refs(text: str) -> list[str]:
@@ -425,10 +477,10 @@ class Attachments:
         return ids, "\n".join(notes)
 
     def drop(self, file_ids: Sequence[str]) -> None:
-        """Forget pending files a say did not keep (the queue was full)."""
+        """Forget an unposted say's own files, even an upload finished while it waited."""
         for file_id in file_ids:
             got = self.store.file_get(file_id)
-            if got is not None and got.state == "pending":
+            if got is not None and got.message_id is None:
                 self.store.delete_file(file_id)
                 self.folder.delete(file_id)
 
@@ -518,10 +570,18 @@ class Attachments:
         ``kind`` is who asked: ``human`` for a person's button or command, ``meeting`` for a line
         on the call. Raises ``ValueError`` with a short reason when it passes a size cap (§53).
         """
-        if len(data) > self.max_bytes:
-            raise ValueError(f"the picture is larger than {self.cfg.files.max_mb} MB")
-        if self.store.room_stored_bytes(room_id) + len(data) > self.room_cap:
-            raise ValueError(f"this room's files would pass {self.cfg.files.room_mb} MB")
+        return self.store_bytes(room_id, uploader, kind, name, data, content_type)
+
+    def check_size(self, room_id: int, size: int) -> None:
+        refusal = self.length_refusal(size, self.room_cap - self.store.room_stored_bytes(room_id))
+        if refusal:
+            raise ValueError(refusal[1])
+
+    def store_bytes(
+        self, room_id: int, uploader: str, kind: str, name: str, data: bytes, content_type: str = ""
+    ) -> Any:
+        """Store bytes already in memory, checking both caps at the time of writing."""
+        self.check_size(room_id, len(data))
         part = self.folder.part_path(new_file_id())
         spool = Spool(part, self.max_bytes)
         try:
@@ -546,19 +606,23 @@ class Attachments:
         now = self.clock.now()
         file_id = new_file_id()
         self.folder.adopt(file_id, part)
-        return self.store.file_insert(
-            file_id=file_id,
-            room_id=room_id,
-            name=clean_name(name),
-            size=size,
-            sha256=digest,
-            content_type=clean_type(content_type),
-            uploader_name=uploader[:100] or kind,
-            uploader_kind=kind,
-            state="stored",
-            created_at=now,
-            stored_at=now,
-        )
+        try:
+            return self.store.file_insert(
+                file_id=file_id,
+                room_id=room_id,
+                name=clean_name(name),
+                size=size,
+                sha256=digest,
+                content_type=clean_type(content_type),
+                uploader_name=uploader[:100] or kind,
+                uploader_kind=kind,
+                state="stored",
+                created_at=now,
+                stored_at=now,
+            )
+        except BaseException:
+            self.folder.delete(file_id)
+            raise
 
     def for_download(self, file_id: str, token: str | None, *, can_read: bool) -> Any:
         """The stored file, or None. A token is the whole permission. Without one, ``can_read``

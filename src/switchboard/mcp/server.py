@@ -189,6 +189,37 @@ TOOL_NAMES = (
 )
 
 
+async def post_message(
+    st: ToolBackend,
+    ctx: Context,
+    room: str,
+    text: str,
+    reply_to: int,
+    since: int,
+    key: str,
+    *,
+    attachment: tuple[str, str] | None = None,
+) -> str:
+    """The same membership and say call for ordinary chat and a cloud agent's text file."""
+    await st.prime(ctx)
+    tid = st.thread_id(ctx)
+    got = await st.find_cred(room, tid)
+    if isinstance(got, str):
+        return got
+    _, cred = got
+    params = {**st.base(cred, tid), "text": text}
+    if attachment is not None:
+        params["attachment"] = attachment
+    if reply_to:
+        params["reply_to"] = reply_to
+    if since >= 0:
+        params["since"] = since
+    if key:
+        params["key"] = key
+    res = await st.call("agent.say", params)
+    return dumps(res)
+
+
 def build_server(st: ToolBackend) -> FastMCP:
     mcp = FastMCP("switchboard", instructions=INSTRUCTIONS, version=__version__)
 
@@ -284,21 +315,7 @@ def build_server(st: ToolBackend) -> FastMCP:
     async def say(
         room: str, text: str, ctx: Context, reply_to: int = 0, since: int = -1, key: str = ""
     ) -> str:
-        await st.prime(ctx)
-        tid = st.thread_id(ctx)
-        got = await st.find_cred(room, tid)
-        if isinstance(got, str):
-            return got
-        name, cred = got
-        params = {**st.base(cred, tid), "text": text}
-        if reply_to:
-            params["reply_to"] = reply_to
-        if since >= 0:
-            params["since"] = since
-        if key:
-            params["key"] = key
-        res = await st.call("agent.say", params)
-        return dumps(res)
+        return await post_message(st, ctx, room, text, reply_to, since, key)
 
     @mcp.tool(
         annotations=RW,

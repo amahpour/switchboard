@@ -81,9 +81,11 @@ from switchboard.broker.service import ServiceError
 from switchboard.envelope import clean
 from switchboard.mcp.server import (
     CLIENT_INFO_META_KEY,
+    RW,
     TOOL_NAMES,
     build_server,
     err,
+    post_message,
     request_meta,
 )
 from switchboard.models import AgentTokenRow, InvalidName, canonical_event, normalize_room
@@ -854,6 +856,8 @@ class HttpTools:
             return {"ok": False, "error": "no agent token on this call", "code": "unauthorized"}
         if self._served() is None:
             return {"ok": False, "error": self.refused(), "code": "unsupported"}
+        if method == "agent.say" and "attachment" in params and not c.token.is_cloud:
+            return {"ok": False, "error": cloud_agents.NO_SHARE, "code": "forbidden"}
         name = METHODS.get(method)
         if name is None:
             return {"ok": False, "error": f"unknown method {method}", "code": "bad_request"}
@@ -1977,11 +1981,13 @@ class InputIdentity(Middleware):
             ]
         if client_info(context.fastmcp_context).get("name") == "Cursor":
             return [t for t in listed if t.name.startswith("switchboard_")]
-        return [t for t in listed if not t.name.startswith("switchboard_")]
+        return [t for t in listed if not t.name.startswith("switchboard_") and t.name != "share"]
 
     async def on_call_tool(self, context: Any, call_next: Any) -> Any:
         ctx = context.fastmcp_context
         info = client_info(ctx)
+        if context.message.name == "share" and not self._cloud():
+            return refusal(cloud_agents.NO_SHARE)
         if context.message.name == "wait" and self._cloud():
             return refusal(cloud_agents.NO_WAIT)
         if self._cloud() and context.message.name != "join":
@@ -2035,6 +2041,20 @@ def install(app: "FastAPI", state: "BrokerState") -> Any:
     MCP app, whose lifespan runs its session manager: the broker's own lifespan enters it."""
     tools = HttpTools(state)
     server = build_server(tools)
+
+    @server.tool(annotations=RW)
+    async def share(
+        room: str,
+        name: str,
+        content: str,
+        ctx: Context,
+        text: str = "",
+        reply_to: int = 0,
+        since: int = -1,
+        key: str = "",
+    ) -> str:
+        """Post a text file (up to 256 KB of UTF-8) with an optional note, without running curl."""
+        return await post_message(tools, ctx, room, text, reply_to, since, key, attachment=(name, content))
 
     @server.tool(name=HOOK_TOOL, annotations=ToolAnnotations(read_only_hint=False, open_world_hint=False))
     async def hook(
