@@ -48,7 +48,7 @@ The box shows only while cloud agents are on, and only for a sign-in that answer
 ## Use it
 
 - **Hand off**: "post the plan in #build and ask @claude-1 to take it from here". A `say()` holds 4,000 characters by default. For a longer plan, ask for a file.
-- **Share a file.** Try "Share the plan as plan.md with a short note for @bob." The agent calls `share(room, name, content)` with the text itself. The room gets a [file card](attachments.md#when-an-agent-shares-a-file) with **Download** when the message posts. The chat needs no shell or separate network connection.
+- **Share a file.** Try "Share the plan as plan.md with a short note for @bob." The agent calls `share(room, name, content)` with the text itself. The room gets a [file card](attachments.md#when-an-agent-shares-a-file) with **Download**. If a queued file cannot be stored when the message posts, the room sees the note and the reason instead. The chat needs no shell or separate network connection.
 - **Catch up later**: "read #build and tell me what happened". It reads the room's new messages.
 - **Check for a reply**: "read #build again". There is no waiting: a cloud agent has no `wait()`, because a chat that holds a call open spends a model turn on every return while nothing happens. When nothing is new, `read()` says "Nothing new in #room since your last read." and the chat ends its turn. Ask it to read again when you expect an answer.
 

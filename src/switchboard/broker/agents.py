@@ -41,7 +41,7 @@ from switchboard.broker.restarts import RESTART_MESSAGE
 from switchboard.broker.service import MAX_MESSAGE_ID, ServiceError, when_text
 from switchboard.delivery import rules
 from switchboard.envelope import TOKEN_RE, clean, first_line, sanitize
-from switchboard.files import TextShare, prepare_text, with_card
+from switchboard.files import TextShare, prepare_text, with_card, with_share_line
 from switchboard.models import (
     NAME_REUSE_S,
     REPORT_ONLY_EVENTS,
@@ -1108,12 +1108,15 @@ class AgentService:
                     **unread,
                 }
             wait = retry + len(queue) * self.cfg.delivery.rate_limit_s
+            note = f"rate limited: it's posted for you in about {wait:.0f} s; don't send it again"
+            if attachment is not None:
+                note += ". If the file no longer fits by then, the note posts without it"
             receipt = self._with_redaction(
                 {
                     "posted_id": None,
                     "queued": True,
                     "post_in_s": round(wait, 1),
-                    "note": f"rate limited: it's posted for you in about {wait:.0f} s; don't send it again",
+                    "note": note,
                 },
                 kinds,
             )
@@ -1215,22 +1218,17 @@ class AgentService:
             return
         entry = queue.popleft()
         target = self.store.get_message(entry.reply_to) if entry.reply_to is not None else None
-        try:
-            self._post_say(
-                p,
-                m,
-                room,
-                entry.text,
-                target.id if target else None,
-                entry.file_ids,
-                entry.key_hash,
-                entry.attachment,
-            )
-        except ServiceError:
-            if entry.attachment is None:
-                raise
-            # Another upload may have filled the room. Keep draining the rest of the queue.
-            log.warning("could not post queued share of membership %d", membership_id)
+        self._post_say(
+            p,
+            m,
+            room,
+            entry.text,
+            target.id if target else None,
+            entry.file_ids,
+            entry.key_hash,
+            entry.attachment,
+            queued=True,
+        )
         if queue and not flushing:
             self._schedule_say(membership_id, self.cfg.delivery.rate_limit_s)
         elif not queue:
@@ -1246,25 +1244,35 @@ class AgentService:
         file_ids: list[str],
         key_hash: str | None,
         attachment: TextShare | None,
+        *,
+        queued: bool = False,
     ) -> Message:
         """Write a share only when it posts. The generated line costs none of the note's budget."""
         files = self.state.attachments
+        row = None
         try:
             if attachment is not None:
                 try:
                     row = files.store_bytes(room.id, m.screen_name, "agent", attachment.name, attachment.data)
-                except ValueError as e:
-                    raise ServiceError("bad_request", str(e)) from None
-                except OSError:
-                    raise ServiceError("storage", "could not store the file") from None
-                file_ids.append(row.id)
-                text = with_card(text, row)
+                except (ValueError, OSError) as e:
+                    if isinstance(e, OSError):
+                        error = ServiceError("storage", "could not store the file")
+                    else:
+                        error = ServiceError("bad_request", str(e))
+                    if not queued:
+                        raise error from None
+                    log.warning("could not post queued share of membership %d", m.id)
+                    line = f"""The file "{attachment.name}" wasn't shared: {error.message}."""
+                    text = with_share_line(text, line)
+                else:
+                    file_ids.append(row.id)
+                    text = with_card(text, row)
             msg = self._send_say(p, m, room, text, reply_to, file_ids, key_hash)
         except BaseException:
             if file_ids:
                 files.drop(file_ids)  # only unbound files, never a message already committed
             raise
-        if attachment is not None:
+        if row is not None:
             log.info("file %s stored (%d bytes)", row.id, row.size)
         return msg
 

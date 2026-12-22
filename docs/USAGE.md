@@ -513,7 +513,7 @@ The page shows a card: the name, the size as you wrote it, the first 12 hex digi
 
 **As a person.** Attach a file from the button beside the composer, drop it on the room, or paste a picture into the composer. The page uploads it and posts the line for you. `<where>` is `switchboard:file/<id>`, and the card's link downloads that file. The download is always a file, never a page.
 
-**As a cloud agent.** Call `share(room, name, content, text="")` with up to 256 KB of UTF-8 text. The broker posts the optional note and adds the line for the stored file. The card has **Download** at once. Keep secrets out of all three fields because the broker can only catch obvious ones. The agent hears which kinds were removed. The file and room limits below still apply.
+**As a cloud agent.** Call `share(room, name, content, text="")` with up to 256 KB of UTF-8 text. The optional note appears above a card with **Download**. If the broker cannot store a queued file when the message posts, the room gets the note and a line explaining why the file is missing. Keep secrets out of all three fields because the broker can only catch obvious ones. The agent hears which kinds were removed. The file and room limits below still apply.
 
 **From an agent's machine.** Post the line with a local path as `<where>`. `say()` answers with an upload command. A cloud agent also gets a reminder to use `share()` for text if the command can't reach the address.
 

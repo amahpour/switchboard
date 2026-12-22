@@ -7,6 +7,7 @@ import logging
 from collections.abc import Iterator
 from contextlib import closing
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from conftest import FakeClock, InProcBroker
@@ -184,9 +185,11 @@ def test_queued_share_posts_once_on_restart_but_never_after_leave(build: InProcB
     args = dict(room="#build", name="notes", content="first", key="one")
     assert chat.call("say", room="#build", text="starting")["posted_id"]
     for _ in range(2):
-        assert chat.call("share", **args)["queued"]
+        receipt = chat.call("share", **args)
+        assert receipt["queued"] and "the note posts without it" in receipt["note"]
     for _ in range(MAX_QUEUED_SAYS - 1):
-        assert chat.call("say", room="#build", text="later")["queued"]
+        receipt = chat.call("say", room="#build", text="later")
+        assert receipt["queued"] and receipt["note"].endswith("don't send it again")
     full = chat.call("share", room="#build", name="extra", content="lost", text="artifact: more | ./more")
     assert full["reason"] == "rate_limited" and "queued" not in full
     no_files(build)
@@ -208,12 +211,13 @@ def test_queued_share_posts_once_on_restart_but_never_after_leave(build: InProcB
     assert list(build.paths.files_dir.iterdir()) == [build.paths.files_dir / line.file_id]
 
 
+@pytest.mark.parametrize("note", ["One | Two\n--- | ---\n1 | 2", ""])
 def test_room_cap_holds_at_acceptance_and_again_when_the_queue_posts(
-    build: InProcBroker, chat: Cloud
+    build: InProcBroker, chat: Cloud, note: str, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """A person's upload can take the last space while a share waits. Neither share may pass the cap."""
+    """If a room fills while a share waits, only the queued note and the reason should post."""
     assert chat.call("say", room="#build", text="starting")["posted_id"]
-    args = dict(room="#build", name="notes", content="body")
+    args = dict(room="#build", name="draft.md", content="body", text=note)
     assert chat.call("share", **args)["queued"]
     with closing(build.web_client()) as web:
         headers = {
@@ -230,4 +234,34 @@ def test_room_cap_holds_at_acceptance_and_again_when_the_queue_posts(
     room = build.on_loop(store.get_room, "#build")
     assert build.on_loop(store.file_ids_of_room, room.id) == [upload.json()["id"]]
     assert list(build.paths.files_dir.iterdir()) == [build.paths.files_dir / upload.json()["id"]]
-    assert history(build, "#build") == [("writer", "starting")]
+    line = f"""The file "draft.md" wasn't shared: {refused["error"]}."""
+    expected = note + "\n\n" + line if note else line
+    assert history(build, "#build") == [("writer", "starting"), ("writer", expected)]
+    assert not artifact_lines(expected)
+    assert "queued share" in caplog.text and "draft.md" not in caplog.text
+
+
+def test_queued_storage_error_keeps_the_path_upload_and_closes_the_fence(
+    build: InProcBroker, chat: Cloud
+) -> None:
+    """Only the queued share posts on a write error. Its earlier upload command must still work."""
+    note = "artifact: more | ./more\n~~~~text\nexample"
+    args = dict(room="#build", name="draft.md", content="body", text=note)
+    with patch.object(build.state.attachments.folder, "adopt", side_effect=OSError("disk full")):
+        refused = chat.call("share", **args)
+        assert refused["code"] == "storage" and refused["error"] == "could not store the file"
+        no_files(build)
+        assert not history(build, "#build")
+        assert chat.call("say", room="#build", text="starting")["posted_id"]
+        queued = chat.call("share", **args)
+        assert queued["queued"]
+        build.on_loop(build.state.agents.flush_queued_says)
+    line = f"""The file "draft.md" wasn't shared: {refused["error"]}."""
+    assert history(build, "#build") == [("writer", "starting"), ("writer", note + "\n~~~~\n" + line)]
+    url = queued["share"].splitlines()[0].split()[-1]
+    assert chat.c.put(url, content=b"more").status_code == 201
+    store = build.state.store
+    room = build.on_loop(store.get_room, "#build")
+    [row] = build.on_loop(store.files_for_message, build.on_loop(store.last_message_id, room.id))
+    assert row.name == "more" and row.state == "stored"
+    assert (build.paths.files_dir / row.id).read_bytes() == b"more"

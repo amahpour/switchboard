@@ -295,14 +295,18 @@ def _scan_artifacts(text: str) -> tuple[list[ArtifactLine], tuple[str, int] | No
 
 
 def with_card(text: str, row: Any) -> str:
-    """Keep the generated card outside even an unfinished code example in the note."""
+    line = f"artifact: {row.name} | {row.size} | sha256:{row.sha256} | switchboard:file/{row.id}"
+    return with_share_line(text, line)
+
+
+def with_share_line(text: str, line: str) -> str:
+    """Keep the card or refusal outside even an unfinished code example in the note."""
     _, fence = _scan_artifacts(text)
     if fence:
         text += "\n" + fence[0] * fence[1]
     # A table in md.js keeps taking lines with bars until a blank line.
     elif "|" in text:
         text += "\n"
-    line = f"artifact: {row.name} | {row.size} | sha256:{row.sha256} | switchboard:file/{row.id}"
     return f"{text}\n{line}" if text else line
 
 
