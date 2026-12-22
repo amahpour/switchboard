@@ -467,6 +467,44 @@ def test_a_save_keeps_what_is_typed_in_the_other_sections(ui: UI, hook: TlsHook)
     assert "loudloud" not in page.content()
 
 
+def test_a_save_replaces_the_old_saved_while_its_answer_is_out(ui: UI, hook: TlsHook) -> None:
+    """#1218: clicking Save replaces "Saved." at once, in each of the three sections, so a wait for "Saved."
+    means this save finished. Fails if a handler leaves the last save's words up until its answer lands."""
+    page = open_settings(ui)
+    page.fill("#settings-webhook-url", hook.url)
+    page.click("#settings-webhook-save")
+    expect(page.locator("#settings-webhook-status")).to_have_text("Saved.")
+    expect(page.locator("#settings-webhook-second-save")).to_be_enabled()
+    held: list[Any] = []
+    page.route(
+        "**/api/me/webhook",
+        lambda route: held.append(route) if route.request.method == "PUT" else route.continue_(),
+    )
+    sections = [
+        ("settings-webhook-status", "settings-webhook-save", "Saved.", "#settings-webhook-wait", "8"),
+        (
+            "settings-webhook-second-status",
+            "settings-webhook-second-save",
+            "Second alert saved.",
+            "#settings-webhook-second-url",
+            second_url(hook),
+        ),
+        ("settings-webhook-quiet-status", "settings-webhook-quiet-save", "Quiet hours saved.", None, ""),
+    ]
+    for status, save, done, field, value in sections:
+        if field:
+            page.fill(field, value)
+        out = page.locator("#" + status)
+        # Each section is saved twice: the second time its last save's words are showing, and they must go
+        # while this one's answer is held.
+        for _ in range(2):
+            with page.expect_request(lambda r: r.method == "PUT" and r.url.endswith("/api/me/webhook")):
+                page.click("#" + save)
+            expect(out).to_have_text("Saving…")
+            held.pop().continue_()
+            expect(out).to_have_text(done)
+
+
 def test_a_saved_webhook_that_is_not_used_says_why_and_can_be_fixed_or_removed(ui: UI, hook: TlsHook) -> None:
     """#923 (F12): a saved webhook whose quiet hours' zone the server no longer knows is not used. The page
     says so in one line, naming the zone and what to do; Send a test is off, Remove and the quiet-hours
