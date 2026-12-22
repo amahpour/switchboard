@@ -1,0 +1,3 @@
+### Fixed
+
+- **The Claude Code and Codex plugins' Windows scripts no longer run a `powershell.exe` from the project folder, and work from PowerShell 7.** The `.cmd` scripts started `powershell.exe` by its bare name, and cmd.exe looks in the working directory (the project you opened) first, so a repository that shipped one would have run it with your rights when a session started. They now start Windows' own PowerShell by its full path. Started from PowerShell 7, the scripts' ownership checks also failed (for Codex's headers helper that meant no headers, so Codex couldn't reach the server); they now use Windows PowerShell's own modules. Update the plugin (#1217).

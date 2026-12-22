@@ -454,9 +454,11 @@ def test_the_scripts_cannot_print_what_the_server_says() -> None:
     cmd = (PLUGINS / "codex" / "bin" / "approval.cmd").read_text()
     cmd_code = [x for x in cmd.splitlines() if x.strip() and not x.lower().startswith("rem ")]
     cmd.encode("ascii")
-    [launch] = [x for x in cmd_code if x.startswith("powershell.exe")]
+    [launch] = [
+        x for x in cmd_code if x.startswith(r"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe")
+    ]
     assert launch.endswith(">nul 2>nul") and "approval.ps1" in launch and "-ExecutionPolicy Bypass" in launch
-    assert cmd_code[0] == "@echo off" and cmd_code[-1] == "exit /b 0" and len(cmd_code) == 3
+    assert cmd_code == ["@echo off", "setlocal DisableDelayedExpansion", launch, "exit /b 0"]
 
     tree = ast.parse((PLUGINS / "devin" / "lib" / "hook.py").read_text())
     funcs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
