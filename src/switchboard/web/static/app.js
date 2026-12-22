@@ -5218,6 +5218,7 @@
       if (url.value.trim()) body.url = url.value.trim();
       else if (!w().set) { say('Paste the address to post to.', true); return; }
       try {
+        say('Saving…', false);
         keepWebhook(await call('PUT', '/api/me/webhook', body));
         refresh('first');
         say('Saved.', false);
@@ -5326,6 +5327,7 @@
       if (url.value.trim()) body.second_url = url.value.trim();
       else if (!(w().second || {}).set) { say('Paste the second address.', true); return; }
       try {
+        say('Saving…', false);
         keepWebhook(await call('PUT', '/api/me/webhook', body));
         refresh('second');
         say('Second alert saved.', false);
@@ -5425,6 +5427,7 @@
       const always = kinds.map(function (k) { return k[0]; }).filter(function (k) { return boxes[k].checked; });
       const body = { quiet: { from: from.value.slice(0, 5), to: to.value.slice(0, 5), tz: tz.value.trim(), always: always } };
       try {
+        say('Saving…', false);
         keepWebhook(await call('PUT', '/api/me/webhook', body));
         refresh('quiet');
         say('Quiet hours saved.', false);
