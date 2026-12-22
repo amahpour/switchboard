@@ -21,7 +21,7 @@ First install the stable launcher once. It copies itself beside the plugin's ver
 sh ~/.codex/plugins/cache/switchboard/switchboard/<version>/bin/two-servers-launcher --install
 ```
 
-On Windows, in PowerShell:
+On Windows, in a normal PowerShell (not one opened with Run as administrator: its copies belong to Administrators, and the launcher refuses them):
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.codex\plugins\cache\switchboard\switchboard\<version>\bin\windows\two-servers-launcher.ps1" --install

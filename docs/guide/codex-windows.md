@@ -39,7 +39,7 @@ A release changes the plugin's contents, check hook trust again in a terminal (s
 
 Skip this unless you want two servers in one thread, or a message you type while the desktop shows Thinking to be released. The documented launch is `uv run --script`, which needs [uv](https://docs.astral.sh/uv/) (`winget install astral-sh.uv` gave a working one; check `uv --version` in a new PowerShell). The script itself needs Python 3.13 or later and `httpx` 0.27 or later (its header says so), so another launch works: one machine used a venv.
 
-The entry, the extra variables and the options are in [Two servers in one Codex thread](codex-two-servers.md), including [one server on the Windows desktop](codex-two-servers.md#one-server-on-the-windows-desktop). Install the stable launcher once (`two-servers-launcher.ps1 --install`) and put the `codex-two-servers.cmd` it prints, with forward slashes, in the TOML as `command`; a plugin update then needs no edit.
+The entry, the extra variables and the options are in [Two servers in one Codex thread](codex-two-servers.md), including [one server on the Windows desktop](codex-two-servers.md#one-server-on-the-windows-desktop). Install the stable launcher once (`two-servers-launcher.ps1 --install`, from a normal PowerShell, not an elevated one) and put the `codex-two-servers.cmd` it prints, with forward slashes, in the TOML as `command`; a plugin update then needs no edit.
 
 After you turn it on, check it: fully restart Codex, mention the agent on each server separately, then, with steer on, type a message directly while the rooms are quiet. A room wake alone doesn't show that the Thinking fix works.
 
