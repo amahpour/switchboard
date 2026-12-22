@@ -10201,6 +10201,18 @@
     }
   }
 
+  // A browser names a screenshot or a copied picture image.png: those get a name that tells them
+  // apart (local time). A picture file copied from a folder keeps its own name,
+  // unless that is image.png too: the two look the same here.
+  function pastedName(file) {
+    const m = /^image\.([a-z0-9]+)$/i.exec(file.name);
+    if (file.name && !m) return file.name;
+    const d = new Date();
+    const p = function (n) { return String(n).padStart(2, '0'); };
+    return 'pasted-' + d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate())
+      + '-' + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds()) + '.' + (m ? m[1].toLowerCase() : 'png');
+  }
+
   function bindInput() {
     const input = $('input');
     state.sendQueue = Promise.resolve();  // sends go out one at a time, in order
@@ -10286,6 +10298,19 @@
       const picked = $('attach-file').files && $('attach-file').files[0];
       $('attach-file').value = '';
       if (picked) shareFile(picked);
+    });
+    // A picture on the clipboard goes up like a dropped file (#1225). Text wins: a spreadsheet's
+    // cells carry a picture of themselves, and the text is what was meant. Text that is only the
+    // picture file's own name (a file copied from a folder) is not text. Other files are left
+    // alone. The draft in the box is not touched.
+    input.addEventListener('paste', function (ev) {
+      const cd = ev.clipboardData;
+      const pic = cd && Array.prototype.find.call(cd.files, function (f) { return /^image\//.test(f.type); });
+      if (!pic) return;
+      const text = cd.getData('text/plain');
+      if (text && text !== pic.name) return;
+      ev.preventDefault();
+      shareFile(new File([pic], pastedName(pic), { type: pic.type }));
     });
     ['log', 'composer'].forEach(function (id) {
       const zone = $(id);
