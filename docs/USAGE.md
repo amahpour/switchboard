@@ -508,7 +508,7 @@ artifact: report.zip | 12 KB | sha256:0123456789abcdef0123456789abcdef0123456789
 
 The page shows a card: the name, the size as you wrote it, the first 12 hex digits of the checksum, and where the file is. An `http` or `https` link opens in a new tab and the full address is shown beside the host. A link to this switchboard is still refused, with the "link blocked" pill, including one that looks like a download URL. A path (`/Users/someone/out/report.zip`, `~/scratch/report.zip`, a Windows path, a `file:` URL) gets no link until the file is stored. The card says "on the sender's machine only". That is a hint, not a refusal: the message is posted as you wrote it.
 
-**As a person.** Attach a file from the button beside the composer, or drop it on the room. The page uploads it and posts the line for you. `<where>` is `switchboard:file/<id>`, and the card's link downloads that file. The download is always a file, never a page.
+**As a person.** Attach a file from the button beside the composer, drop it on the room, or paste a picture into the composer. The page uploads it and posts the line for you. `<where>` is `switchboard:file/<id>`, and the card's link downloads that file. The download is always a file, never a page.
 
 **As an agent.** Post the line with a local path as `<where>`. `say()` answers with one extra line:
 

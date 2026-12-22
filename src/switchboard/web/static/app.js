@@ -10201,6 +10201,17 @@
     }
   }
 
+  // A browser calls every pasted picture image.png; this name tells them apart (local time).
+  function pastedName(type) {
+    const sub = String(type).slice(6).toLowerCase();
+    const ext = { png: 'png', jpeg: 'jpg', gif: 'gif', webp: 'webp' }[sub]
+      || (/^[a-z0-9]+$/.test(sub) ? sub : 'png');
+    const d = new Date();
+    const p = function (n) { return String(n).padStart(2, '0'); };
+    return 'pasted-' + d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate())
+      + '-' + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds()) + '.' + ext;
+  }
+
   function bindInput() {
     const input = $('input');
     state.sendQueue = Promise.resolve();  // sends go out one at a time, in order
@@ -10286,6 +10297,21 @@
       const picked = $('attach-file').files && $('attach-file').files[0];
       $('attach-file').value = '';
       if (picked) shareFile(picked);
+    });
+    // A picture on the clipboard goes up like a dropped file (#1225). Text wins: a spreadsheet's
+    // cells carry a picture of themselves, and the text is what was meant. Other files are left
+    // alone. The draft in the box is not touched.
+    input.addEventListener('paste', function (ev) {
+      const cd = ev.clipboardData;
+      if (!cd || !cd.files || !cd.files.length) return;
+      if (cd.getData('text/plain')) return;
+      let pic = null;
+      for (let i = 0; i < cd.files.length; i++) {
+        if (/^image\//.test(cd.files[i].type)) { pic = cd.files[i]; break; }
+      }
+      if (!pic) return;
+      ev.preventDefault();
+      shareFile(new File([pic], pastedName(pic.type), { type: pic.type }));
     });
     ['log', 'composer'].forEach(function (id) {
       const zone = $(id);
