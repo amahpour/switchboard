@@ -6,6 +6,7 @@ Run with --confcutdir=tests/windows; CI's Windows job only."""
 
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 import sys
@@ -15,6 +16,7 @@ import pytest
 from windows_helpers import (
     POWERSHELL,
     access,
+    codex_env,
     from_pwsh,
     me,
     own,
@@ -32,12 +34,21 @@ LAUNCHERS = {
 
 
 def version(cache: Path, number: str, stem: str) -> Path:
-    """A plugin version folder whose launcher .cmd and .ps1 end with a line naming ``number``."""
+    """A plugin version folder whose launcher .cmd and .ps1 end with a line naming ``number``, and whose
+    versioned helper and bridge say which version they are."""
     dest = cache / "switchboard" / number
     shutil.copytree(ROOT / "plugins/codex", dest)
+    manifest = dest / ".codex-plugin/plugin.json"
+    data = json.loads(manifest.read_text())
+    data["version"] = number
+    manifest.write_text(json.dumps(data))
+    (dest / "bin/windows/headers.ps1").write_text(f"Write-Output 'versioned helper {number}'\r\n")
+    (dest / "bin/two-servers.py").write_text(f"# bridge {number}\n")
     for name in (f"bin/{stem}.cmd", f"bin/windows/{stem}.ps1"):
         with open(dest / name, "a", newline="") as fh:
-            fh.write(f"\r\nrem version {number}\r\n" if name.endswith(".cmd") else f"\r\n# version {number}\r\n")
+            fh.write(
+                f"\r\nrem version {number}\r\n" if name.endswith(".cmd") else f"\r\n# version {number}\r\n"
+            )
     return dest
 
 
@@ -67,6 +78,41 @@ def leftovers(cache: Path) -> list[str]:
     return sorted(p.name for p in cache.iterdir() if p.name.startswith(".") and p.suffix in (".tmp", ".old"))
 
 
+def reaches(tmp_path: Path, cache: Path, kind: str) -> str:
+    """Runs the installed launcher as Codex does and returns what it reached: the headers launcher's versioned
+    helper prints its version, and the two-servers launcher's bridge is the path fake uv was given."""
+    _, installed = LAUNCHERS[kind]
+    launcher = str(cache / f"{installed}.cmd")
+    if kind == "headers":
+        ran = subprocess.run(
+            ["cmd.exe", "/d", "/c", launcher], env=from_pwsh(), capture_output=True, text=True, timeout=120
+        )
+        assert ran.returncode == 0, ran.stdout + ran.stderr
+        return ran.stdout.strip()
+    fake = tmp_path / "fakebin"
+    fake.mkdir(exist_ok=True)
+    record = fake / "record.json"
+    (fake / "uv_record.py").write_text(f"import json, sys\njson.dump(sys.argv[1:], open(r'{record}', 'w'))\n")
+    (fake / "uv.cmd").write_text(f'@echo off\r\n"{sys.executable}" "%~dp0uv_record.py" %*\r\n')
+    ran = subprocess.run(
+        ["cmd.exe", "/d", "/c", launcher],
+        env=codex_env(fake),
+        capture_output=True,
+        text=True,
+        timeout=120,
+        stdin=subprocess.DEVNULL,
+    )
+    assert ran.returncode == 0 and record.exists(), ran.stdout + ran.stderr
+    return str(json.loads(record.read_text()))
+
+
+def newest(cache: Path, kind: str) -> str:
+    """What a working launcher reaches here: version 0.10.0's helper or bridge, the newest in the cache."""
+    if kind == "headers":
+        return "versioned helper 0.10.0"
+    return str(["run", "--script", str(cache / "switchboard/0.10.0/bin/two-servers.py")])
+
+
 @pytest.mark.parametrize("kind", LAUNCHERS)
 def test_a_second_install_replaces_the_first(tmp_path: Path, kind: str) -> None:
     """Install from version 0.9.0, then from 0.10.0: the installed pair must be 0.10.0's, byte for byte, with
@@ -82,6 +128,8 @@ def test_a_second_install_replaces_the_first(tmp_path: Path, kind: str) -> None:
     assert (cache / f"{installed}.cmd").read_bytes() == (b / f"bin/{stem}.cmd").read_bytes()
     assert (cache / f"{installed}.ps1").read_bytes() == (b / f"bin/windows/{stem}.ps1").read_bytes()
     assert leftovers(cache) == []
+    own(home)  # the copies --install made
+    assert reaches(tmp_path, cache, kind) == newest(cache, kind)
 
 
 @pytest.mark.parametrize("kind", LAUNCHERS)
@@ -104,13 +152,29 @@ def test_an_install_that_fails_part_way_leaves_the_old_launcher_working(tmp_path
     assert failed.returncode != 0 and "could not install launcher" in failed.stderr, failed.stderr
     assert {n: (cache / n).read_bytes() for n in before} == before
     assert leftovers(cache) == []
-    # the old pair still runs: its .cmd starts the old .ps1, which must still find the cache
-    ran = subprocess.run(
-        ["cmd.exe", "/d", "/c", str(cache / f"{installed}.cmd")],
-        env=from_pwsh(),
-        capture_output=True,
-        text=True,
-        timeout=120,
-        stdin=subprocess.DEVNULL,
-    )
-    assert "Traceback" not in ran.stderr and "could not install" not in ran.stderr, ran.stderr
+    # the old pair still runs: its .cmd starts the old .ps1, which reaches the newest helper or bridge
+    own(home)
+    assert reaches(tmp_path, cache, kind) == newest(cache, kind)
+
+
+@pytest.mark.parametrize("kind", LAUNCHERS)
+def test_an_install_onto_a_launcher_in_use_puts_back_what_it_moved(tmp_path: Path, kind: str) -> None:
+    """Codex holds the installed .cmd open while it runs (opened here without delete sharing, as cmd.exe
+    does), so the second install moves the new .ps1 into place and then can't replace the .cmd. It must put
+    the old .ps1 back, leave the .cmd it never changed, say the old launcher is unchanged, and leave no
+    temporary file. Fails if the .ps1 is left new beside the old .cmd (a copy straight onto each
+    destination, or no rollback), or if the rollback tries to restore the .cmd it never changed, fails on the
+    open file and reports the old launcher lost."""
+    stem, installed = LAUNCHERS[kind]
+    home, cache, a, b = setup(tmp_path, stem)
+    assert install(home, a, stem).returncode == 0
+    own(home)
+    before = {n: (cache / n).read_bytes() for n in (f"{installed}.cmd", f"{installed}.ps1")}
+    with open(cache / f"{installed}.cmd", "rb"):
+        failed = install(home, b, stem)
+    assert failed.returncode != 0, failed.stdout + failed.stderr
+    assert "the old launcher is unchanged" in failed.stderr, failed.stderr
+    assert {n: (cache / n).read_bytes() for n in before} == before
+    assert leftovers(cache) == []
+    own(home)
+    assert reaches(tmp_path, cache, kind) == newest(cache, kind)

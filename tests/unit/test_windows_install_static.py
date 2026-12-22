@@ -1,8 +1,10 @@
-"""The Windows launchers' --install never writes onto a launcher in use (§49.11, #1219), checked on every platform.
+"""The Windows launchers' --install never writes onto a launcher in use (§49.11, #1219), checked on every
+platform.
 
 Codex may start a launcher while --install runs, and cmd.exe reads a batch file as it goes, so a copy straight
 onto the destination can be read half written. The POSIX launchers write a temporary file and rename it; the
-two PowerShell launchers must do the same. The Windows job runs the real thing (tests/windows/test_install.py)."""
+two PowerShell launchers must do the same. The Windows job runs the real thing
+(tests/windows/test_install.py)."""
 
 from __future__ import annotations
 
@@ -39,6 +41,7 @@ def test_install_moves_checked_temporary_copies_into_place(path: Path) -> None:
 @pytest.mark.parametrize("path", LAUNCHERS, ids=lambda p: p.name)
 def test_the_refusals_say_an_elevated_install_is_the_cause(path: Path) -> None:
     """Fails if the 'must be owned by you' and 'unsafe destination' errors stop naming the elevated
-    PowerShell: copies an administrator's --install makes belong to Administrators, which the check refuses."""
+    PowerShell: copies an administrator's --install makes belong to Administrators, which the check
+    refuses."""
     text = code(path)
     assert text.count("elevated") >= 2 and "normal PowerShell" in text

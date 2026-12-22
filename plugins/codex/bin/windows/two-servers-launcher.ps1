@@ -53,15 +53,18 @@ try {
             if ((Test-Path -LiteralPath $pair[1]) -and -not (Safe $pair[1])) { Fail 'unsafe launcher destination (an --install from an elevated PowerShell makes copies owned by Administrators: remove them and run --install again from a normal PowerShell)' }
         }
         # Copy, then rename (#1219), as the POSIX launcher does: never write onto a launcher Codex may be reading.
-        # Both copies are made beside their destinations and checked first; then each is moved into place, and a
-        # failure removes the copies and puts the old pair back.
-        $temps = @(); $saved = @{}; $moved = @()
+        # Both copies are made beside their destinations and checked, and each old file is saved; then each copy
+        # is moved into place. A failure puts the old files back, the last move first, and skips a file the failed
+        # move never changed (a .cmd a running Codex holds open). A file it cannot put back or remove is kept, the
+        # pair may then be mixed, and the error names what was left.
+        function Same([string]$a, [string]$b) { [Convert]::ToBase64String([IO.File]::ReadAllBytes($a)) -ceq [Convert]::ToBase64String([IO.File]::ReadAllBytes($b)) }
+        $temps = @(); $saved = @{}; $attempted = @()
         try {
             foreach ($pair in $pairs) {
                 $tmp = Join-Path $cache ('.' + (Split-Path -Leaf $pair[1]) + '.' + [Guid]::NewGuid().ToString('N') + '.tmp')
                 $temps += $tmp
                 [IO.File]::Copy($pair[0], $tmp, $false)
-                if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($tmp)) -cne [Convert]::ToBase64String([IO.File]::ReadAllBytes($pair[0]))) { throw 'the copy differs from its source' }
+                if (-not (Same $tmp $pair[0])) { throw 'the copy differs from its source' }
             }
             foreach ($pair in $pairs) {
                 if (Test-Path -LiteralPath $pair[1]) {
@@ -72,12 +75,26 @@ try {
                 }
             }
             for ($i = 0; $i -lt $pairs.Count; $i++) {
+                $attempted += $pairs[$i][1]  # before the move: a move that fails part way may have changed it
                 Move-Item -LiteralPath $temps[$i] -Destination $pairs[$i][1] -Force
-                $moved += $pairs[$i][1]
             }
         } catch {
-            foreach ($dest in $moved) { if ($saved.ContainsKey($dest)) { try { Move-Item -LiteralPath $saved[$dest] -Destination $dest -Force } catch { } } else { Remove-Item -LiteralPath $dest -Force -ErrorAction SilentlyContinue } }
-            foreach ($file in $temps) { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
+            $left = @()
+            for ($i = $attempted.Count - 1; $i -ge 0; $i--) {
+                $dest = $attempted[$i]
+                try {
+                    if ($saved.ContainsKey($dest)) {
+                        if (-not ((Test-Path -LiteralPath $dest) -and (Same $dest $saved[$dest]))) { Move-Item -LiteralPath $saved[$dest] -Destination $dest -Force }
+                    } elseif (Test-Path -LiteralPath $dest) {
+                        Remove-Item -LiteralPath $dest -Force
+                    }
+                } catch { $left += $(if ($saved.ContainsKey($dest)) { $saved[$dest] } else { $dest }) }
+            }
+            foreach ($file in $temps) { if ($left -notcontains $file) { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue } }
+            if ($left.Count -gt 0) { Fail ('could not install launcher, and could not put the old one back; left as they are: ' + ($left -join ', ') + '. Close Codex and run --install again') }
+            Fail 'could not install launcher; the old launcher is unchanged'
+        }
+        foreach ($file in $temps) { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
             Fail 'could not install launcher; the old launcher is unchanged'
         }
         foreach ($file in $temps) { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
