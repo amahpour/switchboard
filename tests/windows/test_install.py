@@ -178,3 +178,55 @@ def test_an_install_onto_a_launcher_in_use_puts_back_what_it_moved(tmp_path: Pat
     assert leftovers(cache) == []
     own(home)
     assert reaches(tmp_path, cache, kind) == newest(cache, kind)
+
+
+# Runs a launcher's --install with Move-Item shadowed by a function in the caller's scope, which the
+# launcher's own Move-Item calls resolve to (a function outranks a cmdlet): the first move is real, every
+# later one is refused. The launcher itself is unchanged.
+REFUSING_RUNNER = r"""
+$ErrorActionPreference = 'Stop'
+$script:moves = 0
+function Move-Item {
+    param([string]$LiteralPath, [string]$Destination, [switch]$Force)
+    $script:moves++
+    if ($script:moves -gt 1) { throw "refused by the test: $Destination" }
+    Microsoft.PowerShell.Management\Move-Item -LiteralPath $LiteralPath -Destination $Destination -Force:$Force
+}
+& $args[0] --install
+exit $LASTEXITCODE
+"""
+
+
+@pytest.mark.parametrize("kind", LAUNCHERS)
+def test_an_install_whose_restore_is_refused_keeps_the_saved_copy_and_names_it(
+    tmp_path: Path, kind: str
+) -> None:
+    """The second install moves the new .ps1 into place, the .cmd's move is refused, and so is putting the old
+    .ps1 back. The pair is now mixed, so the install must not say the old launcher is unchanged: it must exit
+    1, name the saved copy it kept, and that copy must hold the old .ps1's bytes. Fails if a refused restore
+    is swallowed and its saved copy deleted with the other temporaries (the old launcher then lost), or if
+    the error claims nothing changed."""
+    stem, installed = LAUNCHERS[kind]
+    home, cache, a, b = setup(tmp_path, stem)
+    assert install(home, a, stem).returncode == 0
+    own(home)
+    old_ps1 = (cache / f"{installed}.ps1").read_bytes()
+    old_cmd = (cache / f"{installed}.cmd").read_bytes()
+    runner = tmp_path / "refusing-runner.ps1"
+    runner.write_text(REFUSING_RUNNER)
+    failed = subprocess.run(
+        [*POWERSHELL, str(runner), str(b / "bin/windows" / f"{stem}.ps1")],
+        env=from_pwsh(),
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert failed.returncode == 1, failed.stdout + failed.stderr
+    assert "could not put the old one back" in failed.stderr, failed.stderr
+    assert "the old launcher is unchanged" not in failed.stderr, failed.stderr
+    kept = leftovers(cache)
+    assert len(kept) == 1 and kept[0].startswith(f".{installed}.ps1.") and kept[0].endswith(".old"), kept
+    assert kept[0] in failed.stderr, failed.stderr
+    assert (cache / kept[0]).read_bytes() == old_ps1
+    assert (cache / f"{installed}.cmd").read_bytes() == old_cmd
+    assert (cache / f"{installed}.ps1").read_bytes() == (b / f"bin/windows/{stem}.ps1").read_bytes()
