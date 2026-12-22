@@ -190,7 +190,8 @@ function Move-Item {
     param([string]$LiteralPath, [string]$Destination, [switch]$Force)
     $script:moves++
     if ($script:moves -gt 1) { throw "refused by the test: $Destination" }
-    Microsoft.PowerShell.Management\Move-Item -LiteralPath $LiteralPath -Destination $Destination -Force:$Force
+    Microsoft.PowerShell.Management\Move-Item -LiteralPath $LiteralPath `
+        -Destination $Destination -Force:$Force
 }
 & $args[0] --install
 exit $LASTEXITCODE
