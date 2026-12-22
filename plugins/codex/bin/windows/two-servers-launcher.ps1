@@ -45,7 +45,7 @@ try {
         $p = Split-Path -Parent $p
         if (-not $p) { Fail 'invalid cache path' }
     }
-    if (-not (Safe $PSCommandPath)) { Fail 'unsafe launcher' }
+    if (-not (Safe $PSCommandPath)) { Fail 'unsafe launcher: it must be owned by you, without links or shared write access. If --install was run from an elevated (administrator) PowerShell, its copies belong to Administrators: remove them and run --install again from a normal PowerShell' }
     if ($install) {
         $pairs = @(@($PSCommandPath, (Join-Path $cache 'codex-two-servers.ps1')), @((Join-Path (Split-Path -Parent $dir) 'two-servers-launcher.cmd'), (Join-Path $cache 'codex-two-servers.cmd')))
         foreach ($pair in $pairs) {
@@ -92,9 +92,6 @@ try {
             }
             foreach ($file in $temps) { if ($left -notcontains $file) { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue } }
             if ($left.Count -gt 0) { Fail ('could not install launcher, and could not put the old one back; left as they are: ' + ($left -join ', ') + '. Close Codex and run --install again') }
-            Fail 'could not install launcher; the old launcher is unchanged'
-        }
-        foreach ($file in $temps) { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
             Fail 'could not install launcher; the old launcher is unchanged'
         }
         foreach ($file in $temps) { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
