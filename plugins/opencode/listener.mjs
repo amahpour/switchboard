@@ -127,7 +127,7 @@ export async function listen({url, token, sessionID, ctx, signal, canWake, versi
       backoff = 1000;
       unreachableSince = null;
       await pause(1000, signal);
-    } else if (!response || [429, 500, 502, 503, 504].includes(response.status)) {
+    } else if (!response || [429, 500, 502, 503, 504, 520, 521, 522, 523, 524].includes(response.status)) {
       await response?.body?.cancel();
       if (!await retry(began, Boolean(response))) return;
     } else {

@@ -1485,12 +1485,13 @@ def test_an_unattended_claude_print_session_does_not_start_a_listener(event: str
 
 
 @pytest.mark.usefixtures("impl")
-def test_the_listener_rides_out_a_server_that_is_away_and_says_which_round_it_is() -> None:
+@pytest.mark.parametrize("status", [503, 520, 521, 522, 523, 524])
+def test_the_listener_rides_out_a_server_that_is_away_and_says_which_round_it_is(status: int) -> None:
     """A server restarting, or a proxy that cut a long wait, answers 5xx (or nothing): the listener
     tries again, then wakes on the message that comes. Its first round is the session's Stop, and
     every later one says so (``X-Switchboard-Again: 1``). Fails if a 5xx ends the listener, or a
     later round passes for a new Stop."""
-    stub = Stub([(503, "restarting"), (408, ""), (200, "the message")])
+    stub = Stub([(status, "restarting"), (408, ""), (200, "the message")])
     try:
         r = run_listen(None, "sbat_" + "x" * 43, SESSION_1, url=stub.url, round_s=10)
     finally:

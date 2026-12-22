@@ -111,7 +111,7 @@ def test_stop_retries_a_restart_within_the_original_park(
     assert all(timeout > wait for wait, timeout in requests)
 
 
-@pytest.mark.parametrize("status", [0, 504])
+@pytest.mark.parametrize("status", [0, 504, 520, 521, 522, 523, 524])
 def test_stop_retries_repeated_proxy_cuts(monkeypatch: Any, capsys: Any, status: int) -> None:
     """Four 60-second proxy cuts leave time for a wake in the same Cursor Stop."""
     spec = importlib.util.spec_from_file_location("cursor_hook", PLUGIN / "lib" / "hook.py")
