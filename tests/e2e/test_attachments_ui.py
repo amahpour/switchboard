@@ -245,6 +245,24 @@ def test_pasted_file_that_is_not_a_picture_is_left_alone(ui: UI, hosted: tuple[I
     assert uploads == []
 
 
+def test_a_file_with_a_bar_in_its_name_shows_its_card(ui: UI, hosted: tuple[InProcBroker, str]) -> None:
+    """The artifact line separates its fields with " | ". A name that holds one still gets a card
+    whose link downloads the file (#1227). Fails if the name goes into the line as it is: the
+    message is then plain text with no link."""
+    b, _cookie = hosted
+    page = open_room(ui, hosted)
+    cards = page.locator("#log .md-artifact")
+    before = cards.count()
+    page.locator("#attach-file").set_input_files(
+        {"name": "before | after.txt", "mimeType": "text/plain", "buffer": b"both"}
+    )
+    expect(cards).to_have_count(before + 1)
+    expect(cards.nth(before).locator(".md-artifact-name")).to_have_text("before - after.txt")
+    href = cards.nth(before).locator("a.md-file").get_attribute("href")
+    assert href
+    assert page.request.get(b.state.web_origin.origin + href).body() == b"both"
+
+
 def test_files_settings_take_no_input_until_the_saved_value_arrives(
     ui: UI, hosted: tuple[InProcBroker, str]
 ) -> None:

@@ -80,9 +80,10 @@ def content_disposition(name: str) -> str:
 
 
 def clean_name(raw: str) -> str:
-    """A file's display name: the last path segment, no controls, at most 200 characters."""
+    """A file's display name: the last path segment, no controls, at most 200 characters. A ``|``
+    becomes ``-``: the artifact line that names the file separates its fields with one (#1227)."""
     name = str(raw).replace("\\", "/").rsplit("/", 1)[-1]
-    name = "".join(ch for ch in name if ch >= " " and ch != "\x7f")
+    name = "".join(ch for ch in name if ch >= " " and ch != "\x7f").replace("|", "-")
     name = name.strip()[:NAME_MAX]
     return name or "file"
 
