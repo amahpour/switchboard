@@ -2144,6 +2144,82 @@ def test_a_long_mention_popover_scrolls_and_keeps_every_row_whole(ui: UI, phone:
     assert [r["id"] for r in look["rows"] if r["text"] > r["bottom"] + 0.5] == [], look
 
 
+def _walk_popover(page: Page, selector: str) -> None:
+    """Check every selection, including both wraps. A row too tall to fit must start in view."""
+    options = page.locator(f"{selector} [role=option]")
+    expect(options.first).to_have_attribute("aria-selected", "true")
+    count = options.count()
+    assert count > 1
+    failures = []
+    for key, step in (("ArrowDown", 1), ("ArrowUp", -1)):
+        for i in range(1, count + 1):
+            index = i * step % count
+            page.keyboard.press(key)
+            expect(options.nth(index)).to_have_attribute("aria-selected", "true")
+            row = page.evaluate(
+                """selector => {
+                  const list = document.querySelector(selector);
+                  const selected = list.querySelector('[aria-selected=true]');
+                  const rect = selected.getBoundingClientRect();
+                  const top = list.getBoundingClientRect().top + list.clientTop;
+                  const heads = [...list.querySelectorAll('.pal-head')].map(h => h.getBoundingClientRect());
+                  return {
+                    id: selected.id, top: rect.top, bottom: rect.bottom, scroll: list.scrollTop,
+                    head: Math.max(...heads.filter(h => h.top <= top + 0.5).map(h => h.bottom)),
+                    foot: list.querySelector('.pal-foot').getBoundingClientRect().top,
+                  };
+                }""",
+                selector,
+            )
+            top, bottom, head, foot = row["top"], row["bottom"], row["head"], row["foot"]
+            fits = bottom - top <= foot - head
+            if (
+                top < head - 0.5
+                or top >= foot
+                or (fits and bottom > foot + 0.5)
+                or (index == 0 and row["scroll"])
+            ):
+                failures.append(
+                    f"{key} {row['id']}: row {top:g}..{bottom:g}, visible {head:g}..{foot:g}, "
+                    f"scroll {row['scroll']}"
+                )
+    if failures:
+        pytest.fail("\n".join(failures))
+
+
+@pytest.mark.parametrize("size", SIZES)
+@pytest.mark.parametrize("phone", [False, True], ids=["desktop", "phone"])
+def test_mention_arrows_keep_the_selection_clear_of_both_headers_and_footer(
+    ui: UI, phone: bool, size: str
+) -> None:
+    """#1238: nearest scrolling hid names under the sticky bars, including on the way back from People."""
+    room = f"e2e-list-arrows-{size}-{'phone' if phone else 'desktop'}"
+    names = tuple(f"agent-with-a-long-name-{i}" for i in range(1, 9))
+    ui.world.create_room(f"#{room}")
+    ui.world.add_agents(f"#{room}", names)
+    ui.world.set_approval_modes(f"#{room}", {n: "bypass" for n in names})
+    page = ui.open(room=room, **(PHONE if phone else {}))
+    page.evaluate("s => { document.documentElement.dataset.textSize = s; }", size)
+    # Give the desktop broker's page a hosted broker's people frame. Alice can mention bob.
+    broker = ui.world.broker
+    broker.on_loop(lambda: broker.state.hub.publish("people", None, {"people": ["alice", "bob"]}))
+    page.locator("#input").fill("@")
+    expect(page.locator("#mentions .m-warn")).to_have_count(len(names))
+    expect(page.locator("#mentions .pal-head")).to_have_count(2)
+    expect(page.locator("#men-bob")).to_be_attached()
+    _walk_popover(page, "#mentions")
+
+
+@pytest.mark.parametrize("size", SIZES)
+@pytest.mark.parametrize("phone", [False, True], ids=["desktop", "phone"])
+def test_palette_arrows_keep_the_selection_clear_of_header_and_footer(ui: UI, phone: bool, size: str) -> None:
+    """#1238: the selected command grows to show its usage and detail, sometimes taller than the gap."""
+    page = ui.open(**(PHONE if phone else {}))
+    page.evaluate("s => { document.documentElement.dataset.textSize = s; }", size)
+    page.locator("#input").fill("/")
+    _walk_popover(page, "#palette")
+
+
 def test_mention_popover_fills_when_members_frame_arrives_after_typing(ui: UI) -> None:
     """#505: hold the room's real members frame, type @, then release it without typing again."""
     room = "e2e-late-mention-members"

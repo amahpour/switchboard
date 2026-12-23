@@ -4267,7 +4267,19 @@
     const cur = p.items[p.sel];
     if (p.kind === 'palette') popHint('Enter runs the highlighted command', true);
     else popHint(cur ? 'Tab or Enter picks ' + cur.name : 'No agent matches', false);
-    if (selected && typeof selected.scrollIntoView === 'function') selected.scrollIntoView({ block: 'nearest' });
+    // scrollIntoView counts the space behind the sticky bars. Both can wrap, and the
+    // People header sticks over the Agents header only once we reach the people (#1238).
+    if (!selected || typeof box.querySelectorAll !== 'function') return;
+    if (p.sel === 0) { box.scrollTop = 0; return; }
+    const [first, people] = box.querySelectorAll('.pal-head');
+    const head = first.getBoundingClientRect();
+    let top = head.bottom;
+    if (cur.person && people) top = Math.max(top, head.top + people.getBoundingClientRect().height);
+    const bottom = box.lastChild.getBoundingClientRect().top;
+    const row = selected.getBoundingClientRect();
+    // If the row cannot fit (e.g. a command with its detail open), show its start.
+    if (row.top < top || row.height > bottom - top) box.scrollTop += row.top - top;
+    else if (row.bottom > bottom) box.scrollTop += row.bottom - bottom;
   }
 
   function bindOption(o, i) {
