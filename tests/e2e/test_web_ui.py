@@ -2113,6 +2113,37 @@ def test_mention_popover_matches_any_part_of_a_name(ui: UI) -> None:
     box.fill("")  # nothing is sent
 
 
+@pytest.mark.parametrize("phone", [False, True], ids=["desktop", "phone"])
+def test_a_long_mention_popover_scrolls_and_keeps_every_row_whole(ui: UI, phone: bool) -> None:
+    """#1235: with more members than the @ popover has room for, it scrolls and each row stays as tall as
+    what it says. Fails if the rows shrink to fit instead: the second line of a row ("Approvals off: acts
+    without asking") then lies over the next agent's name."""
+    room = f"e2e-long-mentions-{'phone' if phone else 'desktop'}"
+    names = tuple(f"agent-with-a-long-name-{i}" for i in range(1, 9))  # wraps on a phone
+    ui.world.create_room(f"#{room}")
+    ui.world.add_agents(f"#{room}", names)
+    ui.world.set_approval_modes(f"#{room}", {n: "bypass" for n in names})
+    page = ui.open(room=room, **(PHONE if phone else {}))
+    page.locator("#input").focus()
+    page.keyboard.type("@agent")
+    expect(page.locator("#mentions [role=option] .m-warn")).to_have_count(len(names))
+    look = page.evaluate(
+        """() => {
+          const list = document.getElementById('mentions');
+          return {
+            scrolls: list.scrollHeight > list.clientHeight,
+            rows: [...list.querySelectorAll('[role=option]')].map(o => ({
+              id: o.id,
+              bottom: o.getBoundingClientRect().bottom,
+              text: o.querySelector('.m-main').getBoundingClientRect().bottom,
+            })),
+          };
+        }"""
+    )
+    assert look["scrolls"] and len(look["rows"]) == len(names), look
+    assert [r["id"] for r in look["rows"] if r["text"] > r["bottom"] + 0.5] == [], look
+
+
 def test_mention_popover_fills_when_members_frame_arrives_after_typing(ui: UI) -> None:
     """#505: hold the room's real members frame, type @, then release it without typing again."""
     room = "e2e-late-mention-members"
