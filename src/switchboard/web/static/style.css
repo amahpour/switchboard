@@ -1817,7 +1817,9 @@ button.nick:hover { text-decoration: underline; text-underline-offset: 2px; }
 .pal-detail { grid-column: 1 / -1; font-size: var(--fs-sm); color: var(--muted-2); }
 
 /* A mention option: avatar | name, host, status, warning | tier. */
-.pal-item.mention-opt { grid-template-columns: 28px minmax(0, 1fr) auto; column-gap: 10px; row-gap: 2px; align-items: start; }
+/* flex: none, since the options sit right in the .palette column: a long list scrolls, and never shrinks a row
+   to its min-height with its warning line over the next name (#1235) */
+.pal-item.mention-opt { flex: none; grid-template-columns: 28px minmax(0, 1fr) auto; column-gap: 10px; row-gap: 2px; align-items: start; }
 .mention-opt > .avatar { grid-column: 1; grid-row: 1 / span 3; width: 28px; height: 28px; border-radius: 7px; font-size: calc(10.5px * var(--text-scale)); }
 .mention-opt > .avatar.human { border-radius: 50%; }
 .mention-opt > .tier { grid-column: 3; grid-row: 1; }
