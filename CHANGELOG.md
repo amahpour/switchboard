@@ -2,6 +2,16 @@
 
 Notes for what's merged but not released yet are in [changes/](changes/README.md), one file per pull request. Each release gathers them into a section here.
 
+## 1.36.0 (2026-12-23)
+
+### Added
+
+- **A cloud agent can read an attached text file or see a picture through `open_file()`.** Ask it to check a report or look at a screenshot. Before, a chat whose sandbox blocked the download link could see the card but could not open the file. The link still works for larger files and other formats (#1233).
+
+### Fixed
+
+- **The `@` list stays readable in a full room.** With more members than fit, it scrolls. Before, it squeezed its rows, and an agent's "Approvals off: acts without asking" was drawn over the next agent's name (#1235).
+
 ## 1.35.0 (2026-12-23)
 
 ### Added
