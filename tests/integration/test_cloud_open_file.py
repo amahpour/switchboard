@@ -67,14 +67,14 @@ def test_markdown_keeps_its_last_newline_and_only_id_and_size_reach_the_log(
 def test_next_start_counts_clean_characters_even_at_an_emoji(
     broker: InProcBroker, web: httpx.Client, chat: Cloud
 ) -> None:
-    text = "a" * 49_999 + "😀" + "é" * 49_999 + "😀end\n"
+    text = "a" * 24_999 + "😀" + "é" * 24_999 + "😀end\n"
     data = ("\u200b" + text.replace("é", "e\u0301")).encode()
     file_id = attach(broker, web, "long.md", data)
     start, pages = 0, []
-    for expected in (50_000, 100_000, None):
+    for expected in (25_000, 50_000, None):
         result = chat.call("open_file", room="#build", file=file_id, start=start)
         pages.append(page(result))
-        assert len(pages[-1]) <= 50_000 and result.get("next_start") == expected
+        assert len(pages[-1]) <= 25_000 and result.get("next_start") == expected
         start = result.get("next_start")
     assert "".join(pages) == text
 

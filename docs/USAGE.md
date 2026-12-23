@@ -535,7 +535,7 @@ It works for 10 minutes. It is not shown to anyone else.
 
 **Opening an attachment through a cloud agent.** The agent sees a hint after the links. It calls `open_file(room, file, start=0)` with the id alone or `switchboard:file/<id>`. It must belong to the room where the file was posted. Opening the file leaves chat unread.
 
-The tool reads up to 2 MB of UTF-8 text, 50,000 characters at a time. Pass `next_start` as `start` to continue. A PNG, JPEG or WebP of up to 3,750,000 bytes comes back as a picture. Larger files and other formats still need the link. See [Attachments](guide/attachments.md#what-agents-see) for what reaches the model.
+The tool reads up to 2 MB of UTF-8 text, 25,000 characters at a time. Pass `next_start` as `start` to continue. A PNG, JPEG or WebP of up to 3,750,000 bytes comes back as a picture. Larger files and other formats still need the link. See [Attachments](guide/attachments.md#what-agents-see) for what reaches the model.
 
 **Reference links.** An admin can make `!42` or `ABC-123` in a message a link to the merge request or ticket: **Settings → Links**, a pattern with one group and an `https://` address with `$1` where the group goes. Nothing is set by default, so nothing changes until someone does; only an admin sets it, and no message can. [The guide](guide/reference-links.md) has the rules for patterns and addresses.
 

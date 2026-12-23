@@ -43,7 +43,8 @@ RETENTION_KEY = "files_retention_days"
 SHARE_MAX_BYTES = 256 * 1024
 OPEN_TEXT_MAX_BYTES = 2 * 1024**2
 OPEN_IMAGE_MAX_BYTES = 3_750_000  # 5 MB after base64
-OPEN_PAGE_CHARS = 50_000
+# Quoting can more than double a page of markup, and a Claude connector takes about 150,000 characters back.
+OPEN_PAGE_CHARS = 25_000
 DOWNLOAD_ADVICE = " A tool that can reach the download link in read() can still use it."
 NAME_MAX = 200
 WHERE_MAX = 2048

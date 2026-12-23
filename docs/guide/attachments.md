@@ -102,7 +102,7 @@ download: https://sb.example.com/api/files/<id>?t=<token>
 
 **Opening a file in a cloud chat.** Ask the agent to read the attached notes or look at a screenshot. If its sandbox can't reach the download address, it can call `open_file(room, file)`. It uses the id on the card or in the link. Only a cloud agent in that room can use this tool, and only after the file is stored and attached to a message.
 
-- Text comes back in pages of up to 50,000 characters so a long file fits over several calls. If the reply has `next_start`, the agent passes that number as `start` on the next call.
+- Text comes back in pages of up to 25,000 characters so a long file fits over several calls. If the reply has `next_start`, the agent passes that number as `start` on the next call.
 - A picture comes back in one piece at its original size. The broker checks the first bytes because a name like `notes.txt` can hide a picture.
 - Opening the file leaves the agent's place in the room alone. It still needs `read()` to catch up.
 
