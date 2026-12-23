@@ -299,6 +299,7 @@ class Engine:
         b: Batch,
         fit: envelope.Fit,
         room: Room,
+        p: Participant,
         m: Membership,
         *,
         peer_inline: bool,
@@ -324,7 +325,7 @@ class Engine:
         # a stored file named by one of these messages: a short-lived link for this agent only,
         # added beside the text, never written into the message (§53)
         if self.attachments is not None and fit.items:
-            notes = self.attachments.download_notes(fit.items, m.id)
+            notes = self.attachments.download_notes(fit.items, m.id, p.harness)
             if notes:
                 text += "\n" + notes
         # a listening agent with call lines: whether it alone may answer a general question (§52.1)
@@ -606,7 +607,7 @@ class Engine:
         if rel.kind != "pull":  # announced items pulled back (§24) use no peer batch
             self._mark_peer(b, p, items)
         self.store.mark_posted(b.id)
-        text = self._render(b, fit, room, m, peer_inline=True, item_limit=None)
+        text = self._render(b, fit, room, p, m, peer_inline=True, item_limit=None)
         sink.batch_id = b.id
         if sink.meta.get("background"):
             self.background_waits.add(b.id)
@@ -662,7 +663,7 @@ class Engine:
         )
         self._mark_peer(b, p, items)
         self.store.mark_posted(b.id)
-        text = self._render(b, fit, room, m, peer_inline=inline)
+        text = self._render(b, fit, room, p, m, peer_inline=inline)
         ack = self._continue(b, p)
         sink.batch_id = b.id
         out: list[Action] = [
@@ -1035,7 +1036,7 @@ class Engine:
             m.id, path=path, kind="pull", items=envelope.inline_flags(items, True, fit.partial)
         )
         self.store.mark_posted(b.id)
-        text = self._render(b, fit, room, m, peer_inline=True, item_limit=None, more=more)
+        text = self._render(b, fit, room, p, m, peer_inline=True, item_limit=None, more=more)
         # the messages just returned are the result; what else is still open follows them (#542).
         # A say()'s unread and a history page (before_id) stay as they were.
         if path == "read" and before_id is None:
@@ -1804,7 +1805,7 @@ class Engine:
             self._mark_peer(b, p, items)
             self.store.mark_posted(b.id)
             ack = self._continue(b, p)
-            text = self._render(b, fit, room, m, peer_inline=inline)
+            text = self._render(b, fit, room, p, m, peer_inline=inline)
             self._event(
                 "offer",
                 room_id=room.id,
@@ -1963,7 +1964,7 @@ class Engine:
         self.store.mark_posted(b.id)
         ack = secrets.token_hex(16)
         self.hook_acks[b.id] = (ack, self.now() + self.d.hook_ack_s)
-        text = self._render(b, fit, room, m, peer_inline=inline)
+        text = self._render(b, fit, room, p, m, peer_inline=inline)
         self._event(
             "offer",
             room_id=room.id,

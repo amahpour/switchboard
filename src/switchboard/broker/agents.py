@@ -41,7 +41,15 @@ from switchboard.broker.restarts import RESTART_MESSAGE
 from switchboard.broker.service import MAX_MESSAGE_ID, ServiceError, when_text
 from switchboard.delivery import rules
 from switchboard.envelope import TOKEN_RE, clean, first_line, sanitize
-from switchboard.files import TextShare, prepare_text, with_card, with_share_line
+from switchboard.files import (
+    FILE_ID_RE,
+    FILE_REF_RE,
+    TextShare,
+    open_stored,
+    prepare_text,
+    with_card,
+    with_share_line,
+)
 from switchboard.models import (
     NAME_REUSE_S,
     REPORT_ONLY_EVENTS,
@@ -1032,7 +1040,7 @@ class AgentService:
         files = self.state.attachments
         if "attachment" in params:
             if p.harness != cloud_agents.HARNESS:
-                raise ServiceError("forbidden", cloud_agents.NO_SHARE)
+                raise ServiceError("forbidden", cloud_agents.CLOUD_ONLY["share"])
             if files is None:
                 raise ServiceError("bad_request", "this broker keeps no files")
             try:
@@ -1351,6 +1359,36 @@ class AgentService:
             self.state.hosted_calls.speak(room.id, msg.text, membership_id=m.id, answering=answering)
         return msg
 
+    async def open_file(self, conn: "HttpConn", params: dict[str, Any]) -> dict[str, Any]:
+        # Even an earlier read() must stay unconfirmed. Opening a file is only a view (§53).
+        p, _m, room = self._member(conn, params, next_call=False)
+        if p.harness != cloud_agents.HARNESS:
+            raise ServiceError("forbidden", cloud_agents.CLOUD_ONLY["open_file"])
+        file_id = params.get("file")
+        if isinstance(file_id, str) and (ref := FILE_REF_RE.fullmatch(file_id)):
+            file_id = ref[1]
+        if not isinstance(file_id, str) or not FILE_ID_RE.fullmatch(file_id):
+            raise ServiceError("bad_request", "use the file id or switchboard:file/<id>")
+        start = params.get("start", 0)
+        if type(start) is not int or start < 0:
+            raise ServiceError("bad_request", "start must be a non-negative integer")
+        missing = ServiceError("not_found", "no such file in this room")
+        files = self.state.attachments
+        row = self.store.file_get(file_id)
+        if files is None or row is None or row.room_id != room.id or row.state != "stored":
+            raise missing
+        message = self.store.get_message(row.message_id) if row.message_id is not None else None
+        if message is None or message.room_id != room.id:
+            raise missing
+        try:
+            result = await asyncio.to_thread(open_stored, files.folder, row, start)
+        except OSError:
+            raise missing from None
+        except ValueError as e:
+            raise ServiceError("bad_request", str(e)) from None
+        log.info("file %s opened (%d bytes)", row.id, row.size)
+        return result
+
     def read(self, conn: "HttpConn", params: dict[str, Any]) -> dict[str, Any]:
         p, m, room = self._member(conn, params)
         around = params.get("around")
@@ -1368,7 +1406,7 @@ class AgentService:
             text = envelope.render_around(
                 room=room.name, recipient=m.screen_name, messages=msgs, around=around
             )
-            text = self._with_downloads(text, msgs, m.id)
+            text = self._with_downloads(text, msgs, m.id, p.harness)
             return {"text": text, "batch_id": None, "count": len(msgs), "more": False}
         query = params.get("query")
         if query is not None:
@@ -1387,7 +1425,7 @@ class AgentService:
             text = envelope.render_history(
                 room=room.name, recipient=m.screen_name, messages=msgs, earlier=earlier
             )
-            text = self._with_downloads(text, msgs, m.id)
+            text = self._with_downloads(text, msgs, m.id, p.harness)
             return {"text": text, "batch_id": None, "count": len(msgs), "more": earlier > 0}
         text, bid, count, more, acts = self.engine.pull(p, m, "read", limit)
         self.run(acts)
@@ -1429,14 +1467,14 @@ class AgentService:
         text = envelope.render_search(
             room=room.name, recipient=m.screen_name, messages=msgs, more=more, searchable=match is not None
         )
-        text = self._with_downloads(text, msgs, m.id)
+        text = self._with_downloads(text, msgs, m.id, p.harness)
         return {"text": text, "batch_id": None, "count": len(msgs), "more": more}
 
-    def _with_downloads(self, text: str, messages: list[Any], membership_id: int) -> str:
+    def _with_downloads(self, text: str, messages: list[Any], membership_id: int, harness: str) -> str:
         """A short-lived download link for each stored file these messages name (§53)."""
         if self.state.attachments is None or not messages:
             return text
-        notes = self.state.attachments.download_notes(messages, membership_id)
+        notes = self.state.attachments.download_notes(messages, membership_id, harness)
         return text + "\n" + notes if notes else text
 
     async def wait(self, conn: "HttpConn", params: dict[str, Any]) -> dict[str, Any]:
