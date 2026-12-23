@@ -2,6 +2,12 @@
 
 Notes for what's merged but not released yet are in [changes/](changes/README.md), one file per pull request. Each release gathers them into a section here.
 
+## 1.36.1 (2026-12-23)
+
+### Fixed
+
+- **The arrow keys keep the selected name or command in view in the `@` and `/` lists.** The header or footer could hide your selection as you moved through a long list. If a row is too tall to fit, you see its start.
+
 ## 1.36.0 (2026-12-23)
 
 ### Added
