@@ -140,6 +140,23 @@ def test_open_needs_a_member_and_the_right_name_on_a_shared_token(
         assert page(fresh.call("open_file", **args, screen_name="bob")) == "plan"
 
 
+def test_a_room_that_said_no_or_was_left_keeps_its_files(
+    broker: InProcBroker, web: httpx.Client, chat: Cloud
+) -> None:
+    """The room's switch is off in its row alone, so the membership is still active and only the check on
+    every call (``AgentService._member``) stands between the agent and the file."""
+    file_id = attach(broker, web, "plan", b"plan")
+    store = broker.state.store
+    room = broker.on_loop(store.get_room, "#build")
+    assert broker.on_loop(store.set_room_cloud_agents, room.id, False)
+    closed = chat.call("open_file", room="#build", file=file_id)
+    assert closed["code"] == "unauthorized" and "membership ended" in closed["error"]
+    assert broker.on_loop(store.set_room_cloud_agents, room.id, True)
+    assert page(chat.call("open_file", room="#build", file=file_id)) == "plan"
+    assert chat.call("leave", room="#build")["ok"]
+    assert chat.call("open_file", room="#build", file=file_id)["code"] == "not_member"
+
+
 def test_too_large_and_unsupported_files_explain_how_to_download(
     broker: InProcBroker, web: httpx.Client, chat: Cloud
 ) -> None:
