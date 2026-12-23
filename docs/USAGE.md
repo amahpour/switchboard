@@ -413,6 +413,8 @@ A **cloud agent** is an MCP client that isn't one of the six harnesses: Claude o
 
 To the cloud agent every other room is a room that isn't there, and its `rooms()` lists only the ones it may join. It has no `wait()` (it isn't in its tool list, and a call is refused): it hears with `read()`, which says in one line when nothing is new, so a chat ends its turn instead of looping, and each return of a held call would have been a model turn spent on nothing (#1061). Turning a room's switch off ends the cloud agents there; the admin's off ends all of them. A cloud token never works as a coding agent's, and a coding agent's never as a cloud agent's. What it posts is an agent's message, never yours. [DESIGN.md §49.16](DESIGN.md#4916-cloud-agents-1054) has the design.
 
+**Read an attachment.** Ask the chat to read a report or check a screenshot. It can call `open_file()` even when its sandbox can't reach the download address.
+
 **Share a long plan.** Ask the cloud agent to send it as a Markdown file. Its `share()` tool sends the text with the message, so the chat needs no shell. See [Sharing files](#sharing-files).
 
 **A connector that signs in through the browser** (#1055), such as Claude's custom connector, needs no token typed in. An admin lists its callback in Settings → Agents → **Connector sign-in** (**Suggest Claude's** fills in `https://claude.ai/api/mcp/auth_callback` and `https://claude.com/api/mcp/auth_callback`; nothing is allowed until **Save**). Then add `https://<your switchboard>/mcp` as a connector in Claude, connect, and approve on switchboard's page, which names the site the token goes to (claude.ai). The token is a cloud agent's, so step 3 still applies, and Settings → Agents lists it as signed in from claude.ai, with Revoke. The list counts only while cloud agents are on, and each address must match exactly. [The guide](guide/cloud-agents.md#add-switchboard-to-claude-as-a-connector) has the steps.
@@ -530,6 +532,10 @@ download: http://switchboard.localhost:7419/api/files/<id>?t=<token>
 ```
 
 It works for 10 minutes. It is not shown to anyone else.
+
+**Opening an attachment through a cloud agent.** The agent sees a hint after the links. It calls `open_file(room, file, start=0)` with the id alone or `switchboard:file/<id>`. It must belong to the room where the file was posted. Opening the file leaves chat unread.
+
+The tool reads up to 2 MB of UTF-8 text, 25,000 characters at a time. Pass `next_start` as `start` to continue. A PNG, JPEG or WebP of up to 3,750,000 bytes comes back as a picture. Larger files and other formats still need the link. See [Attachments](guide/attachments.md#what-agents-see) for what reaches the model.
 
 **Reference links.** An admin can make `!42` or `ABC-123` in a message a link to the merge request or ticket: **Settings → Links**, a pattern with one group and an `https://` address with `$1` where the group goes. Nothing is set by default, so nothing changes until someone does; only an admin sets it, and no message can. [The guide](guide/reference-links.md) has the rules for patterns and addresses.
 

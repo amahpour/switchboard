@@ -144,7 +144,12 @@ def sanitize(text: str, limit: int | None = ITEM_LIMIT, note: str = "") -> str:
     if limit is not None and len(t) > limit:
         more = len(t) - limit
         t = t[:limit] + (f"… ({more} more chars; {note})" if note else f"… ({more} more chars)")
-    q = json.dumps(t, ensure_ascii=False)
+    return quote_visible(t)
+
+
+def quote_visible(text: str) -> str:
+    """Quote after cutting a page, without normalizing its characters a second time."""
+    q = json.dumps(text, ensure_ascii=False)
     return q.replace("<", "\\u003c").replace(">", "\\u003e")
 
 

@@ -52,14 +52,15 @@ from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Coroutine
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Annotated, Any
 
 from fastmcp import Context
 from fastmcp.exceptions import ToolError
 from fastmcp.server.dependencies import get_http_request
 from fastmcp.server.middleware import Middleware
 from fastmcp.tools.base import ToolResult
-from mcp.types import TextContent, ToolAnnotations
+from mcp.types import ImageContent, TextContent, ToolAnnotations
+from pydantic import WithJsonSchema
 from starlette.routing import Route
 
 from switchboard import plugin_versions, store_engine
@@ -81,9 +82,11 @@ from switchboard.broker.service import ServiceError
 from switchboard.envelope import clean
 from switchboard.mcp.server import (
     CLIENT_INFO_META_KEY,
+    RO,
     RW,
     TOOL_NAMES,
     build_server,
+    dumps,
     err,
     post_message,
     request_meta,
@@ -241,6 +244,7 @@ METHODS = {
     "agent.command": "command",
     "agent.claim": "claim",
     "agent.read": "read",
+    "agent.open_file": "open_file",
     "agent.wait": "wait",
     "agent.pass": "pass_",
     "agent.away": "away",
@@ -856,11 +860,12 @@ class HttpTools:
             return {"ok": False, "error": "no agent token on this call", "code": "unauthorized"}
         if self._served() is None:
             return {"ok": False, "error": self.refused(), "code": "unsupported"}
-        if method == "agent.say" and "attachment" in params and not c.token.is_cloud:
-            return {"ok": False, "error": cloud_agents.NO_SHARE, "code": "forbidden"}
         name = METHODS.get(method)
         if name is None:
             return {"ok": False, "error": f"unknown method {method}", "code": "bad_request"}
+        tool = "share" if method == "agent.say" and "attachment" in params else name
+        if tool in cloud_agents.CLOUD_ONLY and not c.token.is_cloud:
+            return {"ok": False, "error": cloud_agents.CLOUD_ONLY[tool], "code": "forbidden"}
         if c.harness == cloud_agents.HARNESS:
             if method == "agent.join":
                 params = self._cloud_join(c, params)
@@ -1981,13 +1986,17 @@ class InputIdentity(Middleware):
             ]
         if client_info(context.fastmcp_context).get("name") == "Cursor":
             return [t for t in listed if t.name.startswith("switchboard_")]
-        return [t for t in listed if not t.name.startswith("switchboard_") and t.name != "share"]
+        return [
+            t
+            for t in listed
+            if not t.name.startswith("switchboard_") and t.name not in cloud_agents.CLOUD_ONLY
+        ]
 
     async def on_call_tool(self, context: Any, call_next: Any) -> Any:
         ctx = context.fastmcp_context
         info = client_info(ctx)
-        if context.message.name == "share" and not self._cloud():
-            return refusal(cloud_agents.NO_SHARE)
+        if context.message.name in cloud_agents.CLOUD_ONLY and not self._cloud():
+            return refusal(cloud_agents.CLOUD_ONLY[context.message.name])
         if context.message.name == "wait" and self._cloud():
             return refusal(cloud_agents.NO_WAIT)
         if self._cloud() and context.message.name != "join":
@@ -2055,6 +2064,31 @@ def install(app: "FastAPI", state: "BrokerState") -> Any:
     ) -> str:
         """Post a text file (up to 256 KB of UTF-8) with an optional note, without running curl."""
         return await post_message(tools, ctx, room, text, reply_to, since, key, attachment=(name, content))
+
+    @server.tool(annotations=RO)
+    async def open_file(
+        room: str,
+        file: str,
+        ctx: Context,
+        # Advertise an integer but let the broker refuse a string or bool before it can be coerced.
+        start: Annotated[Any, WithJsonSchema({"type": "integer", "minimum": 0})] = 0,
+    ) -> Any:
+        """Open text or a picture by id or switchboard:file/<id>. Continue with start=next_start."""
+        await tools.prime(ctx)
+        tid = tools.thread_id(ctx)
+        got = await tools.find_cred(room, tid)
+        if isinstance(got, str):
+            return got
+        _, cred = got
+        res = await tools.call("agent.open_file", {**tools.base(cred, tid), "file": file, "start": start})
+        if "image" in res:
+            return ToolResult(
+                content=[
+                    TextContent(text=res["text"]),
+                    ImageContent(type="image", data=res["image"], mime_type=res["mime_type"]),
+                ]
+            )
+        return dumps(res)
 
     @server.tool(name=HOOK_TOOL, annotations=ToolAnnotations(read_only_hint=False, open_world_hint=False))
     async def hook(
