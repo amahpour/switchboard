@@ -32,6 +32,10 @@ event=$(plain "$(field hook_event_name)")
 sid=$(plain "$(field session_id)")
 case $event in SessionStart | SessionEnd) ;; *) exit 0 ;; esac
 [ -n "$sid" ] || exit 0
+# in the plugin a token is only ever its own setting: the same names in the environment are another harness's, such as
+# Codex's, whose device the server would look for this session on (docs/DESIGN.md §49.18). Hooks set up by hand
+# have no CLAUDE_PLUGIN_DATA, and no setting: the environment is where their token is
+[ -z "${CLAUDE_PLUGIN_DATA:-}" ] || SWITCHBOARD_AGENT_TOKEN='' SWITCHBOARD_AGENT_TOKEN_2='' SWITCHBOARD_AGENT_TOKEN_3=''
 case ${1:-} in
   2) n=2; url=${SWITCHBOARD_URL_2:-}; token=${CLAUDE_PLUGIN_OPTION_SECOND_TOKEN:-${SWITCHBOARD_AGENT_TOKEN_2:-}} ;;
   3) n=3; url=${SWITCHBOARD_URL_3:-}; token=${CLAUDE_PLUGIN_OPTION_THIRD_TOKEN:-${SWITCHBOARD_AGENT_TOKEN_3:-}} ;;

@@ -69,6 +69,10 @@ case $event in
   SessionStart) case $(field source) in startup | resume) ;; *) exit 0 ;; esac ;;
   *) exit 0 ;;
 esac
+# in the plugin a token is only ever its own setting: the same names in the environment are another harness's, such as
+# Codex's, whose device the server would look for this session on (docs/DESIGN.md §49.18). Hooks set up by hand
+# have no CLAUDE_PLUGIN_DATA, and no setting: the environment is where their token is
+[ -z "${CLAUDE_PLUGIN_DATA:-}" ] || SWITCHBOARD_AGENT_TOKEN='' SWITCHBOARD_AGENT_TOKEN_2='' SWITCHBOARD_AGENT_TOKEN_3=''
 # a slot's address is only ever its environment variable (a setting would show a failed server while unset, #1121)
 case $n in
   2) url=${SWITCHBOARD_URL_2:-}; token=${CLAUDE_PLUGIN_OPTION_SECOND_TOKEN:-${SWITCHBOARD_AGENT_TOKEN_2:-}}; word=second ;;

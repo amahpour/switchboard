@@ -189,31 +189,81 @@ def test_a_slots_address_is_only_its_environment_variable(tmp_path: Path) -> Non
     assert old.requests == [] and sent(new, "Authorization") == [f"Bearer {TOKEN_2}"]
 
 
+def env_tokens(*stubs: Stub) -> dict[str, str]:
+    """Each slot's address and token as environment variables: a hand-made setup, or Codex's on the same machine."""
+    names = ("", "_2", "_3")
+    return {f"SWITCHBOARD_URL{n}": stub.url for n, stub in zip(names, stubs, strict=True)} | {
+        f"SWITCHBOARD_AGENT_TOKEN{n}": token
+        for n, token in zip(names, (TOKEN_1, TOKEN_2, TOKEN_3), strict=True)
+    }
+
+
 @pytest.mark.usefixtures("impl")
-def test_a_token_in_the_environment_is_the_fallback_for_each_slot(tmp_path: Path) -> None:
-    """The scripts' ``SWITCHBOARD_AGENT_TOKEN_<n>`` stands in for the setting when the plugin's is empty, for
-    slots 2 and 3 alike, each sent to its own server only. Fails if slot 3 has no such fallback or reads
-    slot 2's."""
-    b, c = Stub([(409, NOTHING)]), Stub([(409, NOTHING)])
+@pytest.mark.parametrize(("name", "event"), [("listen", "Stop"), ("session", "SessionEnd")])
+def test_hooks_set_up_by_hand_take_each_slots_token_from_the_environment(
+    tmp_path: Path, name: str, event: str
+) -> None:
+    """Without the plugin (USAGE.md, "The same by hand") there is no setting to type a token in and no
+    ``CLAUDE_PLUGIN_DATA``: the scripts read ``SWITCHBOARD_AGENT_TOKEN<_n>``, each sent to its own server only.
+    Fails if a slot has no such fallback or reads another's, or if ignoring the environment in the plugin
+    also breaks the hooks a person set up by hand."""
+    stubs = [Stub([(409, NOTHING)]) for _ in range(3)]
     try:
-        for slot, stub in ((2, b), (3, c)):
+        for slot in (1, 2, 3):
             r = run_script(
-                "listen",
-                slot,
-                data=tmp_path,
-                stale={
-                    "SWITCHBOARD_URL_2": b.url,
-                    "SWITCHBOARD_URL_3": c.url,
-                    "SWITCHBOARD_AGENT_TOKEN_2": TOKEN_2,
-                    "SWITCHBOARD_AGENT_TOKEN_3": TOKEN_3,
-                },
+                name, slot, event=event, stale={**env_tokens(*stubs), "CURL_HOME": str(tmp_path)}
             )
-            assert (r.returncode, r.stderr) == (0, ""), (slot, stub, r)
+            assert (r.returncode, r.stderr) == (0, ""), (slot, r)
     finally:
-        b.close()
-        c.close()
-    assert sent(b, "Authorization") == [f"Bearer {TOKEN_2}"]
-    assert sent(c, "Authorization") == [f"Bearer {TOKEN_3}"]
+        for stub in stubs:
+            stub.close()
+    assert [sent(stub, "Authorization") for stub in stubs] == [
+        [f"Bearer {token}"] for token in (TOKEN_1, TOKEN_2, TOKEN_3)
+    ]
+
+
+@pytest.mark.usefixtures("impl")
+@pytest.mark.parametrize(("name", "event"), [("listen", "Stop"), ("session", "SessionEnd")])
+def test_the_plugin_never_presents_a_token_from_the_environment(
+    tmp_path: Path, name: str, event: str
+) -> None:
+    """Codex on the same machine keeps its own device's tokens in the same variables. The plugin, signed in
+    through the browser, must present its listener key all the same: with Codex's token the server looks for
+    the session on Codex's device, answers ``nothing``, and the listener ends without a word, so an idle
+    session is never woken. Fails if a slot of the installed plugin (``CLAUDE_PLUGIN_DATA`` is set) sends an
+    environment token."""
+    keys = (KEY, KEY_2, KEY_3)
+    for slot, key in zip((1, 2, 3), keys, strict=True):
+        (tmp_path / key_file(slot)).write_text(key + "\n")
+    stubs = [Stub([(409, NOTHING)]) for _ in range(3)]
+    try:
+        for slot in (1, 2, 3):
+            r = run_script(name, slot, event=event, data=tmp_path, stale=env_tokens(*stubs))
+            assert (r.returncode, r.stderr) == (0, ""), (slot, r)
+    finally:
+        for stub in stubs:
+            stub.close()
+    assert [sent(stub, "Authorization") for stub in stubs] == [[f"Bearer {key}"] for key in keys]
+
+
+@pytest.mark.usefixtures("impl")
+def test_the_plugin_with_no_key_sends_nothing_and_logs_it_whatever_the_environment_holds(
+    tmp_path: Path,
+) -> None:
+    """Not signed in yet, with Codex's tokens in the environment: the listener has nothing of its own to
+    present, so it asks no server and leaves the ``nokey`` line that says why. Fails if the environment's
+    token stands in for the missing key, which hid that nobody had signed in."""
+    stubs = [Stub([(409, NOTHING)]) for _ in range(3)]
+    try:
+        for slot in (1, 2, 3):
+            r = run_script("listen", slot, data=tmp_path, stale=env_tokens(*stubs))
+            assert (r.returncode, r.stderr) == (0, ""), (slot, r)
+    finally:
+        for stub in stubs:
+            stub.close()
+    assert [stub.requests for stub in stubs] == [[], [], []]
+    for log in ("listen.log", "listen2.log", "listen3.log"):
+        assert "nokey" in (tmp_path / log).read_text(), log
 
 
 @pytest.mark.usefixtures("impl")

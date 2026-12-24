@@ -31,6 +31,10 @@ $event = Plain 'hook_event_name'
 $sid = Plain 'session_id'
 if ($event -cne 'SessionStart' -and $event -cne 'SessionEnd') { exit 0 }
 if (-not $sid) { exit 0 }
+# in the plugin a token is only ever its own setting: the same names in the environment are another harness's, such as
+# Codex's, whose device the server would look for this session on (docs/DESIGN.md section 49.18). Hooks set up by hand
+# have no CLAUDE_PLUGIN_DATA, and no setting: the environment is where their token is
+if ($env:CLAUDE_PLUGIN_DATA) { $env:SWITCHBOARD_AGENT_TOKEN = $env:SWITCHBOARD_AGENT_TOKEN_2 = $env:SWITCHBOARD_AGENT_TOKEN_3 = '' }
 # "session 2" and "session 3" are the plugin's second and third switchboard slots (docs/DESIGN.md section 49.18, #1082,
 # #1121): each its own address (SWITCHBOARD_URL_2 or _3), token and key
 $keyname = 'listener-key-'
