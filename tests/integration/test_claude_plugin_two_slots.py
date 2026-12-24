@@ -204,7 +204,7 @@ def test_hooks_set_up_by_hand_take_each_slots_token_from_the_environment(
     tmp_path: Path, name: str, event: str
 ) -> None:
     """Without the plugin (USAGE.md, "The same by hand") there is no setting to type a token in and no
-    ``CLAUDE_PLUGIN_DATA``: the scripts read ``SWITCHBOARD_AGENT_TOKEN<_n>``, each sent to its own server only.
+    ``CLAUDE_PLUGIN_DATA``: the scripts read ``SWITCHBOARD_AGENT_TOKEN<_n>``, each to its own server only.
     Fails if a slot has no such fallback or reads another's, or if ignoring the environment in the plugin
     also breaks the hooks a person set up by hand."""
     stubs = [Stub([(409, NOTHING)]) for _ in range(3)]
