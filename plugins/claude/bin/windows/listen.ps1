@@ -111,6 +111,10 @@ if ($env:CLAUDE_CODE_SESSION_ATTENDED -ceq '0') { exit 0 }
 # A /clear or compaction can happen mid-turn; its next Stop starts the listener. Starting one
 # here would report that busy session idle and could deliver a wake into the running turn.
 if ($event -cne 'Stop' -and -not ($event -ceq 'SessionStart' -and (Field 'source') -cin 'startup', 'resume')) { exit 0 }
+# in the plugin a token is only ever its own setting: the same names in the environment are another harness's, such as
+# Codex's, whose device the server would look for this session on (docs/DESIGN.md section 49.18). Hooks set up by hand
+# have no CLAUDE_PLUGIN_DATA, and no setting: the environment is where their token is
+if ($env:CLAUDE_PLUGIN_DATA) { $env:SWITCHBOARD_AGENT_TOKEN = $env:SWITCHBOARD_AGENT_TOKEN_2 = $env:SWITCHBOARD_AGENT_TOKEN_3 = '' }
 # a slot's address is only ever its environment variable (a setting would show a failed server while unset, #1121)
 $word = 'first'
 if ($n -ceq '2') {
