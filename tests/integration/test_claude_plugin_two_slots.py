@@ -190,7 +190,7 @@ def test_a_slots_address_is_only_its_environment_variable(tmp_path: Path) -> Non
 
 
 def env_tokens(*stubs: Stub) -> dict[str, str]:
-    """Each slot's address and token as environment variables: a hand-made setup, or Codex's on the same machine."""
+    """Each slot's address and token as environment variables: a hand-made setup, or Codex's."""
     names = ("", "_2", "_3")
     return {f"SWITCHBOARD_URL{n}": stub.url for n, stub in zip(names, stubs, strict=True)} | {
         f"SWITCHBOARD_AGENT_TOKEN{n}": token
