@@ -210,9 +210,7 @@ def test_hooks_set_up_by_hand_take_each_slots_token_from_the_environment(
     stubs = [Stub([(409, NOTHING)]) for _ in range(3)]
     try:
         for slot in (1, 2, 3):
-            r = run_script(
-                name, slot, event=event, stale={**env_tokens(*stubs), "CURL_HOME": str(tmp_path)}
-            )
+            r = run_script(name, slot, event=event, stale={**env_tokens(*stubs), "CURL_HOME": str(tmp_path)})
             assert (r.returncode, r.stderr) == (0, ""), (slot, r)
     finally:
         for stub in stubs:
