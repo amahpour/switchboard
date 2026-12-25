@@ -96,6 +96,7 @@ def test_scanner_catches_what_it_should() -> None:
 def test_payload_fixtures_are_valid_hook_payloads() -> None:
     for p in (FIX / "payloads").rglob("*.json"):
         d = json.loads(p.read_text())
-        assert isinstance(d.get("hook_event_name"), str), p
+        # Antigravity spells it hookEventName (#1246); every other harness, hook_event_name
+        assert isinstance(d.get("hook_event_name", d.get("hookEventName")), str), p
         assert "_source" in d and isinstance(d.get("_unverified"), bool), p
         assert "user_email" not in d and "env" not in d
