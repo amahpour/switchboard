@@ -1233,17 +1233,18 @@ def test_devin_s_logo_follows_the_theme_setting(ui: UI) -> None:
 
 
 class Logo(NamedTuple):
-    """How a vendor's logo on a plain tile looks: the harness, its unseen letters, its file for a scheme and
-    how much of the tile it fills."""
+    """How a vendor's logo on a plain tile looks: the harness, its unseen letters, its file for a scheme, that
+    file's width in pixels and how much of the tile it fills."""
 
     harness: str
     letters: str
     file: Callable[[str], str]
+    width: int
     size: str
 
 
-GROK = Logo("grok", "GK", lambda scheme: f"grok-{scheme}.png", "72% auto")
-ANTIGRAVITY = Logo("antigravity", "AG", lambda scheme: "antigravity.png", "80% auto")
+GROK = Logo("grok", "GK", lambda scheme: f"grok-{scheme}.png", 1024, "72% auto")
+ANTIGRAVITY = Logo("antigravity", "AG", lambda scheme: "antigravity.png", 256, "80% auto")
 TILE = {"light": "rgb(255, 255, 255)", "dark": "rgb(0, 0, 0)"}
 
 
@@ -1289,7 +1290,7 @@ def test_a_logo_on_a_tile_shows_everywhere_its_avatar_does(
         assert look["img"] == f"/static/agents/{logo.file(scheme)}", (where, look)
         assert look["tile"] == TILE[scheme], (where, look)
         look = avatar.evaluate(AVATAR_LOOK)
-        assert look["width"] >= 256 and look["color"] == "rgba(0, 0, 0, 0)", (where, look)
+        assert look["width"] == logo.width and look["color"] == "rgba(0, 0, 0, 0)", (where, look)
         expect(avatar).to_contain_text(logo.letters)  # the monogram stays in the element, unseen
         assert avatar.evaluate("el => getComputedStyle(el).backgroundSize") == logo.size, where
         if where in sizes:
