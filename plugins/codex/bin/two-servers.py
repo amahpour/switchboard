@@ -84,11 +84,21 @@ OWN_TOOL = re.compile(r"mcp__switchboard__(.+)")
 LOOPBACK = re.compile(r"(localhost|127\.0\.0\.1|[a-z0-9-]+(\.[a-z0-9-]+)*\.localhost)")
 GENERIC_DOWN = "switchboard server {label} could not be reached"
 GENERIC_ERR = "switchboard server {label} returned an error"
+GENERIC_AWAY = "switchboard server {label} is not answering right now (it may be restarting): try again in a minute"
+# What a proxy answers for a server that is away, an upgrade's restart included (Cloudflare's own are 520 to 524),
+# and the 503 of a switchboard that is stopping.
+AWAY_STATUSES = frozenset({502, 503, 504, 520, 521, 522, 523, 524})
 
 
 class Unavailable(Exception):
     """A broker that could not answer: down, an error status, a timeout or an answer that makes no sense.
-    Its text is generic by construction: nothing of the upstream's own answer is ever put in it."""
+    Its text is generic by construction: nothing of the upstream's own answer is ever put in it. The status only
+    picks between the bridge's own two texts (``failed``)."""
+
+
+def failed(status: int) -> str:
+    """The text for an answer that is no use: the server is away for now, or it is wrong in some other way."""
+    return GENERIC_AWAY if status in AWAY_STATUSES else GENERIC_ERR
 
 
 def origin_label(url: str) -> str:
@@ -201,7 +211,7 @@ class Upstream:
             except (ValueError, KeyError):
                 ok = False
             if not ok or sid is None:
-                raise Unavailable(GENERIC_ERR.format(label=self.label))
+                raise Unavailable(failed(r.status_code).format(label=self.label))
             self.session = sid
             done = {"jsonrpc": "2.0", "method": "notifications/initialized"}
             try:
@@ -222,9 +232,9 @@ class Upstream:
         r = await self._post(body, read_s)
         if r.status_code == 404:
             self.session = None  # the broker forgot the session (a restart): the next call opens one
-            raise Unavailable(GENERIC_ERR.format(label=self.label))
+            raise Unavailable(GENERIC_AWAY.format(label=self.label))
         if r.status_code != 200:
-            raise Unavailable(GENERIC_ERR.format(label=self.label))
+            raise Unavailable(failed(r.status_code).format(label=self.label))
         try:
             msg = parse_body(r)
         except (ValueError, KeyError):

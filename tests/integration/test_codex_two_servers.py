@@ -263,6 +263,51 @@ def test_a_broker_that_is_down_or_errors_does_not_stop_the_other_from_waking(
         assert "?" not in json.dumps(broken)  # no URL with a query
 
 
+@pytest.mark.parametrize(
+    ("status", "restarting"),
+    [
+        ("502", True),
+        ("503", True),
+        ("504", True),
+        ("520", True),
+        ("524", True),
+        ("404", True),
+        ("500", False),
+    ],
+)
+def test_a_server_that_is_restarting_is_named_as_that_and_not_as_broken(
+    codex_on: Any, status: str, restarting: bool
+) -> None:
+    """A tool call while a server restarts (a proxy's 502 to 504 or 520 to 524, or a 404 for a session the
+    restart dropped) tells Codex that the server may be restarting and to try again; a 500 still says it
+    returned an error. Fails if both read the same, which sent a person looking for a fault during an upgrade,
+    or if the server's own text comes through."""
+    with Recorder("one") as one, Recorder("two") as two:
+        br = codex_on(one.url, TOK1, two.url, TOK2)
+        assert br.call("second_say", THREAD_A, room="#reviews", text="x").get("isError") is not True
+        two.mode = status
+        broken = br.call("second_say", THREAD_A, room="#reviews", text="x")
+        assert broken.get("isError") is True
+        text = Bridge.text(broken)
+        assert HOSTED in text and RAW_MARKER not in text
+        assert ("may be restarting" in text) is restarting, text
+        assert ("returned an error" in text) is not restarting, text
+        sent = len(two.calls("say"))
+        two.mode = "ok"
+        assert br.call("second_say", THREAD_A, room="#reviews", text="y").get("isError") is not True
+        assert len(two.calls("say")) == sent + 1  # the failed call was not replayed
+
+
+def test_a_server_that_is_restarting_when_codex_first_asks_is_named_as_that(codex_on: Any) -> None:
+    """The same for the first request of a session, ``initialize``. A 404 there is an address with no
+    switchboard behind it, so it still says error. Fails if only an open session's answers are told apart."""
+    with Recorder("one") as one, Recorder("two", mode="502") as two:
+        br = codex_on(one.url, TOK1, two.url, TOK2)
+        assert "may be restarting" in Bridge.text(br.call("second_say", THREAD_A, room="#reviews", text="x"))
+        two.mode = "404"
+        assert "returned an error" in Bridge.text(br.call("second_say", THREAD_A, room="#reviews", text="x"))
+
+
 def test_unknown_control_shapes_are_dropped_and_status_goes_to_both(codex_on: Any) -> None:
     """A hook answer that is not exactly the broker's Stop block or PostToolUse context (an approval, an extra
     field) is dropped and Codex gets ``{}``. UserPromptSubmit reaches both servers, and a PostToolUse carries
