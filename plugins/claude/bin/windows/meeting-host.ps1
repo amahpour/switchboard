@@ -158,6 +158,16 @@ function Read-Text([string]$path) { # a small file's text, shared so a helper ma
         } finally { $fs.Dispose() }
     } catch { '' }
 }
+function Read-Key([string]$path) { # the listener key in a file, or ''
+    $k = Read-Text $path
+    if ($k -cmatch '^sbl_[0-9a-f]{64}\z') { $k } else { '' }
+}
+function Accepted-Key([string]$data) { # the last key the server accepted for this Claude Code, which bin/listen keeps, or ''
+    if (Test-Path -LiteralPath (Join-Path $plugin '.codex-plugin')) { return '' }
+    $id = Claude-Pid
+    if ($id -le 0) { return '' }
+    Read-Key (Join-Path $data "listener-keyok-$id")
+}
 function Credential([string]$data) { # this Claude Code's listener key, else the agent token; '' when there is neither
     if (Test-Path -LiteralPath (Join-Path $plugin '.codex-plugin')) {
         if ($env:SWITCHBOARD_AGENT_TOKEN) { return [string]$env:SWITCHBOARD_AGENT_TOKEN }
@@ -180,11 +190,7 @@ function Credential([string]$data) { # this Claude Code's listener key, else the
     $id = Claude-Pid
     if ($id -gt 0) {
         $file = Join-Path $data "listener-key-$id"
-        if (Test-Path -LiteralPath $file) {
-            $k = Read-Text $file
-            if ($k -cmatch '^sbl_[0-9a-f]{64}\z') { return $k }
-            return ''
-        }
+        if (Test-Path -LiteralPath $file) { return (Read-Key $file) }
     }
     First $env:CLAUDE_PLUGIN_OPTION_TOKEN $env:SWITCHBOARD_AGENT_TOKEN
 }
@@ -530,20 +536,28 @@ function Cmd-Start([string[]]$rest) {
     $handler.AllowAutoRedirect = $false # a redirect would carry the credential to wherever it points
     $client = New-Object Net.Http.HttpClient $handler
     $client.Timeout = [TimeSpan]::FromSeconds(30)
-    $req = New-Object Net.Http.HttpRequestMessage ([Net.Http.HttpMethod]::Post), "$server/mcp/meeting/host"
-    [void]$req.Headers.TryAddWithoutValidation('Authorization', "Bearer $cred")
-    [void]$req.Headers.TryAddWithoutValidation('User-Agent', 'switchboard-meeting-host')
-    $req.Headers.ExpectContinue = $false
-    $req.Content = New-Object Net.Http.StringContent $body, (New-Object Text.UTF8Encoding $false), 'application/json'
-    $cred = ''
-    $status = 0
-    $text = ''
-    try {
-        $res = $client.SendAsync($req).Result
-        $status = [int]$res.StatusCode
-        $text = [Text.Encoding]::UTF8.GetString($res.Content.ReadAsByteArrayAsync().Result)
-    } catch { $status = 0 }
     function JsonField([string]$name) { $mm = [regex]::Match($text, '"' + $name + '":\s*"([^"]*)"'); if ($mm.Success) { $mm.Groups[1].Value } else { '' } }
+    function Register([string]$with) { # with a credential: the status and the answer
+        $req = New-Object Net.Http.HttpRequestMessage ([Net.Http.HttpMethod]::Post), "$server/mcp/meeting/host"
+        [void]$req.Headers.TryAddWithoutValidation('Authorization', "Bearer $with")
+        [void]$req.Headers.TryAddWithoutValidation('User-Agent', 'switchboard-meeting-host')
+        $req.Headers.ExpectContinue = $false
+        $req.Content = New-Object Net.Http.StringContent $body, (New-Object Text.UTF8Encoding $false), 'application/json'
+        try {
+            $res = $client.SendAsync($req).Result
+            [int]$res.StatusCode
+            [Text.Encoding]::UTF8.GetString($res.Content.ReadAsByteArrayAsync().Result)
+        } catch { 0; '' }
+    }
+    $status, $text = Register $cred
+    # A reconnect the server never heard of (it was restarting) leaves a key it doesn't know: the last one it accepted
+    # is tried once, as session.ps1 does (docs/DESIGN.md section 49.11)
+    if ($status -eq 401 -and (JsonField 'error') -ceq 'unknown_key') {
+        $ok = Accepted-Key $data
+        if ($ok -and $ok -cne $cred) { $status, $text = Register $ok }
+        $ok = ''
+    }
+    $cred = ''
     if ($status -ne 200) {
         Remove-Item -LiteralPath $cdir -Recurse -Force -ErrorAction SilentlyContinue
         if ($o['--from-room']) { Die "the server refused the room handoff ($status); ask again in the room" }

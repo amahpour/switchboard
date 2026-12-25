@@ -177,6 +177,18 @@ claude_pid() { # Claude Code's pid: CLAUDE_PID, which a Bash command is given, e
     *) printf '%s' "$p" ;;
   esac
 }
+read_key() { # the listener key in the file $1, or nothing
+  k=$(cat "$1" 2>/dev/null)
+  case $k in sbl_*) ;; *) return ;; esac
+  is_hex "${k#sbl_}" 64 || return
+  printf '%s' "$k"
+}
+accepted_key() { # the last key the server accepted for this Claude Code, which bin/listen keeps, or nothing
+  [ ! -d "$plugin/.codex-plugin" ] || return
+  pid=$(claude_pid)
+  case $pid in '' | *[!0-9]*) return ;; esac
+  read_key "$data/listener-keyok-$pid"
+}
 credential() { # prints the credential, or nothing: this Claude Code's listener key, else the agent token
   if [ -d "$plugin/.codex-plugin" ]; then
     if [ -n "${SWITCHBOARD_AGENT_TOKEN:-}" ]; then
@@ -212,10 +224,7 @@ credential() { # prints the credential, or nothing: this Claude Code's listener 
     '' | *[!0-9]*) ;;
     *)
       if [ -f "$data/listener-key-$pid" ]; then
-        k=$(cat "$data/listener-key-$pid" 2>/dev/null)
-        case $k in sbl_*) ;; *) return ;; esac
-        is_hex "${k#sbl_}" 64 || return
-        printf '%s' "$k"
+        read_key "$data/listener-key-$pid"
         return
       fi ;;
   esac
@@ -584,9 +593,19 @@ cmd_start() {
   body=$(printf '{"room": "#%s", "key_hash": "%s", "platform": "%s", "model": "%s"%s}' "$room" "$hash" "$platform" "$model" "$handoff$host_session")
   resp=$(mktemp) || die "no temporary file"
   trap 'rm -f "$resp"' EXIT
-  code=$(printf 'header = "Authorization: Bearer %s"\n' "$cred" |
-    curl -sS --max-time 30 -K - -X POST -H 'Content-Type: application/json' --data-binary "$body" \
-      -o "$resp" -w '%{http_code}' "$server/mcp/meeting/host" 2>/dev/null)
+  register() { # with the credential $1: the status, and the answer in $resp
+    printf 'header = "Authorization: Bearer %s"\n' "$1" |
+      curl -sS --max-time 30 -K - -X POST -H 'Content-Type: application/json' --data-binary "$body" \
+        -o "$resp" -w '%{http_code}' "$server/mcp/meeting/host" 2>/dev/null
+  }
+  code=$(register "$cred")
+  # A reconnect the server never heard of (it was restarting) leaves a key it doesn't know: the last one it accepted
+  # is tried once, as bin/session does (docs/DESIGN.md section 49.11)
+  if [ "$code" = 401 ] && [ "$(field error "$resp")" = unknown_key ]; then
+    ok=$(accepted_key)
+    [ -z "$ok" ] || [ "$ok" = "$cred" ] || code=$(register "$ok")
+    ok=
+  fi
   cred=
   if [ "$code" != 200 ]; then
     rm -rf "$cdir"

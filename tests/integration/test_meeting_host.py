@@ -145,6 +145,7 @@ class Stub:
     def __init__(self) -> None:
         self.requests: list[dict[str, Any]] = []
         self.answer: tuple[int, dict[str, Any] | None] | None = None  # None: the real answer for the hash
+        self.unknown: set[str] = set()  # the Authorization values of keys it never learned
         self.handoff: str | None = None  # encoded link returned only to a requesting host script
         self.fetches: list[str] = []
         self.files: dict[str, bytes] = {}
@@ -171,6 +172,8 @@ class Stub:
                     # stop reports the end with the call key. 200, as a broker whose call is still open.
                     self._send(200, b'{"ended": true}')
                     return
+                if self.headers.get("authorization") in outer.unknown:
+                    return self._send(401, b'{"error": "unknown_key", "message": "no such key"}')
                 if outer.answer is not None:
                     status, payload = outer.answer
                     return self._send(status, json.dumps(payload).encode())
@@ -811,14 +814,38 @@ def test_codexs_token_in_the_environment_is_not_used_in_place_of_claude_codes_ke
     assert m.stub.requests[0]["auth"] == f"Bearer {LISTENER}"
 
 
-def test_by_hand_the_token_in_the_environment_is_the_credential(machine: Machine) -> None:
-    """A person's own shell is no Claude Code's, so no key is named for it, whatever other keys the folder
-    holds: the token they exported is used. Fails if another process's key, or none, is taken instead."""
+def test_a_key_the_server_never_heard_of_gives_way_to_the_last_one_it_accepted(machine: Machine) -> None:
+    """A reconnect while the server is down leaves a new key it never learned, and ``bin/listen`` keeps the
+    last one it accepted beside it. Registering tries that one once, and never Codex's token. Fails if hosting
+    is refused until the person reconnects, as after a restart of the server."""
     m = machine
-    (m.data / "listener-key-999999").write_text(LISTENER + "\n")
+    accepted = "sbl_" + "ef" * 32
+    (m.data / f"listener-key-{CLAUDE_PID}").write_text(LISTENER + "\n")
+    (m.data / f"listener-keyok-{CLAUDE_PID}").write_text(accepted + "\n")
+    m.stub.unknown.add(f"Bearer {LISTENER}")
     r = m.start()
     assert r.returncode == 0, r.stderr
-    assert m.stub.requests[0]["auth"] == f"Bearer {TOKEN}"
+    assert [q["auth"] for q in m.stub.requests] == [f"Bearer {LISTENER}", f"Bearer {accepted}"]
+    assert accepted not in m.everything_a_process_was_given() + r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("kept", ["none", "the same", "refused too"])
+def test_with_no_other_accepted_key_a_refusal_stands(machine: Machine, kept: str) -> None:
+    """With no accepted key kept, the same one, or one the server refuses as well, the refusal is what the
+    person is told, after one more request at most. Fails if it is asked again and again, or if Codex's token,
+    which is in the environment here, is tried first or next."""
+    m = machine
+    other = "sbl_" + "ef" * 32
+    (m.data / f"listener-key-{CLAUDE_PID}").write_text(LISTENER + "\n")
+    if kept != "none":
+        ok = LISTENER if kept == "the same" else other
+        (m.data / f"listener-keyok-{CLAUDE_PID}").write_text(ok + "\n")
+    m.stub.unknown |= {f"Bearer {LISTENER}", f"Bearer {other}"}
+    r = m.start()
+    assert r.returncode == 1 and "unknown_key" in r.stderr and "Authenticate" in r.stderr
+    sent = [q["auth"] for q in m.stub.requests]
+    assert sent == [f"Bearer {LISTENER}"] + ([f"Bearer {other}"] if kept == "refused too" else [])
+    assert m.call_dirs() == []
 
 
 def test_a_data_folder_that_is_not_given_is_found_from_claude_codes_pid(machine: Machine) -> None:
