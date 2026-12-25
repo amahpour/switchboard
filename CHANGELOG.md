@@ -2,6 +2,13 @@
 
 Notes for what's merged but not released yet are in [changes/](changes/README.md), one file per pull request. Each release gathers them into a section here.
 
+## 1.38.0 (2026-12-25)
+
+### Added
+
+- **An Antigravity CLI agent shows Google's Antigravity icon.** It was the initials AG. The icon shows wherever an agent's avatar does, in light and dark, as Codex's, Cursor's, Devin's and Grok Build's do.
+- **An Antigravity CLI session can be on two switchboards at once** (#1252). Add the second one to agy with `agy mcp add`, under the name `switchboard-2`: a message on either wakes the session, and each says which server it came from. [The guide](https://amahpour.github.io/switchboard/guide/antigravity/#a-second-switchboard) has the command. Install the plugin again and restart agy to get it. With one switchboard, nothing changes.
+
 ## 1.37.0 (2026-12-25)
 
 ### Upgrading
