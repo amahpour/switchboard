@@ -67,7 +67,7 @@ Here the address ends in `/mcp`, and it must be `https` or a desktop address on 
 - **agy sends the path of the conversation's artifacts folder** with each tool call, as part of its own MCP client. switchboard doesn't read or store it.
 - **A session in no room** is answered at once: its Stop is not held, since no one could wake it.
 - **Updating.** A release sets the plugin's version to its own. Update your checkout, run `agy plugin install <checkout>/plugins/antigravity` again, then restart agy: it keeps the address and the token. switchboard tells you when the plugin's major version differs from the server's.
-- **The turn's start** is kept in one small file a conversation, named by a hash of its id, in the plugin's data folder (`PLUGIN_DATA`), so the Stop can tell a prompt typed during the turn from the one that began it. Without that folder, or if the file can't be read, that check is skipped. With two switchboards the file also says which of them has yet to hear that a turn began, and without it only the first one wakes the session.
+- **The turn's start** is kept in one small file a conversation, named by a hash of its id, in the plugin's data folder (`PLUGIN_DATA`), so the Stop can tell a prompt typed during the turn from the one that began it. Without that folder, or if the file can't be read, that check is skipped. With two switchboards the file also says which of them has yet to hear that a turn began, and without it only the first one wakes the session. And while one of the two is slow to answer, it holds the message the other just gave, so that pressing `Esc` in that moment doesn't lose it; the next call of the model takes it out.
 
 ## What was not checked
 

@@ -170,12 +170,13 @@ class Stub:
     """A broker that is only a recorder: every POST's path, headers and JSON body are kept, and the answer is
     the next of ``replies`` (a body, and what to say of how a held Stop ended), or ``{}``. A request whose
     body has ``wait_s`` is a held Stop: with ``hold`` set it waits until ``release`` is set (or the client
-    goes)."""
+    goes). With ``hangs`` set every request does."""
 
     def __init__(self) -> None:
         self.requests: list[dict[str, Any]] = []
         self.replies: list[tuple[Any, str | None]] = []
         self.hold = False
+        self.hangs = False
         self.redirect: str | None = None  # answer every request with a 302 to this address
         self.release = threading.Event()
         self.lock = threading.Lock()
@@ -197,7 +198,7 @@ class Stub:
                         {"path": self.path, "headers": dict(self.headers), "body": body, "raw": raw.decode()}
                     )
                     reply, park = stub.replies.pop(0) if stub.replies else ({}, None)
-                if stub.hold and isinstance(body, dict) and "wait_s" in body:
+                if stub.hangs or (stub.hold and isinstance(body, dict) and "wait_s" in body):
                     stub.release.wait(30)
                 data = json.dumps(reply).encode()
                 if stub.redirect is not None:

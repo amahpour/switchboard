@@ -230,15 +230,11 @@ class Sim:
         mem.acks.clear()
         return did
 
-    def before_call(self, mem: Mem) -> None:
-        self.run(self.engine.before_call(self.p(mem)))
-        # an agent call confirms the session's acked stop continuations (§24): none is left
-        # offered, so a stub it carried is pending for this call's read()/pass(). One whose
-        # batch a removal or leave already cancelled stays in ``continues`` on purpose, until its
-        # expiry undoes the busy it set (test_a_followup_cancelled_by_a_kick_still_undoes_its_busy),
-        # so it isn't "left offered": counting it failed seed 531 once #137 changed the order of
-        # events there.
-        left = [
+    def acked_continues(self, mem: Mem) -> list[int]:
+        # One whose batch a removal or leave already cancelled stays in ``continues`` on purpose, until its
+        # expiry undoes the busy it set (test_a_followup_cancelled_by_a_kick_still_undoes_its_busy), so it
+        # isn't "left offered": counting it failed seed 531 once #137 changed the order of events there.
+        return [
             bid
             for bid, c in self.engine.continues.items()
             if c.participant_id == mem.pid
@@ -246,7 +242,17 @@ class Sim:
             and (b := self.store.get_batch(bid)) is not None
             and b.state == "offered"
         ]
-        assert not left, f"seed {self.seed}: {mem.name}'s call left acked continuations {left} offered"
+
+    def before_call(self, mem: Mem) -> None:
+        # an agent call confirms the session's acked stop continuations (§24): none is left
+        # offered, so a stub it carried is pending for this call's read()/pass(). An Antigravity CLI
+        # call settles none of them: only its hooks say which turn it is in (§49.20, #1252)
+        want = self.acked_continues(mem) if mem.kind == "antigravity" else []
+        self.run(self.engine.before_call(self.p(mem)))
+        left = self.acked_continues(mem)
+        assert left == want, (
+            f"seed {self.seed}: {mem.name}'s call left acked continuations {left}, not {want}"
+        )
 
     def show_tokens(self, mem: Mem) -> tuple[tuple[int, str], ...]:
         toks = tuple(mem.shown)

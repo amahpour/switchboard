@@ -124,6 +124,9 @@ class Adapter:
     # Its status is inferred from its sinks, not its hooks: an open wait() is idle, anything
     # else busy (the scripted test agent, §9.6).
     sink_status = False
+    # A call of one of switchboard's tools proves that the turn a Stop hook's follow-up started is running
+    # (§24). Not where a hook runs before every tool call and may have failed to say otherwise (§49.20).
+    call_confirms_continue = True
     # A member with no route is parked, "needs a poke" (§8.5); not a pull-only one (a cloud agent, §49.16)
     parkable = True
     # A scripted stand-in: it exists only in test mode (§9.6).

@@ -117,7 +117,7 @@ def test_anything_but_a_usable_second_entry_changes_nothing_for_the_first_server
                 "no address": {"serverUrl": None},
                 "two addresses": {"url": f"{b.url}/mcp"},
                 "an address that is not /mcp": {"serverUrl": b.url},
-                "a placeholder in the address": {"serverUrl": "${SECOND_URL}/mcp"},
+                "a placeholder in the address": {"serverUrl": "https://${SECOND_HOST}/mcp"},
                 "an address that does not parse": {"serverUrl": "https://[sb/mcp"},
                 "plain http to another machine": {"serverUrl": "http://sb.example.com/mcp"},
                 "no header": {"headers": None},
@@ -315,11 +315,12 @@ def test_without_a_place_to_keep_who_woke_it_only_the_first_server_is_waited_on(
 ) -> None:
     """With no ``PLUGIN_DATA`` the script can't remember which server started a turn, and a message the other
     sent at that moment could be lost. So it waits on the first alone, and the second hears that the session
-    is idle and not listening, so its messages wait there. Fails if it waits on both all the same."""
+    is idle and not listening, so its messages wait there. The first one's message still says where it came
+    from: agy has the tools of both. Fails if it waits on both all the same, or the name is left out."""
     a, b = stubs
     a.replies = [(CONTINUE, None)]
     printed = json.loads(agy.run(agy.payload("Stop.json"), PLUGIN_DATA=""))
-    assert printed["decision"] == "continue"
+    assert printed == {"decision": "continue", "reason": FIRST_SAYS + CONTINUE["reason"]}
     assert ["wait_s" in x for x in a.bodies()] == [True]
     assert ["wait_s" in x for x in b.bodies()] == [False]
 
@@ -346,6 +347,35 @@ def test_a_server_that_hangs_does_not_take_the_others_answer_with_it() -> None:
         assert list(hook.each(["hangs", "answers"], ask, 0.5)) == [("answers", "answers")]
     finally:
         hangs.set()
+
+
+def test_what_one_server_said_survives_a_hook_that_was_ended_while_it_waited_for_the_other(
+    agy: AgyHome, stubs: tuple[Stub, Stub]
+) -> None:
+    """The first server has a message for a working session, and counts it as read once it has answered. The
+    second hangs, and the person presses Esc: agy kills the hook before it printed. The next model call gets
+    the message, once, and the second still hears that a turn began, which it was owed. Fails if either is
+    gone with the hook (the review of #1253)."""
+    a, b = stubs
+    a.replies = [(CONTEXT, None)]
+    b.hangs = True
+    text = FIRST_SAYS + CONTEXT["injectSteps"][0]["systemMessage"]["systemMessage"]
+    agy.turn_file().parent.mkdir(parents=True, exist_ok=True)
+    agy.turn_file().write_text(json.dumps({"owed": [SECOND]}))
+    proc = agy.popen(agy.payload("PreInvocation_continuation.json"))
+    try:
+        wait_for(lambda: "unprinted" in agy.turn_file().read_text(), 10, what="the script to keep the text")
+    finally:
+        proc.kill()  # the shell is the script itself by now (``exec``)
+    out, _ = proc.communicate(timeout=10)
+    assert out == ""
+    b.hangs = False
+    b.release.set()
+    assert sent(b) == [("PreInvocation", 0)]
+    assert json.loads(agy.run(agy.payload("PreInvocation_continuation.json"))) == context(text)
+    assert sent(b) == [("PreInvocation", 0)]
+    assert agy.run(agy.payload("PreInvocation_continuation.json")) == ""
+    assert "unprinted" not in agy.turn_file().read_text()
 
 
 # ------------------------------------------------------------------------------------- two real brokers
@@ -444,3 +474,38 @@ def test_a_message_the_other_broker_sent_at_the_same_moment_is_handed_over_at_th
     assert text.startswith(SECOND_SAYS) and "from the second" in text, text
     old = batch(b, lost)
     assert (old.state, old.expire_reason) == ("expired", "human_prompt")
+
+
+@pytest.mark.parametrize("then", ["another model call", "the end of the turn"])
+def test_a_tool_call_does_not_mark_the_other_brokers_message_read_when_its_report_was_lost(
+    two: Any, joined: Any, then: str
+) -> None:
+    """Both brokers answered in the same moment, the first one's message woke the session, and the report that
+    would tell the second broker so never reached it. The model then uses a tool of the second. That call says
+    nothing about the message, which no model was given: it stays unconfirmed, and is handed over at the next
+    hook that gets through. Fails if the call marks it delivered: it would be lost (the review of #1253)."""
+    _, b = two
+    home, (_, on_b), token = joined
+    home.run(home.payload("PreInvocation_prompt.json"))
+    stop = {"harness": "antigravity", "event": "Stop", "session_id": SID, "reason": "NO_TOOL_CALL"}
+    mention(b, "from the second")
+    lost = httpx.post(
+        f"{b.base}/mcp/event",
+        headers={"authorization": f"Bearer {token}"},
+        json={**stop, "execution_num": 0, "wait_s": 10},
+        timeout=30,
+    ).json()["reason"]
+    assert "from the second" in lost
+    # agy goes on with the first broker's message, and the report of that model call is lost here
+    assert on_b.call("who", room="#build")["ok"]
+    assert batch(b, lost).state == "offered"
+    report = {k: v for k, v in stop.items() if k != "reason"}
+    if then == "another model call":
+        report |= {"event": "PreInvocation", "invocation_num": 0}
+    else:
+        report |= {"reason": "NO_TOOL_CALL", "execution_num": 1, "wait_s": 10}
+    again = httpx.post(
+        f"{b.base}/mcp/event", headers={"authorization": f"Bearer {token}"}, json=report, timeout=30
+    )
+    assert "from the second" in again.text
+    assert batch(b, lost).state == "expired"
