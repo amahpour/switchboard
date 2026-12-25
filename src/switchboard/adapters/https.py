@@ -455,6 +455,9 @@ class HttpsAntigravityAdapter(Listening):
     out is its person's own prompt, or a background report: the follow-up did not run."""
 
     reports_approval_mode = False  # agy's hooks carry no permission mode
+    # A PreInvocation comes before every tool call and says which turn it is. When that report failed, the
+    # call may be of a turn that another switchboard's message or its person started: it proves nothing.
+    call_confirms_continue = False
     idle_why = ANTIGRAVITY_IDLE_WHY
     park_limit = ANTIGRAVITY_PARK_LIMIT
     long_wait_note = LONG_WAIT_NOTE

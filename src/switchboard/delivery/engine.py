@@ -838,8 +838,11 @@ class Engine:
         hook) stays offered until the postToolUse *after* the agent's first call, so
         that call, say pass(), would come before its stubs were pending: never refused
         by the read-first rule, and a read() would find nothing (§24). A human prompt
-        in between expires the continuation first (its hook comes before the turn)."""
+        in between expires the continuation first (its hook comes before the turn).
+        Not for a harness whose hook runs before each tool call (Antigravity CLI)."""
         out: list[Action] = []
+        if not self.adapter(p).call_confirms_continue:
+            return out
         now = self.now()
         for bid, c in list(self.continues.items()):
             if c.participant_id != p.id or c.acked_at is None:

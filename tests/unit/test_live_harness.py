@@ -963,7 +963,7 @@ def test_a_harness_runs_only_when_named(monkeypatch: pytest.MonkeyPatch) -> None
 
 
 def test_a_plain_pytest_skips_every_live_module() -> None:
-    """With no ``SWITCHBOARD_LIVE`` the fourteen live modules (twelve harness runs, the meeting self-test and
+    """With no ``SWITCHBOARD_LIVE`` the fifteen live modules (thirteen harness runs, the meeting self-test and
     its hosted variant, which start containers and join a real call) are collected and skipped, each with the
     line that says how to run it, and nothing is run. (The hosted variant imports the self-test, whose skip
     it shares, so that line shows twice.) Fails if a live module starts a broker, a container or a CLI on
@@ -975,11 +975,12 @@ def test_a_plain_pytest_skips_every_live_module() -> None:
     )  # fmt: skip
     out = r.stdout + r.stderr
     assert r.returncode in (0, 5), out  # 5: no test was collected, every module skipped itself
-    assert "14 skipped" in out and "passed" not in out and "failed" not in out, out
+    assert "15 skipped" in out and "passed" not in out and "failed" not in out, out
     for h in ("claude", "codex", "devin", "cursor", "opencode", "grok", "antigravity", "meeting"):
         assert f"SWITCHBOARD_LIVE={h}" in out, out
     assert sorted(p.name for p in (LIVE).glob("test_live_*.py")) == [
         "test_live_antigravity.py",
+        "test_live_antigravity_two_servers.py",
         "test_live_claude.py",
         "test_live_claude_host.py",
         "test_live_claude_long_wait.py",
@@ -1111,6 +1112,36 @@ def test_agy_s_home_holds_the_plugin_values_and_links_the_sign_in_instead_of_cop
     r.scrub()
     assert not any((home / rel).exists() or (home / rel).is_symlink() for rel in antigravity.LINKED)
     assert all((real / rel).read_text() == "synthetic sign-in" for rel in antigravity.LINKED)
+
+
+def test_a_second_broker_is_added_to_agy_as_its_person_would_and_only_its_tools_are_allowed_more(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The two-server run (#1252) adds the other broker with agy's own ``agy mcp add``, in the temp home, with
+    that broker's own token, and its tools are the one thing allowed besides. Fails if the run writes the
+    entry itself (it would then test our idea of agy's file), or allows anything wider."""
+    monkeypatch.setattr(antigravity, "REAL_HOME", str(tmp_path / "real-home"))
+    calls: list[tuple[list[str], str]] = []
+    monkeypatch.setattr(
+        antigravity.subprocess, "run", lambda argv, env, **kw: calls.append((argv, env["HOME"])) or None
+    )
+    r = object.__new__(antigravity.AntigravityRun)
+    r.base, r.path, r.token, r.device = tmp_path / "run", "/usr/bin", "sbat_first", "laptop"
+    r.ws = r.base / "ws"
+    r.ws.mkdir(parents=True)
+    r.broker = type("B", (), {"url": "http://switchboard.localhost:1"})()
+    other = {"url": "http://switchboard.localhost:2", "make_token": lambda self, device: (1, "sbat_second")}
+    r.second = type("B", (), other)()
+    r.prepare()
+    home = r.base / "agy-home"
+    assert [h for _, h in calls] == [str(home)] * 2
+    assert calls[1][0] == [
+        "agy", "mcp", "add", "--header", "Authorization: Bearer sbat_second",
+        "switchboard-2", "http://switchboard.localhost:2/mcp",
+    ]  # fmt: skip
+    assert not (home / ".gemini" / "config" / "mcp_config.json").exists()  # agy's to write
+    settings = json.loads((home / ".gemini" / "antigravity-cli" / "settings.json").read_text())
+    assert settings["permissions"] == {"allow": [*antigravity.ALLOW, "mcp(switchboard-2/*)"]}
 
 
 def test_agy_s_run_never_changes_the_real_config_and_says_if_the_sign_in_moved() -> None:

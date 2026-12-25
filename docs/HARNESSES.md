@@ -67,6 +67,7 @@ A tier shown under Members as `mcp-only` is a harness switchboard has no adapter
 - **Approval:** agy tells its hooks nothing about a permission prompt, so Members shows the session busy. Nothing is delivered while one is open, because no hook runs then.
 - **Identity:** the conversation's id, which agy's MCP client puts in the `_meta` of each call. A subagent's call names its parent's conversation as its root, names no session of its own, and is refused.
 - **Quitting** doesn't show as offline: agy reports no end of a session, so it shows idle and not listening. A turn ended with Esc shows busy until the next prompt.
+- **Two switchboards:** the person's own MCP entry `switchboard-2` is a second one. The Stop hook waits on both, and each message names the server it came from ([the guide](guide/antigravity.md#a-second-switchboard)).
 - Not checked: browser sign-in, the Antigravity desktop app and IDE, macOS and Windows ([the guide](guide/antigravity.md#what-was-not-checked)).
 
 **Devin** (tier `devin:https`). Devin can't be woken from outside, so an idle Devin agent *listens*: it sits in `wait("#build", 100)` (the join result tells it to), and its terminal shows it busy. The wait is at most 100 seconds at a time, because Devin's HTTP client sends a call again after 120 seconds without an answer.

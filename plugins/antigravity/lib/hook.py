@@ -40,14 +40,24 @@ plugin's) and from nowhere else: not the environment, where ``SWITCHBOARD_URL`` 
 this machine, directly (no proxy of the environment), and never follow a redirect: a 3xx is a failure, so the
 token never reaches an address the person did not set.
 
-Everything it reads is bounded: its stdin, the file of values, ``history.jsonl`` and the broker's reply, and a
-tool's answer is walked for batch tokens to a size and a depth, never serialized whole.
+**A second switchboard** (#1252) is the MCP entry named ``switchboard-2`` that its person added with ``agy mcp
+add``, in ``mcp_config.json`` beside ``config.json``; without it nothing here changes. Each server gets its
+own reports with its own token, in a thread each, and a switchboard tool is reported to its own server only. A
+Stop waits on both, and the first message ends the wait. To the other server the turn that message starts was
+not started by it, so its next report says that a turn began (``owed``, kept beside the turn's time): a
+follow-up it sent into the same moment goes back to pending there, and is handed over at that model call. With
+two servers each text begins with the name of the one it came from.
+
+Everything it reads is bounded: its stdin, the files of values, ``history.jsonl`` and the broker's reply, and
+a tool's answer is walked for batch tokens to a size and a depth, never serialized whole.
 """
 
+import collections
 import hashlib
 import http.client
 import json
 import os
+import queue
 import re
 import socket
 import sys
@@ -62,7 +72,14 @@ VERSION = re.compile(r"(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0
 TOKEN = re.compile(r"yk:b\d{1,12}\.[0-9a-f]{8}")
 MAX_TOKENS = 20
 SERVER = "switchboard_switchboard"  # the name agy gives the plugin's server: ``<plugin>_<server>``
-EAGER_PREFIX = "mcp_switchboard_switchboard_"  # agy's name for a tool of it that is loaded eagerly
+SECOND = "switchboard-2"  # the person's own MCP entry for a second switchboard (``agy mcp add``)
+# agy's name for a tool of each that is loaded eagerly, before the tool's own name
+EAGER_PREFIXES = (
+    ("mcp_switchboard_switchboard_", SERVER),
+    ("mcp_switchboard-2_", SECOND),
+    ("mcp_switchboard_2_", SECOND),
+)
+BEARER = re.compile(r"Bearer ([^\s$]+)")  # a token as written: not one with a placeholder in it
 ID_MAX = 128  # an id or a tool's name longer than this is not relayed (the broker takes no more)
 # the events this script reports, by agy's name for them (``hookEventName``)
 EVENTS = frozenset({"SessionStart", "PreInvocation", "PostToolUse", "Stop"})
@@ -75,6 +92,7 @@ MIN_ROUND_S = 10  # the broker holds a round 5 s less than asked and takes no le
 KEEPALIVE_S = 60  # TCP keepalive: the first probe after this much silence, then one this often
 MAX_EXECUTIONS = 10  # agy takes 10 continues in a row and ignores the 11th: listen while executionNum < 10
 REPORT_TIMEOUT = 4  # under the 5 s hooks.json gives every other event
+REPORTS_S = 4.3  # and how long the reports to two servers are waited for, together
 RETRY_STATUSES = (429, 500, 502, 503, 504, 520, 521, 522, 523, 524)
 OUTAGE_LIMIT_S = 120
 INPUT_MAX = 1024 * 1024  # a hook's stdin past this is not read as an event
@@ -84,6 +102,8 @@ READ_MAX = 4 * 1024 * 1024  # how much of history.jsonl, or a message file, is r
 SCAN_MAX = 256 * 1024  # characters of a switchboard tool's answer searched for batch tokens
 SCAN_NODES = 10000  # values of that answer visited, at most
 SCAN_DEPTH = 32  # and how deep
+
+Server = collections.namedtuple("Server", "name base token")  # a switchboard: agy's name for it, and where
 
 
 def plugin_root():
@@ -106,29 +126,78 @@ def plugin_version():
     return version if isinstance(version, str) and VERSION.fullmatch(version) else None
 
 
-def settings():
-    """The address and the token the person entered for this plugin, from agy's ``config.json`` (two folders
-    above the plugin's own), or None when either is missing or anything about the file is odd: no report
-    then. The environment is never read for them."""
+def values_file(name):
+    """The object in one of agy's files of values, two folders above the plugin's own, or None when it is
+    missing, too large or anything but an object."""
     try:
-        path = os.path.join(plugin_root(), "..", "..", "config.json")
-        with open(path, "rb") as f:
+        with open(os.path.join(plugin_root(), "..", "..", name), "rb") as f:
             raw = f.read(CONFIG_MAX + 1)
-        if len(raw) > CONFIG_MAX:
-            return None
-        node = json.loads(raw)
-        for key in ("plugins", "switchboard", "mcp", SERVER, "variables"):
-            if not isinstance(node, dict):
-                return None
-            node = node.get(key)
-        if not isinstance(node, dict):
-            return None
-        url, token = node.get("SWITCHBOARD_URL"), node.get("SWITCHBOARD_AGENT_TOKEN")
+        node = json.loads(raw) if len(raw) <= CONFIG_MAX else None
     except (OSError, ValueError, RecursionError):
         return None
+    return node if isinstance(node, dict) else None
+
+
+def within(node, *keys):
+    """The object at ``keys`` inside ``node``, or None when any step of it is not one."""
+    for key in keys:
+        if not isinstance(node, dict):
+            return None
+        node = node.get(key)
+    return node if isinstance(node, dict) else None
+
+
+def may_send_to(base):
+    """Whether a token may go to this address: only https, or plain http to this machine."""
+    try:
+        u = urlsplit(base)
+    except ValueError:
+        return False
+    return u.scheme == "https" or (
+        u.scheme == "http" and u.hostname in ("localhost", "127.0.0.1", "switchboard.localhost")
+    )
+
+
+def first_server():
+    """The server whose address and token the person entered for this plugin, in agy's ``config.json``, or
+    None when either is missing or anything about the file is odd: no report then. The environment is never
+    read for them."""
+    node = within(values_file("config.json"), "plugins", "switchboard", "mcp", SERVER, "variables")
+    if node is None:
+        return None
+    url, token = node.get("SWITCHBOARD_URL"), node.get("SWITCHBOARD_AGENT_TOKEN")
     if not isinstance(url, str) or not isinstance(token, str) or not url or not token:
         return None
-    return url.rstrip("/"), token
+    return Server(SERVER, url.rstrip("/"), token)
+
+
+def second_server():
+    """The second switchboard: the entry ``switchboard-2`` in agy's ``mcp_config.json``, as ``agy mcp add``
+    writes it, turned on, at one address that ends in ``/mcp``, with one ``Authorization: Bearer`` header.
+    None when it is missing or anything about it is odd, a placeholder included. A project's own MCP file is
+    never read: a repository can't name where a report goes."""
+    entry = within(values_file("mcp_config.json"), "mcpServers", SECOND)
+    if entry is None or entry.get("disabled", False) is not False:
+        return None
+    urls = [entry[key] for key in ("serverUrl", "url") if key in entry]
+    headers = within(entry, "headers") or {}
+    auth = [value for key, value in headers.items() if key.lower() == "authorization"]
+    if len(urls) != 1 or len(auth) != 1 or not isinstance(urls[0], str) or not isinstance(auth[0], str):
+        return None
+    url, bearer = urls[0].rstrip("/"), BEARER.fullmatch(auth[0])
+    if bearer is None or "$" in url or not url.endswith("/mcp"):
+        return None
+    base = url[: -len("/mcp")].rstrip("/")
+    return Server(SECOND, base, bearer.group(1)) if may_send_to(base) else None
+
+
+def servers():
+    """The switchboards this session reports to: the plugin's own, and the person's second one unless it is
+    the same address again."""
+    first, second = first_server(), second_server()
+    if first is not None and second is not None and first.base.lower() == second.base.lower():
+        second = None
+    return [server for server in (first, second) if server is not None]
 
 
 def set_keepalive(sock):
@@ -196,25 +265,18 @@ def opener():
     return o
 
 
-def send(body, timeout, retry_stop=False, info=None):
-    """POST one report to ``/mcp/event`` and return the broker's JSON answer, or None. Only https, or http to
-    this machine, and only with a token: the token is never sent anywhere else. ``info``, when given, gets how
-    a held Stop ended (``X-Switchboard-Park``), or None from a broker that doesn't say."""
-    got = settings()
-    if got is None:
+def send(server, body, timeout, retry_stop=False, info=None):
+    """POST one report to a server's ``/mcp/event`` and return its JSON answer, or None. Only https, or http
+    to this machine: its token is never sent anywhere else. ``info``, when given, gets how a held Stop ended
+    (``X-Switchboard-Park``), or None from a broker that doesn't say."""
+    if not may_send_to(server.base):
         return None
-    base, token = got
-    u = urlsplit(base)
-    if u.scheme != "https" and not (
-        u.scheme == "http" and u.hostname in ("localhost", "127.0.0.1", "switchboard.localhost")
-    ):
-        return None
-    headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
+    headers = {"Authorization": "Bearer " + server.token, "Content-Type": "application/json"}
     version = plugin_version()
     if version:
         headers["X-Switchboard-Plugin-Version"] = version
     req = urllib.request.Request(
-        base + "/mcp/event", data=json.dumps(body).encode(), headers=headers, method="POST"
+        server.base + "/mcp/event", data=json.dumps(body).encode(), headers=headers, method="POST"
     )
     try:
         with opener().open(req, timeout=timeout) as response:
@@ -253,10 +315,10 @@ def watch_s():
         return WATCH_S
 
 
-def park(body):
-    """Wait at Stop for a message, within the hook's own time, in rounds of at most ``round_s()`` seconds: a
-    request that sends and receives nothing for longer is forgotten by a NAT or a proxy on the way (a wake
-    that filled a park after 2287 s never arrived). A round that ran out with no message (``ran_out``) starts
+def park(server, body):
+    """Wait at Stop for a server's message, within the hook's own time, in rounds of at most ``round_s()``
+    seconds: a request that sends and receives nothing for longer is forgotten by a NAT or a proxy on the way
+    (a wake that filled a park after 2287 s never arrived). A round that ran out with no message (``ran_out``) starts
     the next at once; a message, or a park ended early, ends the wait. A round cut short by a proxy is not an
     outage (#838); only time the broker could not be reached counts toward giving up."""
     stop_deadline = time.monotonic() + WAIT_S
@@ -270,7 +332,7 @@ def park(body):
         wait = min(round_s(), remaining)
         info = {}
         try:
-            reply = send({**body, "wait_s": wait}, wait + 10, retry_stop=True, info=info)
+            reply = send(server, {**body, "wait_s": wait}, wait + 10, retry_stop=True, info=info)
         except OSError as err:
             now = time.monotonic()
             if now - began >= 10:
@@ -285,8 +347,9 @@ def park(body):
                     retry_deadline = now + OUTAGE_LIMIT_S
                 if now >= retry_deadline:
                     print(
-                        "[switchboard] Switchboard has been unreachable for at least 2 minutes. "
-                        "The listener stopped. Type in Antigravity to listen again.",
+                        "[switchboard] Switchboard%s has been unreachable for at least 2 minutes. "
+                        "The listener stopped. Type in Antigravity to listen again."
+                        % ("" if server.name == SERVER else " (%s)" % server.name),
                         file=sys.stderr,
                     )
                     return None
@@ -298,6 +361,39 @@ def park(body):
         if reply == {} and ran_out(info.get("park")):
             continue  # the round ran out with no message: the next one parks
         return reply  # a message, or an answer that ended the park early (a pause, a newer Stop)
+
+
+def each(ours, ask, seconds=None):
+    """Ask every server at once, in a thread each, and yield ``(server, answer)`` as they come, for at most
+    ``seconds``. A thread that failed answers None, so a wait on all of them always ends."""
+    answers = queue.Queue()
+
+    def run(server):
+        got = None
+        try:
+            got = ask(server)
+        finally:
+            answers.put((server, got))
+
+    for server in ours:
+        threading.Thread(target=run, args=(server,), daemon=True).start()
+    deadline = None if seconds is None else time.monotonic() + seconds
+    for _ in ours:
+        try:
+            yield answers.get(timeout=None if deadline is None else max(0, deadline - time.monotonic()))
+        except queue.Empty:
+            return
+
+
+def report(ours, body, own=None):
+    """Report one event to every server, with what ``own`` says of each for it alone; what each answered, by
+    its name (a server that gave no answer in time has none)."""
+    def ask(server):
+        return send(server, {**body, **(own(server) if own else {})}, REPORT_TIMEOUT)
+
+    if len(ours) == 1:
+        return {ours[0].name: ask(ours[0])}
+    return {server.name: got for server, got in each(ours, ask, REPORTS_S)}
 
 
 def ran_out(park):
@@ -341,19 +437,22 @@ def batch_tokens(value):
 
 
 def own_tool(call):
-    """The name of the switchboard tool a ``toolCall`` is (``say``), or None when it is any other tool:
-    ``call_mcp_tool`` with this plugin's server named in its arguments, or agy's eager name for one."""
+    """The server and the name of the switchboard tool a ``toolCall`` is (``say``), or None when it is any
+    other tool: ``call_mcp_tool`` with one of the two servers named in its arguments, or agy's eager name for
+    a tool of one."""
     if not isinstance(call, dict):
         return None
     name = call.get("name")
+    server, tool = None, None
     if name == "call_mcp_tool":
         args = call.get("args")
-        if isinstance(args, dict) and args.get("ServerName") == SERVER:
-            return short(args.get("ToolName"))
-        return None
-    if isinstance(name, str) and name.startswith(EAGER_PREFIX):
-        return short(name[len(EAGER_PREFIX) :])
-    return None
+        if isinstance(args, dict) and args.get("ServerName") in (SERVER, SECOND):
+            server, tool = args["ServerName"], short(args.get("ToolName"))
+    elif isinstance(name, str):
+        for prefix, of in EAGER_PREFIXES:
+            if name.startswith(prefix):
+                server, tool = of, short(name[len(prefix) :])
+    return None if tool is None else (server, tool)
 
 
 # ------------------------------------------------------------------------- what a prompt looks like
@@ -366,38 +465,65 @@ def prompt_file(sid):
     return os.path.join(data, "turns", hashlib.sha256(sid.encode()).hexdigest()[:32])
 
 
-def note_turn(sid):
-    """Write the time (ms) this turn began, durably enough to be read at its Stop: a temporary file and a
-    rename. Best effort: a turn with no such file has no check for a queued prompt."""
+def read_turn(sid):
+    """What is kept of this conversation's turn, or an empty object when the file is missing, can't be read,
+    or holds anything else."""
     path = prompt_file(sid)
     if path is None:
-        return
+        return {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            got = json.load(f)
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
+def write_turn(sid, turn):
+    """Write it, durably enough to be read by the conversation's next hook: a temporary file and a rename.
+    Whether it was written."""
+    path = prompt_file(sid)
+    if path is None:
+        return False
     tmp = "%s.%d.tmp" % (path, os.getpid())
     try:
         os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"t": int(time.time() * 1000)}, f)
+            json.dump(turn, f)
         os.replace(tmp, path)
     except OSError:
         try:
             os.unlink(tmp)
         except OSError:
             pass
+        return False
+    return True
+
+
+def note_turn(sid):
+    """Write the time (ms) this turn began, to be read at its Stop. Best effort: a turn with no such file has
+    no check for a queued prompt."""
+    write_turn(sid, {**read_turn(sid), "t": int(time.time() * 1000)})
 
 
 def turn_began(sid):
-    """The time (ms) this conversation's turn began, or None when the file is missing, can't be read, or holds
-    anything but an object with a number."""
-    path = prompt_file(sid)
-    if path is None:
-        return None
-    try:
-        with open(path, encoding="utf-8") as f:
-            got = json.load(f)
-    except (OSError, ValueError, RecursionError):
-        return None
-    t = got.get("t") if isinstance(got, dict) else None
+    """The time (ms) this conversation's turn began, or None when nothing usable says so."""
+    t = read_turn(sid).get("t")
     return t if isinstance(t, (int, float)) and not isinstance(t, bool) else None
+
+
+def owed(sid):
+    """The names of the servers that have not been told that this turn began: a message of the other one
+    started it."""
+    names = read_turn(sid).get("owed")
+    return [name for name in (SERVER, SECOND) if name in names] if isinstance(names, list) else []
+
+
+def owe(sid, names):
+    """Keep which servers those are. Whether it was written."""
+    turn = read_turn(sid)
+    turn.pop("owed", None)
+    return write_turn(sid, {**turn, "owed": list(names)} if names else turn)
 
 
 class Conversation:
@@ -559,6 +685,50 @@ def is_valid_context(reply):
     return set(inner) == {"systemMessage"} and isinstance(text, str) and bool(text)
 
 
+def named(ours, server, text):
+    """The text as agy's model reads it: with two servers, under the name of the one it came from, which is
+    also the name of the MCP server whose tools answer it."""
+    return text if len(ours) == 1 else "[switchboard server: %s]\n%s" % (server, text)
+
+
+def model_call(ours, sid, body, n):
+    """Report a call of the model to each server and print what the ones with something to say answered, as
+    one system message. A server that is owed the turn's start is told that a turn began (``invocation_num``
+    0) until it answers: it takes back a follow-up it sent while the other server's was the one agy ran."""
+    if n == 0:
+        note_turn(sid)  # the time this turn began, for its Stop to look for a prompt typed since
+    late = owed(sid)
+    replies = report(ours, body, lambda s: {"invocation_num": 0 if s.name in late else n})
+    texts = [
+        named(ours, s.name, replies[s.name]["injectSteps"][0]["systemMessage"]["systemMessage"])
+        for s in ours
+        if is_valid_context(replies.get(s.name))
+    ]
+    if texts:  # first of all: agy may end the hook (Esc), and the servers count these as read
+        step = {"systemMessage": {"systemMessage": "\n\n".join(texts)}}
+        print(json.dumps({"injectSteps": [step]}), flush=True)
+    still = [s.name for s in ours if s.name in late and replies.get(s.name) is None]
+    if still != late:
+        owe(sid, still)
+
+
+def listen(ours, sid, body):
+    """Wait at Stop for a message of any server, and print the first. Before two are waited on, both are
+    owed the next turn's start, and the one that starts it no longer is: without a place to keep that, only
+    the first is waited on, and the other is told that the session is idle."""
+    waits = ours
+    if len(ours) > 1 and not owe(sid, [s.name for s in ours]):
+        report(ours[1:], body)
+        waits = ours[:1]
+    parks = [(s, park(s, body)) for s in waits] if len(waits) < 2 else each(waits, lambda s: park(s, body))
+    for server, reply in parks:
+        if is_valid_continue(reply):
+            if len(waits) > 1:
+                owe(sid, [s.name for s in ours if s is not server])
+            print(json.dumps({**reply, "reason": named(ours, server.name, reply["reason"])}))
+            return
+
+
 def main():
     try:
         raw = sys.stdin.buffer.read(INPUT_MAX + 1)
@@ -579,28 +749,27 @@ def main():
     model = short(p.get("modelName"))
     if model is not None:
         body["model"] = model
+    ours = servers()
     if event == "PreInvocation":
         n = counter(p.get("invocationNum"))
         if n is None:
             return
-        body["invocation_num"] = n
-        if n == 0:
-            note_turn(sid)  # the time this turn began, for its Stop to look for a prompt typed since
-        reply = send(body, REPORT_TIMEOUT)
-        if is_valid_context(reply):
-            print(json.dumps(reply))
+        model_call(ours, sid, body, n)
         return
     if event == "PostToolUse":
         tool = own_tool(p.get("toolCall"))
         if tool is None:
             return  # one of agy's own tools, or another server's: nothing of it leaves the machine
-        body["tool_name"] = tool
+        name, body["tool_name"] = tool
+        # to its own server, unless that one has yet to hear that the turn began: a tool of the turn would
+        # confirm a follow-up of its own that never ran
+        ours = [s for s in ours if s.name == name and name not in owed(sid)]
         # only the batch tokens: the broker reads nothing else of the answer
         body["tool_response"] = " ".join(batch_tokens(p.get("result")))
-        send(body, REPORT_TIMEOUT)
+        report(ours, body)
         return
     if event == "SessionStart":
-        send(body, REPORT_TIMEOUT)
+        report(ours, body)
         return
     # Stop
     reason = short(p.get("terminationReason"))
@@ -619,13 +788,13 @@ def main():
         listening = False  # no folder to watch: a hook that couldn't step aside never waits
     if not listening:
         # idle, and not listening: the person's next prompt starts again (or, past 10 continues, it must)
-        send(body, REPORT_TIMEOUT)
+        report(ours, body)
         return
     step_aside_when_needed(conv, os.getppid())
-    reply = park(body)
-    if is_valid_continue(reply):
-        print(json.dumps(reply))
+    listen(ours, sid, body)
 
 
 if __name__ == "__main__":
     main()
+    sys.stdout.flush()
+    os._exit(0)  # now, with whatever is still waiting on the other server: the broker sees its request close
