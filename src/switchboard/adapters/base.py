@@ -29,6 +29,10 @@ HOOK_CONTEXT_EVENTS: dict[str, frozenset[str]] = {
     # Grok Build: only a tool hook's additionalContext reaches the model; SessionStart's and
     # UserPromptSubmit's output never does (measured with a stand-in model, 1.0.89, #851)
     "grok": frozenset({"PostToolUse", "PostToolUseFailure"}),
+    # Antigravity CLI: a PreInvocation hook's injectSteps reaches the model before its next call; a tool hook
+    # can only replace the tool's result, so none carries context (#1246). A turn's first PreInvocation is
+    # read as UserPromptSubmit (§49.20), so both names are one hook.
+    "antigravity": frozenset({"UserPromptSubmit", "PreInvocation"}),
     "opencode": frozenset(),  # V2 status reports never inject tool context (§49.12)
     # synthetic hook events from scripted test agents (test mode only)
     "test": frozenset({"UserPromptSubmit", "PostToolUse", "PostToolUseFailure"}),
@@ -73,6 +77,8 @@ CLIENT_WAIT_LIMIT_S: dict[str, int] = {
     # Grok Build ends an MCP call at its tool_timeout_sec, 6000 s by default (its own docs, 1.0.89); held to
     # Claude Code's 600, which was measured, since a longer wait is not needed with a Stop listener (#851)
     "grok": 600,
+    # Antigravity CLI's default tool timeout is 180 s (its docs); held 10 s under it (#1246)
+    "antigravity": 170,
     "test": 50,  # the scripted test agent (§9.6) has no client: the old default
 }
 # A harness that is not in the table gets the lowest cap there is: an unrecognized value fails closed.
@@ -94,6 +100,7 @@ def waits_over_client_limit(cfg: Config) -> list[tuple[str, int, int]]:
         "cursor": cfg.cursor.wait_cap_s,
         "opencode": cfg.opencode.wait_cap_s,
         "grok": cfg.grok.wait_cap_s,
+        "antigravity": cfg.antigravity.wait_cap_s,
     }
     return [(h, v, client_wait_limit(h)) for h, v in sections.items() if v > client_wait_limit(h)]
 
@@ -138,6 +145,7 @@ class Adapter:
             "devin": (c.devin.ctx_max_chars, c.devin.wait_cap_s),
             "opencode": (c.delivery.batch_max_chars, c.opencode.wait_cap_s),
             "grok": (c.grok.ctx_max_chars, c.grok.wait_cap_s),
+            "antigravity": (c.antigravity.ctx_max_chars, c.antigravity.wait_cap_s),
         }
         ctx, wait = table.get(self.harness, (c.delivery.batch_max_chars, UNKNOWN_WAIT_LIMIT_S))
         wait = min(wait, client_wait_limit(self.harness))  # never past what the harness's client allows

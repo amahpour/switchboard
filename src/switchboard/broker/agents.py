@@ -191,6 +191,9 @@ HOOK_EVENTS: dict[str, frozenset[str]] = {
             "SessionEnd",
         }
     ),
+    # Antigravity CLI (§49.20): its plugin's command hooks. Every PreInvocation of a turn but its first is a
+    # canonical event of its own: the session is busy, and it may carry context.
+    "antigravity": frozenset({"SessionStart", "UserPromptSubmit", "PreInvocation", "PostToolUse", "Stop"}),
     "devin": frozenset(
         {
             "SessionStart",

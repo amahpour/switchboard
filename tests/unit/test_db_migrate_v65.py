@@ -41,7 +41,7 @@ def test_a_schema_64_database_gains_an_empty_coordinator_table_and_keeps_every_r
     backup = db.connect(db.backup_path_for(path, 64), readonly=True)
     fresh = db.open_db(tmp_path / "fresh.db")
     try:
-        assert db.schema_version(con) == db.SCHEMA_VERSION == 71
+        assert db.schema_version(con) == db.SCHEMA_VERSION == 72
         assert db.schema_version(backup) == 64
         assert backup.execute(TABLE).fetchone() is None
         assert db.row_counts(con, db.tables_of(64)) == counts

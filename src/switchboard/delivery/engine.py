@@ -1627,7 +1627,7 @@ class Engine:
             new = "waiting-approval"
         elif E in ("SessionStart",):
             new = "idle"
-        elif E in ("UserPromptSubmit", "PostToolUse", "PostToolUseFailure"):
+        elif E in ("UserPromptSubmit", "PreInvocation", "PostToolUse", "PostToolUseFailure"):
             new = "busy"
         elif E in ("Stop", "Interrupt"):
             if not tainted and not relisten:

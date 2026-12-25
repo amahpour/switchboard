@@ -18,6 +18,10 @@ Grok Build (§49.15) holds its Stop hook open the same way, a command hook of it
 ``/mcp/event``, and the answer is ``decision: block`` with the message. Grok allows 8 such blocks in one
 turn and then ends it without another Stop, so the plugin stops listening after 7 and reports a plain Stop.
 
+Antigravity CLI (§49.20) does too: a command hook of its plugin posting to ``/mcp/event``, answered with
+``decision: continue`` and the message. It takes 10 such continues in a row, so the plugin listens while the
+turn's ``executionNum`` is under 10, and a busy session gets context from its ``PreInvocation`` hook.
+
 OpenCode V2 uses the same listener path from its plugin, and queues the broker's exact wake text
 as its next turn (§49.12). Its busy sessions pull through read()/wait()/say() only.
 
@@ -63,6 +67,7 @@ CLAUDE_TIER = "claude:https"
 CODEX_TIER = "codex:https"
 CURSOR_TIER = "cursor:https"
 GROK_TIER = "grok:https"
+ANTIGRAVITY_TIER = "antigravity:https"
 DEVIN_TIER = "devin:https"
 OPENCODE_TIER = "opencode:https"
 # how Devin names the tools of the plugin's HTTPS server in its hooks (``mcp__<server>__<tool>``)
@@ -123,6 +128,24 @@ GROK_NO_SESSION = (
 )
 # Grok Build's Notification type of an open tool approval prompt (recorded, 1.0.89, #851)
 GROK_APPROVAL_NOTIFICATION = "permission_prompt"
+
+# Antigravity CLI's Stop hook waits about an hour (the plugin's 3660 s, in rounds of at most 900 s), and agy
+# takes 10 continues in a row (measured, agy 1.6.4, #1246): the plugin listens only while the turn's
+# executionNum is under 10 and then reports a plain Stop. Either way nothing listens until the person's next
+# prompt, as with Grok.
+ANTIGRAVITY_NOTE = "over HTTPS: woken at stop, for up to 1 hour and 10 wakes a turn; then type in Antigravity"
+ANTIGRAVITY_IDLE_WHY = (
+    "not listening: no Stop hook waiting (Antigravity's lasts up to 1 hour after a turn ends, and stops after"
+    " 10 wakes in a row); type in Antigravity to start listening again"
+)
+ANTIGRAVITY_PARK_LIMIT = (
+    ", for up to 1 hour after your turn ends and at most 10 times before your user next types. After that,"
+    " later mentions stay queued until your user types in Antigravity"
+)
+ANTIGRAVITY_NO_SESSION = (
+    "this Antigravity call names no session of its own: a subagent's call, or one with no conversation id,"
+    " can't join or post; ask the main agent (docs/guide/antigravity.md)"
+)
 
 
 def _held(secs: float) -> str:
@@ -414,6 +437,53 @@ class HttpsGrokAdapter(Listening):
         # A Stop block continues the turn with no UserPromptSubmit (measured, 1.0.89), so one before the
         # follow-up's next hook is the person's own prompt: they sent it while the hook waited, which ends the
         # hook, and the follow-up did not run. It goes back to pending.
+        return "human_prompt"
+
+
+class HttpsAntigravityAdapter(Listening):
+    """Antigravity CLI over HTTPS (§49.20), keyed by the conversation id its MCP client sends in the ``_meta``
+    of every ``tools/call`` (``antigravity.google/conversation_id``) and its hooks report. A call whose root
+    conversation is another's is a subagent's: it names no session (``broker/agent_http.py`` leaves the thread
+    out), and is refused here.
+
+    Its plugin's Stop hook waits about an hour, in rounds of at most 15 minutes; the answer is
+    ``decision: continue`` with the message, which agy gives the model as a system message and goes on. agy
+    takes 10 continues in a row, so the plugin listens only while ``executionNum`` is under 10 and then
+    reports a
+    plain Stop: the session is idle and not listening until its person types, which the tier note, the join
+    text and the parked reason say. agy tells its hooks nothing of a permission prompt, so there is no
+    approval
+    status (§49.20). A ``continue`` keeps counting ``invocationNum``, so a turn that starts at 0 while a
+    follow-up is out is its person's own prompt, or a background report: the follow-up did not run."""
+
+    reports_approval_mode = False  # agy's hooks carry no permission mode
+    idle_why = ANTIGRAVITY_IDLE_WHY
+    park_limit = ANTIGRAVITY_PARK_LIMIT
+    long_wait_note = LONG_WAIT_NOTE
+
+    def __init__(self, cfg: Config):
+        super().__init__("antigravity", cfg)
+
+    def tier(self, p: Participant | None) -> tuple[str, str | None]:
+        return ANTIGRAVITY_TIER, ANTIGRAVITY_NOTE
+
+    def session_key(self, host: str, thread_id: str | None, *, test_session: str | None = None) -> str:
+        if not thread_id:
+            raise ValueError(ANTIGRAVITY_NO_SESSION)
+        return session_key("antigravity", host, thread_id)
+
+    def continue_verdict(self, p: Participant, acked: bool, ev: HookEvent) -> str | None:
+        # the model call a continue started (any PreInvocation after the first of a turn) confirms it, once
+        # the
+        # answer went out
+        if ev.ev == "PreInvocation":
+            return "confirm" if acked else None
+        return super().continue_verdict(p, acked, ev)
+
+    def prompt_verdict(self, acked: bool) -> str | None:
+        # A continue keeps counting invocationNum (measured, agy 1.6.4), so a turn that starts at 0 before the
+        # follow-up's next hook is its person's own prompt or a background report: the follow-up did not run.
+        # It goes back to pending.
         return "human_prompt"
 
 

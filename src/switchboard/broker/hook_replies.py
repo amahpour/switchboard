@@ -39,6 +39,10 @@ CONTEXT_EVENTS = {
     # Grok Build: a tool hook's additionalContext reaches the model as a system reminder; SessionStart's and
     # UserPromptSubmit's output never does (measured with a stand-in model, 1.0.89, #851)
     "grok": ("PostToolUse", "PostToolUseFailure"),
+    # Antigravity CLI: a PreInvocation hook's injectSteps; its first one of a turn reaches the broker as
+    # UserPromptSubmit (§49.20), the same hook. No tool hook carries context: agy could only replace the
+    # result.
+    "antigravity": ("UserPromptSubmit", "PreInvocation"),
 }
 # ...and which may print a continue: the Stop of Devin, Cursor and Grok Build (Claude's Stop is its listener,
 # and Codex's block is written by ``reply_for``).
@@ -46,8 +50,16 @@ CONTINUE_EVENTS = {
     "devin": ("Stop",),
     "cursor": ("stop",),
     "grok": ("Stop",),
+    "antigravity": ("Stop",),
 }
-CONTEXT_MAX = {"claude": 10000, "codex": 5000, "devin": 6000, "cursor": 8000, "grok": 8000}
+CONTEXT_MAX = {
+    "claude": 10000,
+    "codex": 5000,
+    "devin": 6000,
+    "cursor": 8000,
+    "grok": 8000,
+    "antigravity": 8000,
+}
 
 
 def clip(value: Any, n: int = 128) -> str | None:
@@ -76,6 +88,8 @@ def render(harness: str, event: str, out: Any) -> dict[str, Any] | None:
             return None
         if harness == "cursor":
             return {"additional_context": text}
+        if harness == "antigravity":
+            return {"injectSteps": [{"systemMessage": {"systemMessage": text}}]}
         return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}
     if kind == "continue" and event in CONTINUE_EVENTS.get(harness, ()):
         if harness in ("devin", "grok"):
@@ -83,6 +97,8 @@ def render(harness: str, event: str, out: Any) -> dict[str, Any] | None:
             return {"decision": "block", "reason": text}
         if harness == "cursor":
             return {"followup_message": text}
+        if harness == "antigravity":
+            return {"decision": "continue", "reason": text}
     return None
 
 
@@ -101,6 +117,14 @@ def reply_for(harness: str, event: str, out: Any) -> dict[str, Any] | None:
         reply = render(harness, event, out)
     if harness == "cursor" and reply in ({"additional_context": text}, {"followup_message": text}):
         return reply
+    if harness == "antigravity":
+        # Antigravity's two shapes (§49.20): injectSteps at its PreInvocation (a turn's first, which the
+        # broker
+        # reads as UserPromptSubmit, or a later one), and a Stop's continue. Exactly these and no other.
+        context = {"injectSteps": [{"systemMessage": {"systemMessage": text}}]}
+        if event in ("UserPromptSubmit", "PreInvocation") and reply == context:
+            return reply
+        return reply if event == "Stop" and reply == {"decision": "continue", "reason": text} else None
     return reply if _shape_ok(reply, event, text) else None
 
 

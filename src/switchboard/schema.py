@@ -169,7 +169,10 @@ PARTICIPANTS = sa.Table(
     sa.Column("status_line", TEXT),
     sa.Column("status_line_at", REAL),
     sa.UniqueConstraint("harness", "session_key"),
-    check("harness IN ('claude','codex','cursor','devin','opencode','grok','cloud','test','unknown')"),
+    check(
+        "harness IN ('claude','codex','cursor','devin','opencode','grok','antigravity',"
+        "'cloud','test','unknown')"
+    ),
     check("status IN ('starting','idle','busy','waiting-approval','offline')"),
     check("approval_mode IN ('bypass','prompting','unknown')"),
 )

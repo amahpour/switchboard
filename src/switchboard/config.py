@@ -19,7 +19,7 @@ SCREEN_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,23}$")
 VOICE_RE = re.compile(r"[a-z0-9_]{1,32}")
 # Agents may not take a screen name that starts with the human's name, so a login
 # name that prefixes a harness's usual names (claude-1, dev -> devin-1) is not used.
-_AGENT_PREFIXES = ("claude", "codex", "cursor", "devin", "grok")
+_AGENT_PREFIXES = ("claude", "codex", "cursor", "devin", "grok", "antigravity")
 FALLBACK_HUMAN_NAME = "me"
 
 
@@ -111,6 +111,13 @@ class CursorCfg:
 # Grok Build has a Stop listener too (§49.15), so its wait() default is Claude Code's and Codex's 60 s.
 @dataclass(frozen=True)
 class GrokCfg:
+    wait_cap_s: int = 60
+    ctx_max_chars: int = 8000
+
+
+# Antigravity CLI has a Stop listener too (§49.20), so its wait() default is the same 60 s.
+@dataclass(frozen=True)
+class AntigravityCfg:
     wait_cap_s: int = 60
     ctx_max_chars: int = 8000
 
@@ -334,6 +341,7 @@ class Config:
     devin: DevinCfg = field(default_factory=DevinCfg)
     opencode: OpenCodeCfg = field(default_factory=OpenCodeCfg)
     grok: GrokCfg = field(default_factory=GrokCfg)
+    antigravity: AntigravityCfg = field(default_factory=AntigravityCfg)
     review: ReviewCfg = field(default_factory=ReviewCfg)
     security: SecurityCfg = field(default_factory=SecurityCfg)
     meeting: MeetingCfg = field(default_factory=MeetingCfg)
@@ -367,6 +375,7 @@ _SECTIONS = {
     "devin": DevinCfg,
     "opencode": OpenCodeCfg,
     "grok": GrokCfg,
+    "antigravity": AntigravityCfg,
     "review": ReviewCfg,
     "security": SecurityCfg,
     "meeting": MeetingCfg,
