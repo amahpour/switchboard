@@ -291,6 +291,7 @@ def test_a_server_that_is_restarting_is_named_as_that_and_not_as_broken(
         text = Bridge.text(broken)
         assert HOSTED in text and RAW_MARKER not in text
         assert ("may be restarting" in text) is restarting, text
+        assert ("read the room before you send" in text) is restarting, text  # a 504 can follow a stored say
         assert ("returned an error" in text) is not restarting, text
         sent = len(two.calls("say"))
         two.mode = "ok"

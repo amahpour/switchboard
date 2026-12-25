@@ -84,7 +84,11 @@ OWN_TOOL = re.compile(r"mcp__switchboard__(.+)")
 LOOPBACK = re.compile(r"(localhost|127\.0\.0\.1|[a-z0-9-]+(\.[a-z0-9-]+)*\.localhost)")
 GENERIC_DOWN = "switchboard server {label} could not be reached"
 GENERIC_ERR = "switchboard server {label} returned an error"
-GENERIC_AWAY = "switchboard server {label} is not answering right now (it may be restarting): try again in a minute"
+# the call may have gone through before the gateway gave up on it, so a repeated message is checked for first
+GENERIC_AWAY = (
+    "switchboard server {label} is not answering right now (it may be restarting): try again in a minute, "
+    "and read the room before you send a message again"
+)
 # What a proxy answers for a server that is away, an upgrade's restart included (Cloudflare's own are 520 to 524),
 # and the 503 of a switchboard that is stopping.
 AWAY_STATUSES = frozenset({502, 503, 504, 520, 521, 522, 523, 524})
