@@ -2380,7 +2380,7 @@ wheels = [
 
 [[package]]
 name = "switchboard-chat"
-version = "1.36.2"
+version = "1.37.0"
 source = { editable = "." }
 dependencies = [
     { name = "alembic" },
