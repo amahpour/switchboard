@@ -3,7 +3,7 @@
 ``tests/integration/test_codex_two_servers.py`` points the two-servers bridge at these to see exactly
 what each origin was sent: which token, which tool, which session it was deleted with. It speaks just enough
 of Streamable HTTP for the bridge (``initialize``, ``tools/list``, ``tools/call`` and a ``DELETE``), and can
-answer a redirect or a 500 whose body holds a marker the bridge must never repeat.
+answer a redirect, or an error status whose body holds a marker the bridge must never repeat.
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ class Recorder:
         hook_delay_s: float = 0.0,
     ) -> None:
         self.name = name
-        self.mode = mode  # "ok" | "500" | "redirect"
+        self.mode = mode  # "ok" | "redirect" | an error status, such as "500" (a test may change it mid-run)
         self.hook_text = hook_text  # what the hook tool answers with
         self.redirect_to = redirect_to
         self.hook_delay_s = hook_delay_s  # how long a call of the hook tool takes to answer
@@ -79,8 +79,8 @@ class Recorder:
                             "body": body,
                         }
                     )
-                if outer.mode == "500":
-                    self._send(500, RAW_MARKER.encode())
+                if outer.mode.isdigit():
+                    self._send(int(outer.mode), RAW_MARKER.encode())
                     return
                 if outer.mode == "redirect":
                     self._send(307, b"", {"Location": outer.redirect_to})
