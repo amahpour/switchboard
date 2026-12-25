@@ -1312,7 +1312,8 @@ def test_a_logo_on_a_tile_shows_everywhere_its_avatar_does(
     member = page.locator(f'#buddy-list .member[data-name="{name}"]')
     check("member", member.locator(avatar_class))
     with page.expect_response(lambda r: f"/members/{name}" in r.url and r.request.method == "GET"):
-        member.click()
+        # the avatar, not the row's middle: a "?" chip (approval mode unknown) can be there, and opens its tip
+        member.locator(avatar_class).click()
     expect(page.locator("#insp-name")).to_contain_text(name)
     check("inspector", page.locator(f"#insp-body .insp-id > {avatar_class}"))
 
