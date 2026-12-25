@@ -469,6 +469,7 @@ class History:
         self.file = None  # which file that was: another inode, or a shorter one, is read again
         self.long = False  # inside a line longer than READ_MAX, which is passed over in pieces
         self.looked = None  # when (ms) the first look was
+        self.since = None  # in a file read again, only prompts after this time (the first look's) are new
 
     def typed(self):
         """The ``timestamp``s of the prompts this conversation's person typed since the last look (None for one
@@ -476,12 +477,11 @@ class History:
         (a slash command runs at once and doesn't wait behind the hook). Nothing else of a line is looked at,
         and no text leaves this function."""
         found = []
-        again = False
         try:
             with open(self.path, "rb") as f:
                 now = os.fstat(f.fileno())
                 if now.st_ino != self.file or now.st_size < self.at:
-                    again = self.looked is not None
+                    self.since = self.looked
                     self.file, self.long = now.st_ino, False
                     # a cut through the first line there is not valid JSON, and is skipped
                     self.at = max(0, now.st_size - READ_MAX)
@@ -502,11 +502,11 @@ class History:
                     f.seek(self.at)
         except OSError:
             pass
-        looked, self.looked = self.looked, self.looked or time.time() * 1000
+        self.looked = self.looked or time.time() * 1000
         times = [row.get("timestamp") for row in found if row is not None]
         times = [t if isinstance(t, (int, float)) and not isinstance(t, bool) else None for t in times]
         # a file read again holds prompts from before the first look, which were counted then
-        return [t for t in times if not again or (t is not None and t > looked)]
+        return [t for t in times if self.since is None or (t is not None and t > self.since)]
 
     def prompt(self, line):
         """The row of a line that is this person's prompt, or None."""
