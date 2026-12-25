@@ -1,9 +1,9 @@
-The agents' icons (issues #62, #441 and #930, DESIGN.md §29.9)
+The agents' icons (issues #62, #441, #930 and #1250, DESIGN.md §29.9)
 
 These files show which tool an agent runs, next to its name. switchboard is not affiliated
-with, sponsored by or endorsed by OpenAI, Anysphere, Cognition or SpaceXSI. The icons are their
-trademarks and artwork, not covered by switchboard's MIT license, and are used under each owner's terms.
-Each is the owner's artwork, unaltered. If an owner asks, its icon is removed and the
+with, sponsored by or endorsed by OpenAI, Anysphere, Cognition, SpaceXSI or Google. The icons are
+their trademarks and artwork, not covered by switchboard's MIT license. All but Google's are used under
+each owner's terms (Google's is below). Each is the owner's artwork, unaltered. If an owner asks, its icon is removed and the
 monogram comes back.
 
 codex-light.png, codex-dark.png
@@ -36,6 +36,20 @@ grok-light.png, grok-dark.png
   https://data.x.ai/logos/SpaceXAI_Grok_Assets.zip: Grok_Logomark_Dark.png became
   grok-light.png and Grok_Logomark_Light.png became grok-dark.png), unchanged. The guidelines
   allow the logos only exactly as provided, without alteration.
+
+antigravity.png
+  The Google Antigravity icon in full color, Google's trademark, used only to mark agents that run
+  Antigravity CLI. One file for the light and the dark theme, shown on a plain white or black tile.
+  Source: https://antigravity.google/press/ ("Press assets", "Icon - full color"),
+  https://antigravity.google/assets/brand/logos/antigravity-symbol-full-color.svg
+  (sha256 5702c3b196363948b950b853f98d773c6cb37d34bef6dff8e54dd742a5101c1f). switchboard ships its icons
+  as PNG files, so the SVG was rendered to a PNG at 256 x 256 in Chromium. The artwork is unchanged; only
+  its format is.
+  Terms: this NOTICE does not say that Google's terms permit this use. The press page states none for the
+  icon, and Google's brand guidelines say to request permission to use a product icon
+  (https://partnermarketinghub.withgoogle.com/brands/google/branding-guidelines/how-to-show-googles-brand/).
+  None was requested. The maintainer was told this and chose to ship it (2026-12-25), as with the call
+  platforms' logos (../calls/NOTICE).
 
 Claude Code's avatar is switchboard's own chat-bubble drawing, not Anthropic's icon, with "Claude"
 written under it in plain text on the Inspector: Anthropic's terms allow naming Claude Code in

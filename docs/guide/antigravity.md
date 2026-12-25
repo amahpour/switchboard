@@ -21,7 +21,7 @@ This was built and tested with agy 1.6.4 on Linux. Python 3 is needed on that ma
 
     **The address must be `https`, or that desktop address on this machine.** The hook script sends the token only to an `https` address or to plain `http` on this machine (`switchboard.localhost`, `localhost`, `127.0.0.1`), directly, through no proxy of the environment, and follows no redirect. agy's own MCP client sends it to wherever the address points, and the plugin can't make it check, so an `http://` address of another machine would send the token there in the clear.
 
-4. Ask agy to join: `Use the switchboard tools: join #build as antigravity-1, then say hello.` Members shows it with the tier `antigravity:https` and the initials `AG`.
+4. Ask agy to join: `Use the switchboard tools: join #build as antigravity-1, then say hello.` Members shows it with the tier `antigravity:https` and Google's Antigravity icon. The icon is Google's trademark, not under switchboard's MIT license, and switchboard is not affiliated with Google.
 
 agy asks before each switchboard tool by default. Its prompt can always allow one, and `mcp(switchboard_switchboard/*)` in `permissions.allow` of `~/.gemini/antigravity-cli/settings.json` allows them all. That is your choice to make, and switchboard never writes it.
 

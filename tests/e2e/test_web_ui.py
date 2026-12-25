@@ -32,7 +32,7 @@ import shutil
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import pytest
 from conftest import PHASE_REPORTS, TEST_HUMAN, InProcBroker, sanitize_env
@@ -1232,82 +1232,112 @@ def test_devin_s_logo_follows_the_theme_setting(ui: UI) -> None:
         assert look["img"] == f"/static/agents/devin-{want}.png", (theme, scheme, look)
 
 
-def a_grok_room(ui: UI, room: str) -> None:
-    """A room with one agent, grok-1, that is a Grok Build session, and two messages from it (the second
-    replies to the first), so every place an avatar shows has one."""
+class Logo(NamedTuple):
+    """How a vendor's logo on a plain tile looks: the harness, its unseen letters, its file for a scheme and
+    how much of the tile it fills."""
+
+    harness: str
+    letters: str
+    file: Callable[[str], str]
+    size: str
+
+
+GROK = Logo("grok", "GK", lambda scheme: f"grok-{scheme}.png", "72% auto")
+ANTIGRAVITY = Logo("antigravity", "AG", lambda scheme: "antigravity.png", "80% auto")
+TILE = {"light": "rgb(255, 255, 255)", "dark": "rgb(0, 0, 0)"}
+
+
+def a_logo_room(ui: UI, room: str, harness: str) -> str:
+    """A room with one agent that runs ``harness``, and two messages from it (the second replies to the
+    first), so every place an avatar shows has one. Returns its name."""
+    name = f"{harness}-1"
     ui.world.create_room(f"#{room}")
-    ui.world.add_agents(f"#{room}", ("grok-1",))
-    first = ui.world.agent_say(f"#{room}", "grok-1", "Looking at the failing test.")
-    ui.world.agent_say(f"#{room}", "grok-1", "Found it.", reply_to=first)
-    ui.world.set_member_harness(f"#{room}", "grok-1", "grok")
+    ui.world.add_agents(f"#{room}", (name,))
+    first = ui.world.agent_say(f"#{room}", name, "Looking at the failing test.")
+    ui.world.agent_say(f"#{room}", name, "Found it.", reply_to=first)
+    ui.world.set_member_harness(f"#{room}", name, harness)
+    return name
 
 
-@pytest.mark.parametrize("phone", [False, True])
-@pytest.mark.parametrize("scheme", ["light", "dark"])
-def test_grok_s_logo_shows_everywhere_its_avatar_does(ui: UI, scheme: str, phone: bool) -> None:
-    """#930: a Grok Build session shows xAI's Grok mark for the scheme (the dark mark on a white tile in a
-    light page, the white mark on a black tile in a dark one), not its GK letters, in the log, a reply's
-    preview, the @ list, Members and the Inspector, at the sizes every harness uses there, on a desktop and
-    on a phone. The mark sits inside the tile, so the rounded corners don't cut its tips. Fails if any place
-    still draws the monogram tile, the scheme picks the other file (a mark the tile hides), or the file is
-    missing or blocked."""
-    room = f"grok-{scheme}-{'phone' if phone else 'desk'}"
-    a_grok_room(ui, room)
+@pytest.mark.parametrize(
+    ("logo", "scheme", "phone"),
+    [
+        *((GROK, scheme, phone) for scheme in ("light", "dark") for phone in (False, True)),
+        (ANTIGRAVITY, "light", False),
+        (ANTIGRAVITY, "dark", True),
+    ],
+    ids=lambda v: v.harness if isinstance(v, Logo) else {False: "desk", True: "phone"}.get(v, v),
+)
+def test_a_logo_on_a_tile_shows_everywhere_its_avatar_does(
+    ui: UI, logo: Logo, scheme: str, phone: bool
+) -> None:
+    """#930, #1250: a Grok Build session shows xAI's Grok mark for the scheme (the dark mark on a white tile
+    in a light page, the white mark on a black tile in a dark one), and an Antigravity one Google's icon
+    (one full-color file, on the same tiles), not their letters, in the log, a reply's preview, the @ list,
+    Members and the Inspector, at the sizes every harness uses there, on a desktop and on a phone. The mark
+    sits inside the tile, so the rounded corners don't cut its tips. Fails if any place still draws the
+    monogram tile, the scheme picks the wrong file or tile, or the file is missing or blocked."""
+    room = f"{logo.harness}-{scheme}-{'phone' if phone else 'desk'}"
+    name = a_logo_room(ui, room, logo.harness)
     page = ui.open(room=room, color_scheme=scheme, **(PHONE if phone else {}))
-    tile = "rgb(255, 255, 255)" if scheme == "light" else "rgb(0, 0, 0)"
     sizes = {"member": 32, "log": 28 if phone else 32, "inspector": 40}
+    avatar_class = f".avatar.h-{logo.harness}"
 
     def check(where: str, avatar: Locator) -> None:
         expect(avatar).to_be_visible()
         look = avatar.evaluate(ICON_LOOK)
-        assert look["img"] == f"/static/agents/grok-{scheme}.png" and look["tile"] == tile, (where, look)
+        assert look["img"] == f"/static/agents/{logo.file(scheme)}", (where, look)
+        assert look["tile"] == TILE[scheme], (where, look)
         look = avatar.evaluate(AVATAR_LOOK)
-        assert look["width"] == 1024 and look["color"] == "rgba(0, 0, 0, 0)", (where, look)
-        expect(avatar).to_contain_text("GK")  # the monogram stays in the element, unseen
-        assert avatar.evaluate("el => getComputedStyle(el).backgroundSize") == "72% auto", where
+        assert look["width"] >= 256 and look["color"] == "rgba(0, 0, 0, 0)", (where, look)
+        expect(avatar).to_contain_text(logo.letters)  # the monogram stays in the element, unseen
+        assert avatar.evaluate("el => getComputedStyle(el).backgroundSize") == logo.size, where
         if where in sizes:
             box = avatar.evaluate(AVATAR_BOX)
             assert box == {"w": sizes[where], "h": sizes[where]}, (where, box)
 
-    line = page.locator('#log .line[data-from="grok-1"]').last
+    line = page.locator(f'#log .line[data-from="{name}"]').last
     line.scroll_into_view_if_needed()
-    check("log", line.locator("> .avatar.h-grok"))
-    check("reply", page.locator("#log .reply-to .avatar.mini.h-grok").first)
+    check("log", line.locator(f"> {avatar_class}"))
+    check("reply", page.locator(f"#log .reply-to .avatar.mini.h-{logo.harness}").first)
     box = page.locator("#input")
     box.focus()
     page.keyboard.type("@")
-    option = page.locator("#mentions [role=option]").filter(has_text="grok-1")
-    check("mention", option.locator(".avatar.h-grok"))
+    option = page.locator("#mentions [role=option]").filter(has_text=name)
+    check("mention", option.locator(avatar_class))
     box.fill("")
     if phone:
         page.click("#buddy-toggle")
-    member = page.locator('#buddy-list .member[data-name="grok-1"]')
-    check("member", member.locator(".avatar.h-grok"))
-    with page.expect_response(lambda r: "/members/grok-1" in r.url and r.request.method == "GET"):
+    member = page.locator(f'#buddy-list .member[data-name="{name}"]')
+    check("member", member.locator(avatar_class))
+    with page.expect_response(lambda r: f"/members/{name}" in r.url and r.request.method == "GET"):
         member.click()
-    expect(page.locator("#insp-name")).to_contain_text("grok-1")
-    check("inspector", page.locator("#insp-body .insp-id > .avatar.h-grok"))
+    expect(page.locator("#insp-name")).to_contain_text(name)
+    check("inspector", page.locator(f"#insp-body .insp-id > {avatar_class}"))
 
 
-def test_grok_s_logo_follows_the_theme_setting(ui: UI) -> None:
-    """#930: the saved Theme (the page's data-theme) picks Grok's file and tile, not only the system's
-    scheme: Dark on a light system shows the white mark on black, Light on a dark system the dark mark on
-    white, and System follows the system. Fails if the explicit Dark block lacks the tokens, so a person who
-    chose Dark gets a white tile in a dark page."""
-    a_grok_room(ui, "grok-theme")
-    page = ui.open(room="grok-theme", color_scheme="light")
-    grok = page.locator('#buddy-list .member[data-name="grok-1"] .avatar')
-    for theme, scheme, want, tile in (
-        ("system", "light", "light", "rgb(255, 255, 255)"),
-        ("dark", "light", "dark", "rgb(0, 0, 0)"),
-        ("light", "dark", "light", "rgb(255, 255, 255)"),
-        ("system", "dark", "dark", "rgb(0, 0, 0)"),
+@pytest.mark.parametrize("logo", [GROK, ANTIGRAVITY], ids=lambda logo: logo.harness)
+def test_a_logo_on_a_tile_follows_the_theme_setting(ui: UI, logo: Logo) -> None:
+    """#930, #1250: the saved Theme (the page's data-theme) picks the logo's file and tile, not only the
+    system's scheme: Dark on a light system shows the black tile (with Grok's white mark), Light on a dark
+    system the white one, and System follows the system. Fails if the explicit Dark block lacks the tokens,
+    so a person who chose Dark gets a white tile in a dark page."""
+    room = f"{logo.harness}-theme"
+    name = a_logo_room(ui, room, logo.harness)
+    page = ui.open(room=room, color_scheme="light")
+    avatar = f'#buddy-list .member[data-name="{name}"] .avatar'
+    expect(page.locator(avatar)).to_be_visible()
+    for theme, scheme, want in (
+        ("system", "light", "light"),
+        ("dark", "light", "dark"),
+        ("light", "dark", "light"),
+        ("system", "dark", "dark"),
     ):
         page.emulate_media(color_scheme=scheme)
         page.evaluate("t => { document.documentElement.dataset.theme = t; }", theme)
-        look = grok.evaluate(ICON_LOOK)
-        assert look["img"] == f"/static/agents/grok-{want}.png", (theme, scheme, look)
-        assert look["tile"] == tile, (theme, scheme, look)
+        look = page.evaluate(f"selector => ({ICON_LOOK})(document.querySelector(selector))", avatar)
+        assert look["img"] == f"/static/agents/{logo.file(want)}", (theme, scheme, look)
+        assert look["tile"] == TILE[want], (theme, scheme, look)
 
 
 # the four tokens #443 set under the explicit Dark theme: the icon files, Codex's tile and the ring
