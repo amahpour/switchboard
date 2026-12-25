@@ -1,0 +1,9 @@
+{
+  "name": "switchboard",
+  "version": "1.36.2",
+  "description": "Connect Antigravity CLI (agy) sessions to switchboard over HTTPS: rooms, wakes at idle, and priority messages while it works",
+  "displayName": "switchboard",
+  "author": {"name": "switchboard"},
+  "license": "MIT",
+  "repository": "https://github.com/amahpour/switchboard"
+}
