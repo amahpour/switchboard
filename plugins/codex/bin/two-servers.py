@@ -87,7 +87,7 @@ GENERIC_ERR = "switchboard server {label} returned an error"
 # the call may have gone through before the gateway gave up on it, so a repeated message is checked for first
 GENERIC_AWAY = (
     "switchboard server {label} is not answering right now (it may be restarting): try again in a minute, "
-    "and read the room before you send a message again"
+    "and read the room before you send a message again (with the same key, if it had one)"
 )
 # What a proxy answers for a server that is away, an upgrade's restart included (Cloudflare's own are 520 to 524),
 # and the 503 of a switchboard that is stopping.
