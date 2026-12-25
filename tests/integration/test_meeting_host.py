@@ -799,6 +799,28 @@ def test_without_a_typed_token_it_presents_the_listener_key_of_this_claude_code(
     assert m.stub.requests[0]["auth"] == f"Bearer {LISTENER}"
 
 
+def test_codexs_token_in_the_environment_is_not_used_in_place_of_claude_codes_key(machine: Machine) -> None:
+    """Codex keeps its agent token in ``SWITCHBOARD_AGENT_TOKEN``, so on a machine with both a Bash command of
+    Claude Code has it too. The call is registered with this Claude Code's own key. Fails if the token goes
+    first: the call then belongs to Codex's device, or is refused when Codex has no agent in the room."""
+    m = machine
+    (m.data / f"listener-key-{CLAUDE_PID}").write_text(LISTENER + "\n")
+    assert m.env()["SWITCHBOARD_AGENT_TOKEN"] == TOKEN
+    r = m.start()
+    assert r.returncode == 0, r.stderr
+    assert m.stub.requests[0]["auth"] == f"Bearer {LISTENER}"
+
+
+def test_by_hand_the_token_in_the_environment_is_the_credential(machine: Machine) -> None:
+    """A person's own shell is no Claude Code's, so no key is named for it, whatever other keys the folder
+    holds: the token they exported is used. Fails if another process's key, or none, is taken instead."""
+    m = machine
+    (m.data / "listener-key-999999").write_text(LISTENER + "\n")
+    r = m.start()
+    assert r.returncode == 0, r.stderr
+    assert m.stub.requests[0]["auth"] == f"Bearer {TOKEN}"
+
+
 def test_a_data_folder_that_is_not_given_is_found_from_claude_codes_pid(machine: Machine) -> None:
     """A Bash command is not given ``CLAUDE_PLUGIN_DATA`` either; the skill passes it, and when it isn't
     passed

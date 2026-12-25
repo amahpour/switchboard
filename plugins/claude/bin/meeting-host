@@ -22,10 +22,10 @@
 # The meeting link and the key never appear on a command line, in the environment of a process, or in anything it
 # prints: the link is read from stdin and written to a 0600 file by the shell itself, the key is made here, and
 # curl and the relay read them from files and from stdin. The credential it registers with is what the plugin's
-# other scripts hold (docs/DESIGN.md section 49.11): the agent token if there is one in the environment
-# (SWITCHBOARD_AGENT_TOKEN), else the key bin/headers made for the current harness process in the plugin's
-# data folder: listener-key-<pid> for Claude Code, codex-listener-key-<pid> for Codex. Codex also sends its
-# CODEX_THREAD_ID so a subagent cannot borrow its parent's key to register for another thread.
+# other scripts hold (docs/DESIGN.md section 49.11). From Claude Code: the key bin/headers made for it in the
+# plugin's data folder (listener-key-<pid>), else the agent token in the environment (SWITCHBOARD_AGENT_TOKEN), for
+# a script run by hand. From Codex: that token, which is Codex's own, else its key (codex-listener-key-<pid>). Codex
+# also sends its CODEX_THREAD_ID so a subagent cannot borrow its parent's key to register for another thread.
 #
 # Exit codes: 0 done, 1 something is wrong (it says what), 2 a bad command line.
 # Git for Windows' sh (Git Bash) hands over to windows/meeting-host.ps1 (the PowerShell version).
@@ -177,7 +177,7 @@ claude_pid() { # Claude Code's pid: CLAUDE_PID, which a Bash command is given, e
     *) printf '%s' "$p" ;;
   esac
 }
-credential() { # prints the credential, or nothing: the agent token, else the listener key of this Claude Code
+credential() { # prints the credential, or nothing: this Claude Code's listener key, else the agent token
   if [ -d "$plugin/.codex-plugin" ]; then
     if [ -n "${SWITCHBOARD_AGENT_TOKEN:-}" ]; then
       printf '%s' "$SWITCHBOARD_AGENT_TOKEN"
@@ -205,17 +205,21 @@ credential() { # prints the credential, or nothing: the agent token, else the li
     done
     return
   fi
-  t=${SWITCHBOARD_AGENT_TOKEN:-${CLAUDE_PLUGIN_OPTION_TOKEN:-}}
-  if [ -n "$t" ]; then
-    printf '%s' "$t"
-    return
-  fi
+  # This Claude Code's own key comes first: a token in the environment can be Codex's, whose device the call would
+  # then be registered as (docs/DESIGN.md section 49.18). A shell a person opened has no such key, only the token.
   pid=$(claude_pid)
-  case $pid in '' | *[!0-9]*) return ;; esac
-  k=$(cat "$data/listener-key-$pid" 2>/dev/null)
-  case $k in sbl_*) ;; *) return ;; esac
-  is_hex "${k#sbl_}" 64 || return
-  printf '%s' "$k"
+  case $pid in
+    '' | *[!0-9]*) ;;
+    *)
+      if [ -f "$data/listener-key-$pid" ]; then
+        k=$(cat "$data/listener-key-$pid" 2>/dev/null)
+        case $k in sbl_*) ;; *) return ;; esac
+        is_hex "${k#sbl_}" 64 || return
+        printf '%s' "$k"
+        return
+      fi ;;
+  esac
+  printf '%s' "${CLAUDE_PLUGIN_OPTION_TOKEN:-${SWITCHBOARD_AGENT_TOKEN:-}}"
 }
 
 # ------------------------------------------------------------------------------------------------ the fixes
