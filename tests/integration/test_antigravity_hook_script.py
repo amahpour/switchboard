@@ -22,6 +22,8 @@ import pytest
 from fakes.antigravity_agent import FIX, PLUGIN, SERVER, SID, SUB, AgyHome, Stub
 from fakes.waiting import wait_for
 
+from switchboard.broker.proc import info as process_info
+
 MARK = "SECRETMARK"
 TOKEN = "sbat_" + "a" * 43
 ALLOWED = {
@@ -56,12 +58,8 @@ def agy(tmp_path: Path, stub: Stub) -> AgyHome:
 
 
 def alive(pid: int) -> bool:
-    """Whether a process is still running (a zombie nobody has reaped is not)."""
-    try:
-        stat = Path(f"/proc/{pid}/stat").read_text()
-    except OSError:
-        return False
-    return stat.rsplit(")", 1)[1].split()[0] != "Z"
+    """Whether a process is still running (a zombie nobody has reaped is not), on Linux and on a Mac."""
+    return process_info(pid) is not None
 
 
 def write_turn(agy: AgyHome, t: Any = BEGAN_MS, sid: str = SID) -> None:
