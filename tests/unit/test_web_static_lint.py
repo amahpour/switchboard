@@ -133,6 +133,9 @@ AGENT_ICONS = {
     # Grok_Logomark_Dark.png (the #0A0A0A mark, the light theme's) and Grok_Logomark_Light.png (the white one)
     "agents/grok-light.png": "37ddbcb6e2a7f2e4b3be78a7d41296a3bc7edf6926362434efc00df5a56a3586",
     "agents/grok-dark.png": "359056ee8983cfa0ba7e72795078c7c0ddf6c5d7a1870401ab960ed4f9df9e53",
+    # Google's full-color Antigravity icon from its press page (antigravity.google/press), rendered from the
+    # SVG at 256 px (#1250). One file for both schemes
+    "agents/antigravity.png": "1f88490841df57f09c7d56765bfcf821202fc71477bbd9bcf5ba226d6009f121",
 }
 # The call platforms' logos (#623, DESIGN.md §29.9): Zoom's, Google's and Microsoft's artwork, unaltered,
 # which the maintainer chose to ship (2026-11-05). Pinned by hash the same way, and CSS may load exactly these
@@ -179,7 +182,8 @@ def test_css_allows_only_the_pinned_images() -> None:
 
 def test_the_agent_icons_are_the_pinned_files() -> None:
     """Each icon is a square PNG of at least 120 px (the Inspector's 40 px avatar on a 3x screen),
-    with transparency, and the file that was reviewed; its NOTICE names the source and owner."""
+    with transparency, and the file that was reviewed; its NOTICE names the source and owner, and claims no
+    permission for the one shipped without it."""
     for name, sha in AGENT_ICONS.items():
         b = (STATIC / name).read_bytes()
         assert b.startswith(b"\x89PNG\r\n\x1a\n"), name
@@ -190,8 +194,12 @@ def test_the_agent_icons_are_the_pinned_files() -> None:
     for name in AGENT_ICONS:
         assert name.removeprefix("agents/") in notice, name
     assert "not affiliated" in notice and "Cognition" in notice
-    for source in ("openai.com/brand", "cursor.com/brand", "devin.ai/brand"):
+    for source in ("openai.com/brand", "cursor.com/brand", "devin.ai/brand", "antigravity.google/press"):
         assert source in notice, source
+    # Google's is the one icon here whose owner has not given it for this use (#1250), and the NOTICE says so
+    flat = " ".join(notice.split())
+    assert "All but Google's are used under each owner's terms" in flat
+    assert "does not say that Google's terms permit this use" in flat and "None was requested" in flat
 
 
 def test_the_call_logos_are_the_pinned_files_with_a_notice_that_claims_no_permission() -> None:

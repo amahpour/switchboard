@@ -9402,7 +9402,7 @@
   }
 
   // The sender's avatar, from this page's own origin: an uploaded one (§29.11), or the built-in image of Codex, Cursor,
-  // Devin and Grok Build, in the scheme the page is showing; for the rest (Claude Code, OpenCode, a person) a tile
+  // Devin, Grok Build (in the scheme the page is showing) and Antigravity (one for both); for the rest (Claude Code, OpenCode, a person) a tile
   // the page draws itself, the harness's color and its letters. No address but the broker's own.
   async function notifyIconFor(who) {
     if (!who) return undefined;
@@ -9418,6 +9418,7 @@
       if (harness === 'codex' || harness === 'cursor' || harness === 'devin' || harness === 'grok') {
         return '/static/agents/' + harness + '-' + want + '.png';
       }
+      if (harness === 'antigravity') return '/static/agents/antigravity.png';
     }
     try {
       const c = document.createElement('canvas');
