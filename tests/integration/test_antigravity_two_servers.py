@@ -349,35 +349,6 @@ def test_a_server_that_hangs_does_not_take_the_others_answer_with_it() -> None:
         hangs.set()
 
 
-def test_what_one_server_said_survives_a_hook_that_was_ended_while_it_waited_for_the_other(
-    agy: AgyHome, stubs: tuple[Stub, Stub]
-) -> None:
-    """The first server has a message for a working session, and counts it as read once it has answered. The
-    second hangs, and the person presses Esc: agy kills the hook before it printed. The next model call gets
-    the message, once, and the second still hears that a turn began, which it was owed. Fails if either is
-    gone with the hook (the review of #1253)."""
-    a, b = stubs
-    a.replies = [(CONTEXT, None)]
-    b.hangs = True
-    text = FIRST_SAYS + CONTEXT["injectSteps"][0]["systemMessage"]["systemMessage"]
-    agy.turn_file().parent.mkdir(parents=True, exist_ok=True)
-    agy.turn_file().write_text(json.dumps({"owed": [SECOND]}))
-    proc = agy.popen(agy.payload("PreInvocation_continuation.json"))
-    try:
-        wait_for(lambda: "unprinted" in agy.turn_file().read_text(), 10, what="the script to keep the text")
-    finally:
-        proc.kill()  # the shell is the script itself by now (``exec``)
-    out, _ = proc.communicate(timeout=10)
-    assert out == ""
-    b.hangs = False
-    b.release.set()
-    assert sent(b) == [("PreInvocation", 0)]
-    assert json.loads(agy.run(agy.payload("PreInvocation_continuation.json"))) == context(text)
-    assert sent(b) == [("PreInvocation", 0)]
-    assert agy.run(agy.payload("PreInvocation_continuation.json")) == ""
-    assert "unprinted" not in agy.turn_file().read_text()
-
-
 # ------------------------------------------------------------------------------------- two real brokers
 @pytest.fixture
 def two(tmp_home: Path) -> Iterator[tuple[InProcBroker, InProcBroker]]:

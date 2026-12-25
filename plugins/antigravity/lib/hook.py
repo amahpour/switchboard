@@ -386,21 +386,14 @@ def each(ours, ask, seconds=None):
 
 
 def report(ours, body, own=None):
-    """Report one event to every server, with what ``own`` says of each for it alone, and yield ``(server,
-    answer)`` as they come (a server that gave none in time isn't there)."""
-
+    """Report one event to every server, with what ``own`` says of each for it alone; what each answered, by
+    its name (a server that gave no answer in time has none)."""
     def ask(server):
         return send(server, {**body, **(own(server) if own else {})}, REPORT_TIMEOUT)
 
     if len(ours) == 1:
-        return [(ours[0], ask(ours[0]))]
-    return each(ours, ask, REPORTS_S)
-
-
-def tell(ours, body):
-    """Report one event whose answers say nothing to the model."""
-    for _ in report(ours, body):
-        pass
+        return {ours[0].name: ask(ours[0])}
+    return {server.name: got for server, got in each(ours, ask, REPORTS_S)}
 
 
 def ran_out(park):
@@ -526,18 +519,11 @@ def owed(sid):
     return [name for name in (SERVER, SECOND) if name in names] if isinstance(names, list) else []
 
 
-def unprinted(sid):
-    """What a server had for the model at a call whose hook agy ended before it printed: the server counts it
-    as read, and no model saw it."""
-    texts = read_turn(sid).get("unprinted")
-    return [text for text in texts if isinstance(text, str) and text] if isinstance(texts, list) else []
-
-
-def keep(sid, **lists):
-    """Keep those two lists (``owed``, ``unprinted``) beside the turn's time; an empty one is taken out.
-    Whether it was written."""
-    turn = {k: v for k, v in read_turn(sid).items() if k not in lists}
-    return write_turn(sid, {**turn, **{k: v for k, v in lists.items() if v}})
+def owe(sid, names):
+    """Keep which servers those are. Whether it was written."""
+    turn = read_turn(sid)
+    turn.pop("owed", None)
+    return write_turn(sid, {**turn, "owed": list(names)} if names else turn)
 
 
 class Conversation:
@@ -708,30 +694,22 @@ def named(ours, server, text):
 def model_call(ours, sid, body, n):
     """Report a call of the model to each server and print what the ones with something to say answered, as
     one system message. A server that is owed the turn's start is told that a turn began (``invocation_num``
-    0) until it answers: it takes back a follow-up it sent while the other server's was the one agy ran. A
-    text that waits for the other server's answer is kept meanwhile, since agy may end the hook (Esc): the
-    next call prints it."""
+    0) until it answers: it takes back a follow-up it sent while the other server's was the one agy ran."""
     if n == 0:
         note_turn(sid)  # the time this turn began, for its Stop to look for a prompt typed since
-    late, before = owed(sid), unprinted(sid)
-    kept, texts, replies = bool(before), before, {}
-    for server, reply in report(ours, body, lambda s: {"invocation_num": 0 if s.name in late else n}):
-        replies[server.name] = reply
-        if not is_valid_context(reply):
-            continue
-        texts = before + [
-            named(ours, s.name, replies[s.name]["injectSteps"][0]["systemMessage"]["systemMessage"])
-            for s in ours
-            if is_valid_context(replies.get(s.name))
-        ]
-        if len(replies) < len(ours):
-            kept = keep(sid, unprinted=texts) or kept
-    if texts:
+    late = owed(sid)
+    replies = report(ours, body, lambda s: {"invocation_num": 0 if s.name in late else n})
+    texts = [
+        named(ours, s.name, replies[s.name]["injectSteps"][0]["systemMessage"]["systemMessage"])
+        for s in ours
+        if is_valid_context(replies.get(s.name))
+    ]
+    if texts:  # first of all: agy may end the hook (Esc), and the servers count these as read
         step = {"systemMessage": {"systemMessage": "\n\n".join(texts)}}
         print(json.dumps({"injectSteps": [step]}), flush=True)
     still = [s.name for s in ours if s.name in late and replies.get(s.name) is None]
-    if kept or still != late:
-        keep(sid, owed=still, unprinted=[])
+    if still != late:
+        owe(sid, still)
 
 
 def listen(ours, sid, body):
@@ -739,14 +717,14 @@ def listen(ours, sid, body):
     owed the next turn's start, and the one that starts it no longer is: without a place to keep that, only
     the first is waited on, and the other is told that the session is idle."""
     waits = ours
-    if len(ours) > 1 and not keep(sid, owed=[s.name for s in ours]):
-        tell(ours[1:], body)
+    if len(ours) > 1 and not owe(sid, [s.name for s in ours]):
+        report(ours[1:], body)
         waits = ours[:1]
     parks = [(s, park(s, body)) for s in waits] if len(waits) < 2 else each(waits, lambda s: park(s, body))
     for server, reply in parks:
         if is_valid_continue(reply):
             if len(waits) > 1:
-                keep(sid, owed=[s.name for s in ours if s is not server])
+                owe(sid, [s.name for s in ours if s is not server])
             print(json.dumps({**reply, "reason": named(ours, server.name, reply["reason"])}))
             return
 
@@ -788,10 +766,10 @@ def main():
         ours = [s for s in ours if s.name == name and name not in owed(sid)]
         # only the batch tokens: the broker reads nothing else of the answer
         body["tool_response"] = " ".join(batch_tokens(p.get("result")))
-        tell(ours, body)
+        report(ours, body)
         return
     if event == "SessionStart":
-        tell(ours, body)
+        report(ours, body)
         return
     # Stop
     reason = short(p.get("terminationReason"))
@@ -810,7 +788,7 @@ def main():
         listening = False  # no folder to watch: a hook that couldn't step aside never waits
     if not listening:
         # idle, and not listening: the person's next prompt starts again (or, past 10 continues, it must)
-        tell(ours, body)
+        report(ours, body)
         return
     step_aside_when_needed(conv, os.getppid())
     listen(ours, sid, body)

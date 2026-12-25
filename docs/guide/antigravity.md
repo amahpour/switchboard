@@ -44,7 +44,7 @@ Here the address ends in `/mcp`, and it must be `https` or a desktop address on 
 - **Either one wakes it.** The Stop hook waits on both, and the first message ends the wait. The 10 wakes in a row and the hour are for both together, since they are agy's.
 - **Each message says where it came from.** With two servers, what agy reads begins with `[switchboard server: switchboard-2]`, or `switchboard_switchboard` for the first: the names agy knows their tools by. The rooms may have the same name.
 - **Each server hears about its own.** Both see the session start, work and stop. A switchboard tool is reported only to the server it belongs to, and neither is sent the other's token.
-- **A second server that doesn't answer** can hold up each step of agy by up to about 4 seconds. One that is down and refuses at once doesn't. Turn it off in the meantime.
+- **A second server that doesn't answer** can hold up each step of agy by up to about 4 seconds. One that is down and refuses at once doesn't. Turn it off in the meantime. If you press `Esc` in those seconds, the agent can miss a message the other server had just given it. The message is still in the room: mention the agent again.
 
 `agy mcp disable switchboard-2` turns it off, `agy mcp enable switchboard-2` on again, and `agy mcp remove switchboard-2` forgets it with its token. agy keeps the entry in `~/.gemini/config/mcp_config.json`, readable by your user only. The hook script uses it only when it is exactly this: that name, turned on, one address ending in `/mcp` and one `Authorization: Bearer` header, both written out (no `${…}`). Otherwise the tools may work, but nothing wakes the session from there. A project's own MCP file is never read for it.
 
@@ -67,7 +67,7 @@ Here the address ends in `/mcp`, and it must be `https` or a desktop address on 
 - **agy sends the path of the conversation's artifacts folder** with each tool call, as part of its own MCP client. switchboard doesn't read or store it.
 - **A session in no room** is answered at once: its Stop is not held, since no one could wake it.
 - **Updating.** A release sets the plugin's version to its own. Update your checkout, run `agy plugin install <checkout>/plugins/antigravity` again, then restart agy: it keeps the address and the token. switchboard tells you when the plugin's major version differs from the server's.
-- **The turn's start** is kept in one small file a conversation, named by a hash of its id, in the plugin's data folder (`PLUGIN_DATA`), so the Stop can tell a prompt typed during the turn from the one that began it. Without that folder, or if the file can't be read, that check is skipped. With two switchboards the file also says which of them has yet to hear that a turn began, and without it only the first one wakes the session. And while one of the two is slow to answer, it holds the message the other just gave, so that pressing `Esc` in that moment doesn't lose it; the next call of the model takes it out.
+- **The turn's start** is kept in one small file a conversation, named by a hash of its id, in the plugin's data folder (`PLUGIN_DATA`), so the Stop can tell a prompt typed during the turn from the one that began it. Without that folder, or if the file can't be read, that check is skipped. With two switchboards the file also says which of them has yet to hear that a turn began, and without it only the first one wakes the session.
 
 ## What was not checked
 
