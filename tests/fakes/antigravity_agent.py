@@ -105,12 +105,13 @@ class AgyHome:
         path.write_text("{}")
         return path
 
-    def sent_message(self, sid: str = SID, name: str = "m0.json") -> Path:
-        """A message agy sent mid-turn: a file in ``messages/`` itself."""
+    def sent_message(self, sid: str = SID, name: str = "m0.json", sender: str = "user") -> Path:
+        """A message agy sent mid-turn: a file in ``messages/`` itself, from the person (``user``), from agy
+        (``system``) or from a subagent (its conversation's id)."""
         folder = self.messages(sid)
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / name
-        path.write_text("{}")
+        path.write_text(json.dumps({"sender": sender}))
         return path
 
     def turn_file(self, sid: str = SID) -> Path:
@@ -141,6 +142,7 @@ class AgyHome:
         assert proc.stdin is not None
         proc.stdin.write(json.dumps(p))
         proc.stdin.close()
+        proc.stdin = None  # sent: communicate() on Python 3.13.5 flushes a closed one, and fails
         return proc
 
     def run(self, p: dict[str, Any], timeout: float = 30, **extra: str) -> str:

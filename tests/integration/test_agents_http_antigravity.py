@@ -233,6 +233,26 @@ def test_a_prompt_before_the_follow_ups_hook_sends_the_wake_back_and_the_model_c
     assert (old.state, old.expire_reason) == ("expired", "human_prompt")
 
 
+def test_a_wake_whose_answer_was_lost_is_given_to_the_same_stop_again(joined: Any) -> None:
+    """The broker answers the held Stop, but a proxy loses the answer: agy makes no model call, and the script
+    asks again with the same Stop. The message, one to nobody in particular, comes back. Fails if the second
+    ask confirms the first answer, and nobody ever reads it."""
+    b, _g, home = joined
+    home.run(home.payload("PreInvocation_prompt.json"))
+    lost = Held(home, home.payload("Stop.json"))
+    wait_for(lambda: parked(b), 10, what="the held Stop")
+    b.call("human.say", {"room": "#build", "text": "the build is red"})
+    first = json.loads(lost.result())["reason"]  # agy never gets it
+    again = Held(home, home.payload("Stop.json"))
+    second = json.loads(again.result())["reason"]
+    assert "the build is red" in first and "the build is red" in second
+    home.run(home.payload("PreInvocation_continuation.json"))
+    states = [
+        b.on_loop(b.state.store.get_batch, int(TOKEN.search(t).group(1))).state for t in (first, second)
+    ]
+    assert states == ["expired", "confirmed"]
+
+
 def test_a_session_in_no_room_is_answered_at_once_and_a_subagents_hooks_are_not_its_own(
     broker: InProcBroker, tmp_path: Path
 ) -> None:

@@ -187,18 +187,34 @@ def wake_a_held_stop(w: World) -> tuple[Any, Any, Any, dict[str, Any]]:
     return p, m, msg, wake
 
 
-@pytest.mark.parametrize("next_hook", ["PreInvocation", "PostToolUse", "Stop"])
+@pytest.mark.parametrize("next_hook", ["PreInvocation", "PostToolUse"])
 def test_a_follow_up_is_confirmed_by_the_turn_it_continued(w: World, next_hook: str) -> None:
     """A Stop hook's continue keeps counting ``invocationNum``, so the continued turn's next model call
-    (PreInvocation), tool (PostToolUse) or end (Stop) says the model has the follow-up. Fails if the model
-    call that a continue starts is not evidence, so the message stays offered."""
+    (PreInvocation) or tool (PostToolUse) says the model has the follow-up. Fails if the model call that a
+    continue starts is not evidence, so the message stays offered."""
     p, m, msg, wake = wake_a_held_stop(w)
     assert w.states(m)[msg.id] == "offered"
     w.hook(p, next_hook, ok=True) if next_hook == "PostToolUse" else w.hook(p, next_hook)
     assert w.store.get_batch(wake["batch_id"]).state == "confirmed"
-    if next_hook != "Stop":  # a Stop hands back what the turn left unanswered (§8.5)
-        assert w.states(m)[msg.id] == "in_context"
-    assert w.p(p).status == ("idle" if next_hook == "Stop" else "busy")
+    assert w.states(m)[msg.id] == "in_context"
+    assert w.p(p).status == "busy"
+
+
+def test_a_stop_before_any_model_call_takes_the_follow_up_again(w: World) -> None:
+    """agy makes a model call for every continue it gets, so a Stop with none before it is the same Stop
+    asking again: the answer was lost on the way. The follow-up goes back to pending and this Stop is handed
+    it. Fails if the retry confirms it: the model never saw the message, and a message to nobody in particular
+    has no reminder to save it."""
+    p, _m, park = listener(w, "antigravity-1", "antigravity", status="busy")
+    w.human("the build is red")
+    [wake] = w.resolved(park.sink_id)
+    w.actions += w.engine.on_hook_ack(wake["batch_id"], wake["ack"])
+    out = w.hook(p, "Stop", max_wait_s=900)
+    batch = w.store.get_batch(wake["batch_id"])
+    assert (batch.state, batch.expire_reason) == ("expired", "listen_retry")
+    assert out is not None and out.kind == "park"
+    [again] = w.resolved(out.sink_id)
+    assert "the build is red" in again["text"] and again["batch_id"] != wake["batch_id"]
 
 
 def test_a_prompt_before_the_follow_ups_next_hook_sends_it_back_to_pending(w: World) -> None:

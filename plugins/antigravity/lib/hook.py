@@ -24,9 +24,10 @@ when (1) agy is gone, (2) a message is waiting in the conversation's ``messages/
 a subagent's report), or (3) its person's prompt for this conversation was added to ``history.jsonl``
 (a line whose ``display`` is not a slash command). agy then sends the prompt right away. Before it waits, it
 looks for a prompt typed while the model was still working: one added to ``history.jsonl`` after the turn
-began (its time written at ``PreInvocation`` 0), unless agy already sent it mid-turn (a file in
-``messages/`` written after that time). Of ``history.jsonl`` it reads only each line's ``conversationId``,
-``display`` (whether it starts with ``/``) and ``timestamp``, and never prints, sends or keeps the text.
+began (its time written at ``PreInvocation`` 0), unless agy already sent it mid-turn (Alt+M: a later file in
+``messages/`` from ``user``). Of ``history.jsonl`` it reads only each line's ``conversationId``, ``display``
+(whether it starts with ``/``) and ``timestamp``, and of a message file only its ``sender``; it never prints,
+sends or keeps any text.
 
 What it sends is the event, the conversation's id, the two counters, the end's reason, the model's name, and,
 for switchboard's own tools, the tool's name and the batch tokens in its answer. Never the prompt, a tool's
@@ -79,8 +80,7 @@ OUTAGE_LIMIT_S = 120
 INPUT_MAX = 1024 * 1024  # a hook's stdin past this is not read as an event
 REPLY_MAX = 1024 * 1024  # nor a broker's answer past this as an answer
 CONFIG_MAX = 256 * 1024  # nor agy's file of values past this
-HISTORY_READ_MAX = 256 * 1024  # how much of history.jsonl is read at a time (its end, or what was added)
-LINE_MAX = 64 * 1024  # a history line longer than this is skipped unread
+READ_MAX = 4 * 1024 * 1024  # how much of history.jsonl, or a message file, is read at a time: past any prompt
 SCAN_MAX = 256 * 1024  # characters of a switchboard tool's answer searched for batch tokens
 SCAN_NODES = 10000  # values of that answer visited, at most
 SCAN_DEPTH = 32  # and how deep
@@ -409,7 +409,8 @@ class Conversation:
         self.sid = sid
         self.messages = os.path.join(artifacts, ".system_generated", "messages")
         self.undelivered = os.path.join(self.messages, "undelivered")
-        self.history = os.path.join(os.path.dirname(os.path.dirname(artifacts)), "history.jsonl")
+        data = os.path.dirname(os.path.dirname(artifacts))
+        self.history = History(os.path.join(data, "history.jsonl"), sid)
 
     def waiting_messages(self):
         """Whether a message is waiting in this conversation's ``undelivered/`` folder (Alt+M, a subagent's
@@ -420,69 +421,103 @@ class Conversation:
         except OSError:
             return False
 
-    def sent_since(self, t):
-        """Whether a file in ``messages/`` itself (not ``undelivered/``) was written after ``t`` (ms): agy
-        sent a message mid-turn."""
+    def last_sent(self):
+        """When (ms) agy last sent this conversation's person's queued prompts mid-turn (Alt+M): it writes them
+        all to one file in ``messages/`` whose ``sender`` is ``user``. A subagent's report is a file there too,
+        from another sender, and so is agy's own ``read.json``. Only ``sender`` is looked at. 0 for never."""
+        last = 0
         try:
             with os.scandir(self.messages) as entries:
-                return any(e.is_file() and e.stat().st_mtime * 1000 > t for e in entries)
+                for e in entries:
+                    t = e.stat().st_mtime * 1000 if e.is_file() else 0
+                    if t > last and self.from_person(e.path):
+                        last = t
         except OSError:
+            pass
+        return last
+
+    @staticmethod
+    def from_person(path):
+        try:
+            with open(path, "rb") as f:
+                row = json.loads(f.read(READ_MAX))
+        except (OSError, ValueError, RecursionError):
             return False
-
-    def history_size(self):
-        try:
-            return os.stat(self.history).st_size
-        except OSError:
-            return 0
-
-    def prompts_in(self, start, end):
-        """The prompts this conversation's person typed, among the complete lines of ``history.jsonl`` from
-        byte ``start`` to ``end`` (at most ``HISTORY_READ_MAX``): their ``timestamp``s (None for one with
-        none), and the offset after the last complete line read. A prompt is a line of this ``conversationId``
-        whose ``display`` does not start with ``/`` (a slash command runs at once and doesn't wait behind the
-        hook). Nothing else of a line is looked at, and no text leaves this function."""
-        found, stop = [], start
-        try:
-            with open(self.history, "rb") as f:
-                f.seek(start)
-                data = f.read(max(0, min(end - start, HISTORY_READ_MAX)))
-        except OSError:
-            return found, stop
-        pos = 0
-        while True:
-            nl = data.find(b"\n", pos)
-            if nl < 0:
-                break
-            line, pos = data[pos:nl], nl + 1
-            stop = start + pos
-            if not line.strip() or len(line) > LINE_MAX:
-                continue
-            try:
-                row = json.loads(line)
-            except (ValueError, RecursionError):
-                continue
-            if not isinstance(row, dict) or row.get("conversationId") != self.sid:
-                continue
-            display = row.get("display")
-            if not isinstance(display, str) or display.startswith("/"):
-                continue
-            t = row.get("timestamp")
-            found.append(t if isinstance(t, (int, float)) and not isinstance(t, bool) else None)
-        return found, stop
+        return isinstance(row, dict) and row.get("sender") == "user"
 
     def queued_prompt(self, began):
         """Whether its person typed a prompt while the model was working (before this Stop), which agy holds
-        behind the hook: a prompt added to ``history.jsonl`` after the turn began (``began``, ms), unless agy
-        sent it already (a file in ``messages/`` written after that time too). With no time, or one that can't
-        be read, nothing is known: False."""
+        behind the hook: one added to ``history.jsonl`` after the turn began (``began``, ms) and after agy last
+        sent what was queued. With no time, or one that can't be read, nothing is known: False. It is the first
+        look at the history, so the watch goes on from where it stopped."""
+        typed = self.history.typed()
         if began is None:
             return False
-        size = self.history_size()
-        # the end of the file: a cut through the first line there is not valid JSON, and is skipped
-        start = max(0, size - HISTORY_READ_MAX)
-        stamps, _ = self.prompts_in(start, size)
-        typed = any(t is not None and t > began for t in stamps)
-        return typed and not self.sent_since(began)
+        after = max(began, self.last_sent())
+        return any(t is not None and t > after for t in typed)
+
+
+class History:
+    """agy's ``history.jsonl``, read forward: each look takes the complete lines added since the last one, so a
+    line half-written at one look is read whole at the next, and none is passed over between the check at a
+    Stop and the watch. The first look, and one that finds the file cut or replaced, starts near its end."""
+
+    def __init__(self, path, sid):
+        self.path = path
+        self.sid = sid
+        self.at = 0  # the byte after the last line read
+        self.file = None  # which file that was: another inode, or a shorter one, is read again
+        self.long = False  # inside a line longer than READ_MAX, which is passed over in pieces
+        self.looked = None  # when (ms) the first look was
+
+    def typed(self):
+        """The ``timestamp``s of the prompts this conversation's person typed since the last look (None for one
+        with none). A prompt is a line of this ``conversationId`` whose ``display`` does not start with ``/``
+        (a slash command runs at once and doesn't wait behind the hook). Nothing else of a line is looked at,
+        and no text leaves this function."""
+        found = []
+        again = False
+        try:
+            with open(self.path, "rb") as f:
+                now = os.fstat(f.fileno())
+                if now.st_ino != self.file or now.st_size < self.at:
+                    again = self.looked is not None
+                    self.file, self.long = now.st_ino, False
+                    # a cut through the first line there is not valid JSON, and is skipped
+                    self.at = max(0, now.st_size - READ_MAX)
+                f.seek(self.at)
+                while True:
+                    data = f.read(READ_MAX)
+                    end = data.rfind(b"\n") + 1
+                    if not end:
+                        if len(data) < READ_MAX:
+                            break  # nothing more, or a line not finished yet
+                        self.at, self.long = self.at + len(data), True
+                        continue
+                    lines = data[: end - 1].split(b"\n")
+                    if self.long:
+                        lines = lines[1:]  # the end of the line passed over
+                    found += [self.prompt(line) for line in lines]
+                    self.at, self.long = self.at + end, False
+                    f.seek(self.at)
+        except OSError:
+            pass
+        looked, self.looked = self.looked, self.looked or time.time() * 1000
+        times = [row.get("timestamp") for row in found if row is not None]
+        times = [t if isinstance(t, (int, float)) and not isinstance(t, bool) else None for t in times]
+        # a file read again holds prompts from before the first look, which were counted then
+        return [t for t in times if not again or (t is not None and t > looked)]
+
+    def prompt(self, line):
+        """The row of a line that is this person's prompt, or None."""
+        try:
+            row = json.loads(line)
+        except (ValueError, RecursionError):
+            return None
+        if not isinstance(row, dict) or row.get("conversationId") != self.sid:
+            return None
+        display = row.get("display")
+        return row if isinstance(display, str) and not display.startswith("/") else None
 
 
 def step_aside_when_needed(conv, parent):
@@ -490,21 +525,12 @@ def step_aside_when_needed(conv, parent):
     message is waiting in the conversation's ``undelivered/`` folder, or its person's prompt for the
     conversation was added to ``history.jsonl``: agy then sends it. The broker sees the request close and ends
     the wait, so no message is answered to nobody."""
-    offset = conv.history_size()
 
     def run():
-        nonlocal offset
         while True:
             time.sleep(watch_s())
-            if os.getppid() != parent or conv.waiting_messages():
+            if os.getppid() != parent or conv.waiting_messages() or conv.history.typed():
                 os._exit(0)
-            size = conv.history_size()
-            if size < offset:
-                offset = size  # the file was cut or replaced: only what is added from here counts
-            elif size > offset:
-                found, offset = conv.prompts_in(offset, size)
-                if found:
-                    os._exit(0)
 
     threading.Thread(target=run, daemon=True).start()
 

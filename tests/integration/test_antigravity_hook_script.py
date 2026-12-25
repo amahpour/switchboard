@@ -480,16 +480,16 @@ def test_a_prompt_typed_while_the_model_worked_is_not_waited_behind(agy: AgyHome
 
 
 def test_a_prompt_agy_already_sent_mid_turn_does_not_stop_the_wait(agy: AgyHome, stub: Stub) -> None:
-    """A prompt typed with Alt+M, or one agy sent into the running turn, leaves a file in ``messages/`` after
-    the turn began: the model has it, nothing is queued, and the hook waits. A file from before the turn, or
-    only in ``undelivered/`` (that is a reason to step aside, below), does not say so. Fails if a steered
-    prompt is taken as a queued one, or an old message file as a sent one."""
+    """Alt+M sends the queued prompts into the running turn, as a file in ``messages/`` from ``user``: the
+    model has them, nothing is queued, and the hook waits. A file from before the prompt, or from a subagent,
+    does not say so. Fails if a steered prompt is taken as a queued one, or another file as a sent one."""
     write_turn(agy)
     agy.type_prompt("steer", timestamp=LATER_MS)
     sent = agy.sent_message()
     os.utime(sent, (3000, 3000))  # 3 000 s, after the turn's 1 000 s
     assert waits(agy, stub) is True
     os.utime(sent, (500, 500))  # from before the turn began
+    os.utime(agy.sent_message(name="report.json", sender=SUB), (3000, 3000))
     assert waits(agy, stub) is False
 
 
@@ -567,6 +567,7 @@ def test_a_held_stop_ends_at_once_when_its_person_types_and_not_for_other_lines(
     one."""
     agy.type_prompt("typed before the wait", timestamp=LATER_MS)
     proc = held(agy, stub)
+    agy.append_raw("y" * 300_000 + "\n")  # and a long line of anything is passed over
     agy.type_prompt("elsewhere", sid=SUB)
     agy.type_prompt("/compact")
     half = json.dumps({"conversationId": SID, "display": "now", "timestamp": LATER_MS})

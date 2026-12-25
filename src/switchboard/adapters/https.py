@@ -475,6 +475,10 @@ class HttpsAntigravityAdapter(Listening):
         # the answer went out
         if ev.ev == "PreInvocation":
             return "confirm" if acked else None
+        # So a Stop with none before it is the same Stop asking again (its answer was lost on the way, to a
+        # proxy's 502 say): agy never got the follow-up. It goes back to pending, and this Stop can take it.
+        if ev.ev == "Stop":
+            return "listen_retry"
         return super().continue_verdict(p, acked, ev)
 
     def prompt_verdict(self, acked: bool) -> str | None:
