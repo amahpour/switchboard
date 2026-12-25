@@ -197,12 +197,12 @@ def mcp_who(b: InProcBroker, harness: str, token: str, client: Any) -> dict[str,
 
 
 def test_every_harness_has_a_versioned_plugin_with_its_own_update_words() -> None:
-    """All six harnesses are checked by the one major rule, each with a distinct update instruction naming
+    """All seven harnesses are checked by the one major rule, each with a distinct update instruction naming
     that harness (§49.13, #887, #851). Fails if a harness is left out of either table, or two share words."""
-    six = {"claude", "codex", "cursor", "devin", "opencode", "grok"}
-    assert set(plugin_versions.PINNED) == set(plugin_versions.UPDATE) == six
-    assert len(set(plugin_versions.UPDATE.values())) == 6
-    for harness in six:
+    seven = {"claude", "codex", "cursor", "devin", "opencode", "grok", "antigravity"}
+    assert set(plugin_versions.PINNED) == set(plugin_versions.UPDATE) == seven
+    assert len(set(plugin_versions.UPDATE.values())) == 7
+    for harness in seven:
         assert harness in plugin_versions.UPDATE[harness].lower()
 
 

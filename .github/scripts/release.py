@@ -30,12 +30,11 @@ here, so an older copy would stamp an older set. It:
   installed it with a release, never with a merge to main (#462). The tag is made by release.yml
   a minute after the merge; until then an update finds no such tag and keeps the old plugin
   (DESIGN.md §49.5 says when each harness tries again);
-- sets the `version` of every plugin manifest (`PLUGIN_MANIFESTS`: Claude Code's, Codex's, Cursor's,
-  Devin's, OpenCode's and Grok Build's) to the release's own, changed or not, so the plugin of switchboard
-  X.Y.Z is always X.Y.Z (#841). Claude Code
-  and Codex keep an installed plugin by that `version` (§49.5), and a pull request no longer touches
-  it. The broker compares a session's plugin with its own version (`plugin_versions.PINNED`), so
-  nothing else is rewritten;
+- sets the `version` of every plugin manifest (`PLUGIN_MANIFESTS`: Claude Code's, Codex's, Cursor's, Devin's,
+  OpenCode's, Grok Build's and Antigravity's) to the release's own, changed or not, so the plugin of
+  switchboard X.Y.Z is always X.Y.Z (#841). Claude Code and Codex keep an installed plugin by that `version`
+  (§49.5), and a pull request no longer touches it. The broker compares a session's plugin with its own
+  version (`plugin_versions.PINNED`), so nothing else is rewritten;
 - commits that as "release: vX.Y.Z" on `release/vX.Y.Z`, pushes it and opens the PR (`gh`).
 
 Merging the PR releases it: .github/workflows/release.yml tags the merge, publishes the GitHub
@@ -95,6 +94,7 @@ PLUGIN_MANIFESTS = {
     "plugins/devin": "plugins/devin/plugin.json",
     "plugins/opencode": "plugins/opencode/package.json",
     "plugins/grok": "plugins/grok/plugin.json",
+    "plugins/antigravity": "plugins/antigravity/plugin.json",
 }
 PLUGIN_VERSION_RE = re.compile(r'("version"\s*:\s*")(\d+)\.(\d+)\.(\d+)(")')
 # with the notes files, all a release PR changes

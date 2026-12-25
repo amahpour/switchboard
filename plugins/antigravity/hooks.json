@@ -1,0 +1,21 @@
+{
+  "switchboard": {
+    "SessionStart": [
+      {"type": "command", "command": "exec python3 lib/hook.py", "timeout": 5}
+    ],
+    "PreInvocation": [
+      {"type": "command", "command": "exec python3 lib/hook.py", "timeout": 5}
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {"type": "command", "command": "exec python3 lib/hook.py", "timeout": 5}
+        ]
+      }
+    ],
+    "Stop": [
+      {"type": "command", "command": "exec python3 lib/hook.py", "timeout": 3660}
+    ]
+  }
+}

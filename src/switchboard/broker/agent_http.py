@@ -108,10 +108,14 @@ CLIENTS = {
     "Cursor": "cursor",
     "rmcp": "devin",  # Devin's Rust transport; a matching input hook is still required
     "opencode": "opencode",
+    "antigravity-client": "antigravity",  # Antigravity CLI's own MCP client (recorded, agy 1.6.4, #1246)
 }
 # Grok Build names its MCP client after the server: ``grok-shell-<server name>`` (recorded, 1.0.89, #851)
 CLIENT_PREFIXES = {"grok-shell-": "grok"}
-UNSUPPORTED = "switchboard over HTTPS works with Codex, Claude Code, OpenCode, Cursor, Devin and Grok Build"
+UNSUPPORTED = (
+    "switchboard over HTTPS works with Codex, Claude Code, OpenCode, Cursor, Devin, Grok Build and"
+    " Antigravity"
+)
 HUNG_UP = "the client closed the request before the wait ended"  # nobody reads it: the line is gone (#559)
 # the scripted test agent (§9.6): a client of this name on a test-mode broker, naming its session and
 # how its answers are confirmed in two headers. A broker that isn't in test mode never serves it.
@@ -160,6 +164,14 @@ PRETOOL_PATH = "/mcp/pretool"
 EVENT_PATH = "/mcp/event"
 STATUS_PATH = "/mcp/status"  # OpenCode V2's report-only plugin (§49.12)
 OPENCODE_SESSION_KEY = "ai.opencode/sessionID"
+# Antigravity CLI names its conversation, and the root of it, in each tools/call's _meta (§49.20): a
+# subagent's call has a conversation of its own and its parent's root
+ANTIGRAVITY_SESSION_KEY = "antigravity.google/conversation_id"
+ANTIGRAVITY_ROOT_KEY = "antigravity.google/root_conversation_id"
+# What Antigravity's plugin reports at /mcp/event (§49.20), by agy's own name for each event. A PreInvocation
+# is read by its ``invocation_num``: 0 starts a turn (UserPromptSubmit), any other number goes on with it
+# (PreInvocation, an event of its own). Nothing else is taken.
+ANTIGRAVITY_EVENTS = frozenset({"SessionStart", "PreInvocation", "PostToolUse", "Stop"})
 # This route speaks HTTP, never MCP. Each new method/event and field is enumerated, with no fallback.
 OPENCODE_STATUS_EVENTS = {
     "session.execution.started": "UserPromptSubmit",
@@ -444,6 +456,19 @@ def from_subagent(fields: dict[str, Any]) -> bool:
     return value.strip() != "" if isinstance(value, str) else value not in (None, False)
 
 
+def _antigravity_event(event: Any, invocation_num: Any) -> str | None:
+    """The event the broker reads an Antigravity report as (§49.20), or None when it is none of them: its own
+    name for each, a PreInvocation by its ``invocation_num`` (0 begins a turn, an int above 0 goes on with it;
+    a missing, negative or odd number, a bool too, is no event)."""
+    if event not in ANTIGRAVITY_EVENTS:
+        return None
+    if event != "PreInvocation":
+        return event
+    if not isinstance(invocation_num, int) or isinstance(invocation_num, bool) or invocation_num < 0:
+        return None
+    return "UserPromptSubmit" if invocation_num == 0 else "PreInvocation"
+
+
 def hook_params(event: str, fields: dict[str, Any], now: float) -> dict[str, Any]:
     """What a hook over HTTPS relays, as the hook script's own params (§7.2 step 4): the fields
     its input template names, cut and checked, and the batch tokens in a switchboard tool's own
@@ -666,6 +691,14 @@ class HttpTools:
             thread = await self.uses.session(token.id, use) if use is not None else None
         elif harness == "opencode":
             thread = _id(request_meta(ctx).get(OPENCODE_SESSION_KEY))
+        elif harness == "antigravity":
+            # A claim of the client like OpenCode's (§49.20): the conversation, cut and checked. A call whose
+            # root conversation is there and is not the same one is a subagent's, and names no session.
+            meta = request_meta(ctx)
+            thread = _id(meta.get(ANTIGRAVITY_SESSION_KEY))
+            root = meta.get(ANTIGRAVITY_ROOT_KEY)
+            if root is not None and _id(root) != thread:
+                thread = None
         elif harness == "grok":
             # Grok Build fills this header from its own {{session_id}} template on every request (§49.15): the
             # session id its hooks report too. A claim of the client, under the token's device, as Codex's is.
@@ -772,9 +805,10 @@ class HttpTools:
         if c is not None and c.harness == cloud_agents.HARNESS:
             # a cloud agent has no hooks (§49.16): nothing it reports here is taken, and nothing is answered
             raise ToolError("a cloud agent has no hooks")
-        if c is None or c.harness in ("opencode", "grok"):
-            # neither reports through this tool: OpenCode posts to /mcp/status, Grok Build's command hooks to
-            # /mcp/event (§49.15), so a call of it from either is the model's, and does nothing
+        if c is None or c.harness in ("opencode", "grok", "antigravity"):
+            # none reports through this tool: OpenCode posts to /mcp/status, the command hooks of Grok Build
+            # and Antigravity to /mcp/event (§49.15, §49.20), so a call of it from any is the model's, and
+            # does nothing
             return "{}"
         event, sid = str(fields.get("event") or ""), _id(fields.get("session_id"))
         if c.harness == "claude" and c.key is not None and sid:
@@ -1551,7 +1585,13 @@ class CommandHook:
             body = json.loads(raw)
         except ValueError:
             body = None
-        if not isinstance(body, dict) or body.get("harness") not in ("cursor", "devin", "codex", "grok"):
+        if not isinstance(body, dict) or body.get("harness") not in (
+            "cursor",
+            "devin",
+            "codex",
+            "grok",
+            "antigravity",
+        ):
             await _reply(send, 400, {"error": "bad_request"})
             return
         harness = body["harness"]
@@ -1560,7 +1600,7 @@ class CommandHook:
         if sid is None or not isinstance(event, str):
             await _reply(send, 400, {"error": "bad_request"})
             return
-        if harness in ("codex", "grok") and scope.get("path") != EVENT_PATH:
+        if harness in ("codex", "grok", "antigravity") and scope.get("path") != EVENT_PATH:
             # Codex's one command hook reports at /mcp/event, and nowhere else; so does every one of Grok's,
             # whose MCP calls name their session themselves (§49.15)
             await _reply(send, 400, {"error": "bad_request"})
@@ -1598,6 +1638,11 @@ class CommandHook:
                 body = {k: v for k, v in body.items() if k != "wait_s"}  # a cancelled turn is never held
                 aborted = True  # and stays a cancel or a failure up to its verdict (§49.15)
             event = GROK_EVENTS[event]
+        if harness == "antigravity":
+            event = _antigravity_event(event, body.get("invocation_num"))
+            if event is None:
+                await _reply(send, 400, {"error": "bad_request"})
+                return
         ev = canonical_event(event)
         allowed = {
             "cursor": ("SessionStart", "PostToolUse", "PostToolUseFailure", "Stop", "SessionEnd"),
@@ -1611,6 +1656,7 @@ class CommandHook:
             ),
             "codex": ("PermissionRequest",),  # its one command hook: the report-only one (§49.9)
             "grok": tuple(dict.fromkeys(GROK_EVENTS.values())),
+            "antigravity": ("SessionStart", "UserPromptSubmit", "PreInvocation", "PostToolUse", "Stop"),
         }[harness]
         if ev not in allowed:
             await _reply(send, 400, {"error": "bad_request"})

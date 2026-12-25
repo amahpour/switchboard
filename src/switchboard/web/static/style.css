@@ -1210,7 +1210,7 @@ button.chip-danger:hover { box-shadow: inset 0 0 0 1px var(--danger); }
 }
 .avatar.named .ic { width: 24px; height: 24px; flex: none; }
 .av-word { font-size: calc(9.5px * var(--text-scale)); font-weight: 700; line-height: 1; }
-.avatar.h-test, .avatar.h-unknown { background: var(--h-other-bg); color: var(--h-other-fg); }
+.avatar.h-test, .avatar.h-unknown, .avatar.h-antigravity { background: var(--h-other-bg); color: var(--h-other-fg); }
 /* Codex, Cursor, Devin and Grok Build show their vendor's icon, unaltered; the monogram stays in the DOM, unseen.
    Claude Code has switchboard's own bubble: Anthropic allows its name in plain text, not its icon. */
 .avatar.h-codex, .avatar.h-cursor, .avatar.h-devin, .avatar.h-grok {

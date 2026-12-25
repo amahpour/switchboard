@@ -26,6 +26,7 @@ REPO = LIVE.parents[1]
 sys.path.insert(0, str(LIVE))
 
 from harness import (  # noqa: E402
+    antigravity,
     claude,
     claude_signin,
     codex,
@@ -962,7 +963,7 @@ def test_a_harness_runs_only_when_named(monkeypatch: pytest.MonkeyPatch) -> None
 
 
 def test_a_plain_pytest_skips_every_live_module() -> None:
-    """With no ``SWITCHBOARD_LIVE`` the thirteen live modules (eleven harness runs, the meeting self-test and
+    """With no ``SWITCHBOARD_LIVE`` the fourteen live modules (twelve harness runs, the meeting self-test and
     its hosted variant, which start containers and join a real call) are collected and skipped, each with the
     line that says how to run it, and nothing is run. (The hosted variant imports the self-test, whose skip
     it shares, so that line shows twice.) Fails if a live module starts a broker, a container or a CLI on
@@ -974,10 +975,11 @@ def test_a_plain_pytest_skips_every_live_module() -> None:
     )  # fmt: skip
     out = r.stdout + r.stderr
     assert r.returncode in (0, 5), out  # 5: no test was collected, every module skipped itself
-    assert "13 skipped" in out and "passed" not in out and "failed" not in out, out
-    for h in ("claude", "codex", "devin", "cursor", "opencode", "grok", "meeting"):
+    assert "14 skipped" in out and "passed" not in out and "failed" not in out, out
+    for h in ("claude", "codex", "devin", "cursor", "opencode", "grok", "antigravity", "meeting"):
         assert f"SWITCHBOARD_LIVE={h}" in out, out
     assert sorted(p.name for p in (LIVE).glob("test_live_*.py")) == [
+        "test_live_antigravity.py",
         "test_live_claude.py",
         "test_live_claude_host.py",
         "test_live_claude_long_wait.py",
@@ -990,3 +992,130 @@ def test_a_plain_pytest_skips_every_live_module() -> None:
         "test_live_opencode.py",
         "test_live_restart.py",
     ]
+
+
+# ------------------------------------------------------- Antigravity CLI (#1246): written from the issue's
+# measurements; no screen of agy's own dialogs was recorded, so these are what the driver is held to
+AGY_WS = "/tmp/sb-live-antigravity-abc123/ws"
+AGY_TRUST_SCREEN = f"""Accessing workspace:
+
+{AGY_WS}
+
+Do you trust the contents of this project?
+
+Antigravity CLI requires permission to read, edit, and execute files here.
+
+> Yes, I trust this folder
+  No, exit
+
+  ↑/↓ Navigate · enter Confirm
+                                                                 Gemini Helium · low
+"""
+
+
+def test_agy_s_start_up_trust_question_is_answered_only_for_the_run_s_own_folder() -> None:
+    """The driver presses Enter on agy's trust question (its screen as recorded, 1.6.4) for the run's own
+    scratch folder, and nothing else: no question is None; another folder, no folder, two questions, another
+    highlighted answer or another layout is FAIL (the run fails and answers nothing)."""
+    assert screens.antigravity_dialog(AGY_TRUST_SCREEN, {AGY_WS}) == "Enter"
+    assert screens.antigravity_dialog("> \n? for shortcuts", {AGY_WS}) is None
+    for other in ("/tmp/sb-live-antigravity-abc123", "/home/someone", AGY_WS + "/sub", "~", ""):
+        assert screens.antigravity_dialog(AGY_TRUST_SCREEN.replace(AGY_WS, other), {AGY_WS}) == "FAIL", other
+    assert screens.antigravity_dialog(AGY_TRUST_SCREEN * 2, {AGY_WS}) == "FAIL"
+    no_first = AGY_TRUST_SCREEN.replace("> Yes, I", "  Yes, I").replace("  No, exit", "> No, exit")
+    assert screens.antigravity_dialog(no_first, {AGY_WS}) == "FAIL"
+    more = AGY_TRUST_SCREEN.replace("files here.", "files here.\nAlso trust /home/someone")
+    assert screens.antigravity_dialog(more, {AGY_WS}) == "FAIL"
+
+
+def test_agy_s_input_box_and_tool_prompt_are_read_from_the_screen() -> None:
+    """The text typed in agy is what follows ``>`` between the last two rules; its tool prompt is ``Allow
+    calling this tool?`` or the numbered ``Yes, allow`` list, which the driver declines with Esc. Fails if a
+    prompt on the screen is missed (typed text would answer it) or an idle screen reads as one."""
+    rule = "─" * 40
+    assert (
+        screens.antigravity_input_text(f"output\n{rule}\n> hello there\n{rule}\n  ? for shortcuts")
+        == "hello there"
+    )
+    assert screens.antigravity_input_text(f"{rule}\n>\n{rule}\n") == ""
+    assert screens.antigravity_input_text("no box") == ""
+    assert screens.approval_open("antigravity", "Allow calling this tool?\n1. Yes, allow\n2. No")
+    assert screens.approval_open("antigravity", "  1. Yes, allow once\n  2. Yes, allow always\n")
+    assert not screens.approval_open("antigravity", f"{rule}\n>\n{rule}\n  ? for shortcuts")
+    assert not screens.approval_open("antigravity", f"{rule}\n>\n{rule}\n  esc to cancel")
+
+
+def test_agy_s_home_holds_the_plugin_values_and_links_the_sign_in_instead_of_copying_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The live run gives agy a temp HOME of its own, with the person's sign-in linked (a link to the real
+    file, removed by the run's scrub and never the file) and the first-run screens' file copied; ``agy plugin
+    install`` runs on this checkout's plugin in that home; config.json (mode 0600) holds the address and the
+    token as the plugin's values, and settings.json the allow rules and ``request-review``. The command has
+    ``--model`` and, for a resume, ``--continue``, and nothing that skips an approval or a trust question.
+    Fails if the sign-in is copied, the token lands anywhere else, or an approval is switched off."""
+    real = tmp_path / "real-home"
+    for rel in antigravity.LINKED:
+        (real / rel).parent.mkdir(parents=True, exist_ok=True)
+        (real / rel).write_text("synthetic sign-in")
+    onboarding = real / antigravity.COPIED[0]
+    onboarding.parent.mkdir(parents=True, exist_ok=True)
+    onboarding.write_text("{}")
+    monkeypatch.setattr(antigravity, "REAL_HOME", str(real))
+    monkeypatch.delenv("SWITCHBOARD_LIVE_AGY_MODEL", raising=False)
+    calls: list[tuple[list[str], dict[str, str]]] = []
+    monkeypatch.setattr(
+        antigravity.subprocess, "run", lambda argv, env, **kw: calls.append((argv, env)) or None
+    )
+    r = object.__new__(antigravity.AntigravityRun)
+    r.base = tmp_path / "run"
+    r.path = "/usr/bin"
+    r.ws = r.base / "ws"
+    r.ws.mkdir(parents=True)
+    r.token = "sbat_synthetic"
+    r.broker = type("B", (), {"url": "http://switchboard.localhost:1"})()
+    r.prepare()
+    home = Path(r.env()["HOME"])
+    assert home == r.base / "agy-home" and (home.stat().st_mode & 0o777) == 0o700
+    assert r.env()["SSH_CONNECTION"] == "127.0.0.1 1 127.0.0.1 22"
+    for rel in antigravity.LINKED:
+        assert (home / rel).is_symlink() and (home / rel).resolve() == (real / rel).resolve()
+    assert (home / antigravity.COPIED[0]).read_text() == "{}" and not (
+        home / antigravity.COPIED[0]
+    ).is_symlink()
+    [(argv, env)] = calls
+    assert argv == ["agy", "plugin", "install", str(REPO / "plugins" / "antigravity")] and env["HOME"] == str(
+        home
+    )
+    config = home / ".gemini" / "config" / "config.json"
+    assert (config.stat().st_mode & 0o777) == 0o600
+    server = json.loads(config.read_text())["plugins"]["switchboard"]["mcp"]["switchboard_switchboard"]
+    assert server["variables"] == {
+        "SWITCHBOARD_AGENT_TOKEN": "sbat_synthetic",
+        "SWITCHBOARD_URL": "http://switchboard.localhost:1",
+    }
+    assert json.loads(config.read_text())["plugins"]["switchboard"]["enabled"] is True
+    assert "sbat_synthetic" not in "".join(
+        f.read_text() for f in home.rglob("*") if f.is_file() and not f.is_symlink() and f != config
+    )
+    settings = json.loads((home / ".gemini" / "antigravity-cli" / "settings.json").read_text())
+    assert settings == {
+        "permissions": {"allow": ["mcp(switchboard_switchboard/*)", "command(sh hold.sh *)"]},
+        "toolPermission": "request-review",
+    }
+    assert r.argv(False) == ["agy", "--model", "gemini-helium-low"]
+    assert r.argv(True) == ["agy", "--model", "gemini-helium-low", "--continue"]
+    monkeypatch.setenv("SWITCHBOARD_LIVE_AGY_MODEL", "gemini-other")
+    assert r.argv(False)[1:] == ["--model", "gemini-other"]
+    assert not [a for a in r.argv(False) + r.argv(True) if re.search(r"trust|approve|dangerous|yolo", a)]
+    r.scrub()
+    assert not any((home / rel).exists() or (home / rel).is_symlink() for rel in antigravity.LINKED)
+    assert all((real / rel).read_text() == "synthetic sign-in" for rel in antigravity.LINKED)
+
+
+def test_agy_s_run_never_changes_the_real_config_and_says_if_the_sign_in_moved() -> None:
+    """The drift check names agy's config and settings as files the run must not change, and its sign-in files
+    as ones it only reports (agy refreshes them through the links). Fails if a file of agy's is not
+    watched."""
+    assert {".gemini/config/config.json", ".gemini/antigravity-cli/settings.json"} <= set(drift.FAIL)
+    assert set(antigravity.LINKED) <= set(drift.INFO)

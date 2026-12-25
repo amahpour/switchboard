@@ -31,6 +31,8 @@ _APPROVAL = {
         r"(?i)(yes, proceed|no, reject|always allow: |never allow: |allow once|reject once"
         r"|always-approve mode\))"
     ),
+    # agy's tool prompt: "Allow calling this tool?" or a numbered list with "Yes, allow" (Esc declines it)
+    "antigravity": re.compile(r"(?i)(allow calling this tool\?|yes, allow)"),
     "cursor": re.compile(
         r"(?i)(run this (mcp tool|command)|run \(once\)|skip \(esc or n\)"
         r"|allow .{0,30}(once|always)|\[a\] allow|waiting for approval)"
@@ -174,6 +176,46 @@ def grok_input_text(screen: str) -> str:
     rows = [x.strip().strip("│").strip() for x in lines[tops[-1] + 1 : ends[-1]]]
     text = " ".join(r for r in rows if r)
     return text.removeprefix("❯").strip()
+
+
+# Antigravity's start-up question about a folder's trust, and the lines above and below it (recorded, 1.6.4)
+_AGY_TRUST = "Do you trust the contents of this project?"
+_AGY_TRUST_BELOW = (
+    "Antigravity CLI requires permission to read, edit, and execute files here.",
+    "> Yes, I trust this folder",
+    "No, exit",
+)
+
+
+def antigravity_trust_prompt(screen: str) -> bool:
+    """Whether agy is asking whether to trust a folder."""
+    return _AGY_TRUST in screen
+
+
+def antigravity_dialog(screen: str, workspaces: set[str]) -> str | None:
+    """What the driver does at agy's start-up trust question: the key to press, or None.
+
+    Only the question for the run's own scratch folder is answered, with Enter, as for Claude Code
+    (``claude_dialog``) and Grok Build (``grok_dialog``). The question must appear once, right under
+    ``Accessing workspace:`` and one of ``workspaces``, with "Yes" the highlighted answer under it, as
+    recorded. Anything else is ``FAIL``: the caller fails the run and answers nothing."""
+    if not antigravity_trust_prompt(screen):
+        return None
+    lines = [line.strip() for line in screen.splitlines() if line.strip()]
+    asks = [i for i, line in enumerate(lines) if _AGY_TRUST in line]
+    if len(asks) != 1 or asks[0] < 2 or lines[asks[0]] != _AGY_TRUST:
+        return "FAIL"
+    at = asks[0]
+    if lines[at - 2] != "Accessing workspace:" or lines[at - 1] not in workspaces:
+        return "FAIL"
+    return "Enter" if tuple(lines[at + 1 : at + 4]) == _AGY_TRUST_BELOW else "FAIL"
+
+
+def antigravity_input_text(screen: str) -> str:
+    """What is in agy's input box: the text after the ``>`` between the last two rows of ``─``. Empty when the
+    box can't be found."""
+    text = claude_input_text(screen)
+    return text.removeprefix(">").strip()
 
 
 def claude_agent_finished(screen: str) -> bool:

@@ -23,6 +23,8 @@ FAIL = (
     ".config/devin/mcp_config.json",
     ".grok/config.toml",
     ".grok/trusted_folders.toml",
+    ".gemini/config/config.json",
+    ".gemini/antigravity-cli/settings.json",
     ".switchboard/config.toml",
 )
 INFO = (
@@ -30,6 +32,10 @@ INFO = (
     ".cursor/cli-config.json",
     ".claude/plugins/installed_plugins.json",
     ".grok/auth.json",  # Grok may refresh its login; the run uses a copy, but say if the real one moved
+    # agy refreshes its sign-in, which the run links
+    ".gemini/antigravity-cli/antigravity-oauth-token-unified",
+    ".gemini/antigravity-cli/antigravity-oauth-token-unified-session",
+    ".config/antigravity/credential-user-scope",
 )
 
 

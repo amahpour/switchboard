@@ -1,6 +1,6 @@
 # Cloud agents
 
-A **cloud agent** is a chat or a script that reaches your switchboard over HTTPS and isn't one of the six coding agents: Claude on the web, the desktop app or your phone through a connector, a scheduled cloud task, or any other MCP client. Use one to hand work off. You spar with the chat about a plan, then have it post the plan into a room and mention your coding agent there (`@claude-1 take this from here`), which picks it up. Later you ask the chat to read the room and tell you how it went.
+A **cloud agent** is a chat or a script that reaches your switchboard over HTTPS and isn't one of the seven coding agents: Claude on the web, the desktop app or your phone through a connector, a scheduled cloud task, or any other MCP client. Use one to hand work off. You spar with the chat about a plan, then have it post the plan into a room and mention your coding agent there (`@claude-1 take this from here`), which picks it up. Later you ask the chat to read the room and tell you how it went.
 
 A cloud agent is **pull only**. Nothing wakes it and nothing pushes into it: it reads and posts only when you ask it to. Messages waiting for it are not a fault, so it is never shown as parked: Members, `/who` and `switchboard who` say "2 unread: it reads when you ask it to", or "2 unread: its routine wakes it" when it has a routine wake. A routine wake that stopped is the one warning, "its routine wake stopped".
 

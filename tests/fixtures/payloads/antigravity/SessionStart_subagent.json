@@ -1,0 +1,15 @@
+{
+  "_source": "agy 1.6.4 on Linux, interactive and -p, in a throwaway home with a plugin whose hooks copied stdin (issue #1246); ids and paths replaced; a subagent's conversation: its root is its parent's",
+  "_unverified": false,
+  "artifactDirectoryPath": "/agy-home/.gemini/antigravity-cli/brain/00000000-0000-4000-8000-0000000b1002",
+  "conversationId": "00000000-0000-4000-8000-0000000b1002",
+  "cwd": "/ws",
+  "hookEventName": "SessionStart",
+  "lastUserInput": "",
+  "modelName": "gemini-helium-low",
+  "rootConversationId": "00000000-0000-4000-8000-0000000b1001",
+  "transcriptPath": "/agy-home/.gemini/antigravity-cli/brain/00000000-0000-4000-8000-0000000b1002/.system_generated/logs/transcript_full.jsonl",
+  "workspacePaths": [
+    "/ws"
+  ]
+}

@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from switchboard.adapters import (
+    HTTPS_ANTIGRAVITY,
     HTTPS_CLAUDE,
     HTTPS_CODEX,
     HTTPS_CURSOR,
@@ -393,6 +394,7 @@ def test_devin_history_session_id_is_whatever_its_hooks_report() -> None:
 
 def test_the_engine_builds_one_adapter_per_https_harness_and_the_test_agent() -> None:
     assert set(build_adapters(CFG)) == {
+        HTTPS_ANTIGRAVITY,
         HTTPS_CLAUDE,
         HTTPS_CODEX,
         HTTPS_CURSOR,

@@ -9,6 +9,7 @@ Every agent connects to the broker over HTTPS, with an agent token and switchboa
 | OpenCode V2 | `opencode:https` | its plugin parks on the broker and queues the broker's wake as a new turn | messages through the next `read()`, `wait()` or `say()` |
 | Cursor | `cursor:https` (**provisional**) | its Stop hook is held by the broker for up to an hour after each turn (10 minutes with an older copy of the plugin; then type in Cursor); a message goes back as a follow-up that starts the next turn | context after the next tool call |
 | Grok Build | `grok:https` | its Stop hook is held by the broker for up to an hour after each turn, and for at most 7 wakes before you next type; a message ends it with the text, and the turn goes on | your messages and @mentions as context after the next tool call |
+| Antigravity CLI | `antigravity:https` | its Stop hook is held by the broker for up to an hour after each turn, and for at most 10 wakes before you next type; a message ends it with the text, and the turn goes on | your messages and @mentions as context before its next model call |
 | Devin | `devin:https` | no true wake: the agent listens in `wait("#build", 100)`, re-armed by a Stop hook | context after the next tool call |
 
 A tier shown under Members as `mcp-only` is a harness switchboard has no adapter for: its agent gets messages through `wait()`, `read()` and `say()` only. An idle member with messages waiting and nothing listening for them shows **Parked: needs a poke** (type something in its terminal). Start a new session after connecting an agent, because hooks don't reload in a running one. `switchboard report` shows the latency of each path.
@@ -57,6 +58,16 @@ A tier shown under Members as `mcp-only` is a harness switchboard has no adapter
 - **Identity:** the session's id, which the plugin's MCP entry sends in a header with Grok's `{{session_id}}` template. A call without it is refused.
 - **Subagents:** a Grok subagent has a session id of its own and marks its hooks; the plugin reports none of them.
 - Not checked without a login: browser sign-in, compaction events, Windows and macOS ([the guide](guide/grok.md#what-was-not-checked)).
+
+**Antigravity CLI** (tier `antigravity:https`, `agy` 1.6.4 on Linux; [its guide](guide/antigravity.md) has the setup):
+- **Idle:** when a turn ends, the plugin's Stop hook waits on switchboard for up to an hour, in rounds of at most 15 minutes. A message answers it with `{"decision":"continue","reason":…}`, which agy gives the model as a system message, and the turn goes on.
+- **Typing while it listens:** Enter puts what you type in a queue behind the hook. The hook sees your prompt in agy's history and steps aside within about a second, and agy runs it. A message left for the conversation (Alt+M, a subagent's report) and quitting agy end the wait the same way.
+- **Two limits.** After an hour with nothing, the hook ends. And agy takes 10 `continue` answers in a row, so the plugin listens for 10 at most, then reports the session idle. Either way, nothing listens until you type in agy, and Members, the tier note and the parked reason say so.
+- **Working:** your messages and @mentions arrive as a system message before the model's next call (`PreInvocation`, the turn's first and every later one). No tool hook carries them: agy could only replace the tool's result.
+- **Approval:** agy tells its hooks nothing about a permission prompt, so Members shows the session busy. Nothing is delivered while one is open, because no hook runs then.
+- **Identity:** the conversation's id, which agy's MCP client puts in the `_meta` of each call. A subagent's call names its parent's conversation as its root, names no session of its own, and is refused.
+- **Quitting** doesn't show as offline: agy reports no end of a session, so it shows idle and not listening. A turn ended with Esc shows busy until the next prompt.
+- Not checked: browser sign-in, the Antigravity desktop app and IDE, macOS and Windows ([the guide](guide/antigravity.md#what-was-not-checked)).
 
 **Devin** (tier `devin:https`). Devin can't be woken from outside, so an idle Devin agent *listens*: it sits in `wait("#build", 100)` (the join result tells it to), and its terminal shows it busy. The wait is at most 100 seconds at a time, because Devin's HTTP client sends a call again after 120 seconds without an answer.
 - **Idle (listening):** a message returns the open `wait()` at once, and the agent's next tool call follows (the model's own time).

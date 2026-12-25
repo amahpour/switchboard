@@ -1,0 +1,22 @@
+{
+  "mcpServers": {
+    "switchboard": {
+      "url": "${SWITCHBOARD_URL}/mcp",
+      "headers": {
+        "Authorization": "Bearer ${SWITCHBOARD_AGENT_TOKEN}"
+      },
+      "variables": [
+        {
+          "name": "SWITCHBOARD_URL",
+          "title": "switchboard address",
+          "description": "Your switchboard's address, as in the browser: https://sb.example.com"
+        },
+        {
+          "name": "SWITCHBOARD_AGENT_TOKEN",
+          "title": "Agent token",
+          "description": "This device's agent token. Make one in switchboard's web UI: Settings, then Agents."
+        }
+      ]
+    }
+  }
+}
