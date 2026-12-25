@@ -2498,26 +2498,44 @@ def test_settings_theme_follows_the_person_and_sign_out_moves_inside(ui: UI) -> 
     expect(other.locator("html")).to_have_attribute("data-theme", "system")
 
 
-def test_text_size_scales_the_whole_ui_and_survives_reload_on_a_phone(ui: UI) -> None:
+@pytest.fixture
+def default_text_size_after(world: UIWorld) -> Iterator[None]:
+    """The text size is the person's own setting on the shared broker: a test that changes it and then fails
+    would leave every later test on that worker with larger text (one failure read as three)."""
+    yield
+    world.put("/api/me/preferences", {"text_size": "default"})
+
+
+def font_px(page: Page, selector: str) -> float:
+    """The font size of the first match, found and read in one step inside the page. A locator's own
+    evaluate finds the node first and reads it after, and the page may have rebuilt it in between (the
+    Inspector does when its detail arrives): a node that is gone has no style, and its size reads as nan."""
+    return float(
+        page.evaluate("s => parseFloat(getComputedStyle(document.querySelector(s)).fontSize)", selector)
+    )
+
+
+def test_text_size_scales_the_whole_ui_and_survives_reload_on_a_phone(
+    ui: UI, default_text_size_after: None
+) -> None:
     """Larger text reaches the log, controls and Inspector, persists, and fits at phone width."""
     page = ui.open()
     selectors = ("body", "#tabs .room", "#log .line.k-chat", "#input", "#buddy-list .member")
-    sizes = {
-        selector: page.locator(selector).first.evaluate("e => parseFloat(getComputedStyle(e).fontSize)")
-        for selector in selectors
-    }
+    sizes = {selector: font_px(page, selector) for selector in selectors}
     open_settings(page, "appearance")
     page.click("#settings-text-larger")
     expect(page.locator("html")).to_have_attribute("data-text-size", "larger")
     for selector, before in sizes.items():
-        after = page.locator(selector).first.evaluate("e => parseFloat(getComputedStyle(e).fontSize)")
+        after = font_px(page, selector)
         assert after >= before * 1.25, (selector, before, after)
-    assert page.locator("#room-title").evaluate("e => e.scrollWidth <= e.clientWidth + 1")
+    assert page.evaluate(
+        "() => { const t = document.querySelector('#room-title'); return t.scrollWidth <= t.clientWidth + 1 }"
+    )
     page.keyboard.press("Escape")
     page.locator('#buddy-list .member[data-name="claude-1"]').click()
     expect(page.locator("#insp-name")).to_contain_text("claude-1")
     expect(page.locator("#insp-name")).to_be_visible()
-    assert page.locator("#insp-name").evaluate("e => parseFloat(getComputedStyle(e).fontSize)") >= 20
+    assert font_px(page, "#insp-name") >= 20
     page.reload()
     expect(page.locator("html")).to_have_attribute("data-text-size", "larger")
 

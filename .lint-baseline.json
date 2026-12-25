@@ -768,12 +768,6 @@
    "tests/e2e/test_web_ui.py",
    "browser-no-wait",
    "Locator.evaluate() measures a node a redraw can replace: read it through the page",
-   "2e5da3e08f212745"
-  ],
-  [
-   "tests/e2e/test_web_ui.py",
-   "browser-no-wait",
-   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
    "32e30d33eed587ec"
   ],
   [
@@ -834,12 +828,6 @@
    "tests/e2e/test_web_ui.py",
    "browser-no-wait",
    "Locator.evaluate() measures a node a redraw can replace: read it through the page",
-   "6222e49b6f430570"
-  ],
-  [
-   "tests/e2e/test_web_ui.py",
-   "browser-no-wait",
-   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
    "6d91db2fba74ec61"
   ],
   [
@@ -889,12 +877,6 @@
    "browser-no-wait",
    "Locator.evaluate() measures a node a redraw can replace: read it through the page",
    "96fdee108a73e5ce"
-  ],
-  [
-   "tests/e2e/test_web_ui.py",
-   "browser-no-wait",
-   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
-   "983d47b854497380"
   ],
   [
    "tests/e2e/test_web_ui.py",
@@ -1039,12 +1021,6 @@
    "browser-no-wait",
    "Locator.evaluate() measures a node a redraw can replace: read it through the page",
    "f07a5f773408d9de"
-  ],
-  [
-   "tests/e2e/test_web_ui.py",
-   "browser-no-wait",
-   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
-   "f422693b4b1062f7"
   ],
   [
    "tests/e2e/test_web_ui.py",
