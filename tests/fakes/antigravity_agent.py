@@ -31,6 +31,7 @@ PLUGIN = ROOT / "plugins" / "antigravity"
 SID = "00000000-0000-4000-8000-0000000b1001"
 SUB = "00000000-0000-4000-8000-0000000b1002"
 SERVER = "switchboard_switchboard"
+SECOND = "switchboard-2"  # the entry a person adds with ``agy mcp add`` for a second switchboard (#1252)
 COMMAND = (
     "exec python3 lib/hook.py"  # hooks.json's command, as agy runs it (through sh, in the plugin's folder)
 )
@@ -64,6 +65,18 @@ class AgyHome:
         server = {SERVER: {"variables": variables}}
         text = json.dumps({"plugins": {"switchboard": {"enabled": True, "mcp": server}}})
         (self.config_dir / "config.json").write_text(text)
+
+    def add_second(self, url: str, token: str = "sbat_" + "b" * 43, /, **changes: Any) -> None:
+        """What ``agy mcp add --header "Authorization: Bearer <token>" switchboard-2 <url>/mcp`` writes (agy
+        1.6.4), with ``changes`` to the entry (a value of None takes the key out)."""
+        entry = {
+            "disabled": False,
+            "headers": {"Authorization": f"Bearer {token}"},
+            "serverUrl": f"{url}/mcp",
+            **changes,
+        }
+        entry = {k: v for k, v in entry.items() if v is not None}
+        (self.config_dir / "mcp_config.json").write_text(json.dumps({"mcpServers": {SECOND: entry}}))
 
     def brain(self, sid: str = SID) -> Path:
         return self.data / "brain" / sid
@@ -149,7 +162,7 @@ class AgyHome:
         """The script run to its end: what it printed (agy reads this)."""
         proc = self.popen(p, **extra)
         out, err = proc.communicate(timeout=timeout)
-        assert proc.returncode == 0, err
+        assert proc.returncode == 0 and "Traceback" not in err, err  # nor in one of its threads
         return out
 
 

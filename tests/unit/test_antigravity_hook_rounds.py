@@ -21,6 +21,7 @@ hook = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(hook)
 
 CONTINUE = {"decision": "continue", "reason": "[switchboard] a message"}
+BODY = {"harness": "antigravity", "event": "Stop", "session_id": "s"}
 
 
 class Clock:
@@ -44,7 +45,9 @@ def park(
     clock = Clock()
     waits: list[int] = []
 
-    def send(body: dict[str, Any], timeout: float, retry_stop: bool = False, info: Any = None) -> Any:
+    def send(
+        server: Any, body: dict[str, Any], timeout: float, retry_stop: bool = False, info: Any = None
+    ) -> Any:
         held, said, reply = answers[len(waits)]
         waits.append(body["wait_s"])
         clock.t += held
@@ -55,7 +58,7 @@ def park(
     monkeypatch.setattr(hook, "time", clock)
     monkeypatch.setattr(hook, "send", send)
     monkeypatch.delenv(hook.ROUND_ENV, raising=False)
-    return hook.park({"harness": "antigravity", "event": "Stop", "session_id": "s"}), waits
+    return hook.park(hook.Server(hook.SERVER, "https://sb.example.com", "sbat_x"), BODY), waits
 
 
 def test_a_round_a_newer_stop_ended_just_before_its_end_ends_the_wait(
@@ -153,6 +156,7 @@ def test_a_gateway_error_is_retried_and_the_wake_still_arrives(
     )
     monkeypatch.setenv("PLUGIN_ROOT", str(plugin))
     monkeypatch.delenv(hook.ROUND_ENV, raising=False)
-    got = hook.park({"harness": "antigravity", "event": "Stop", "session_id": "s"})
+    [server] = hook.servers()
+    got = hook.park(server, BODY)
     assert got == {"decision": "continue", "reason": "wake"}
     assert len(calls) == 2

@@ -17,6 +17,9 @@ everything else; any other prompt is declined with Esc, never approved. agy asks
 folder; the driver answers it with Enter for the run's own folder only (``screens.antigravity_dialog``), and
 fails the run on any other question or on one after start-up.
 
+With a ``second`` broker the session has two switchboards (#1252): the run adds the other one as its person
+would, with agy's own ``agy mcp add``, and allows its tools (``mcp(switchboard-2/*)``) too.
+
 The model is ``SWITCHBOARD_LIVE_AGY_MODEL`` or ``gemini-helium-low``. Google's capacity may answer ``Model
 unavailable (attempt N/9)``; the run waits that out, so its timeouts are three times the other harnesses'.
 """
@@ -32,7 +35,7 @@ from typing import Any
 from . import screens
 from .run import Run
 from .tmuxdrv import REAL_HOME, clean_env
-from .world import wait_for
+from .world import Broker, wait_for
 
 REPO = Path(__file__).resolve().parents[3]
 DEFAULT_MODEL = "gemini-helium-low"
@@ -68,10 +71,10 @@ def config_json(url: str, token: str) -> str:
     )
 
 
-def settings_json() -> str:
-    """``.gemini/antigravity-cli/settings.json``: switchboard's tools and the scratch script allowed, the rest
-    asked about."""
-    return json.dumps({"permissions": {"allow": ALLOW}, "toolPermission": "request-review"})
+def settings_json(*more: str) -> str:
+    """``.gemini/antigravity-cli/settings.json``: switchboard's tools, the scratch script and ``more``
+    allowed, the rest asked about."""
+    return json.dumps({"permissions": {"allow": [*ALLOW, *more]}, "toolPermission": "request-review"})
 
 
 class AntigravityRun(Run):
@@ -79,6 +82,27 @@ class AntigravityRun(Run):
     tier = "antigravity:https"
     binaries = ("agy",)
     input_marker = ">"
+    second: Broker | None = None  # another switchboard, the person's own MCP entry in agy (#1252)
+
+    def __init__(self, name: str, *, second: Broker | None = None) -> None:
+        super().__init__(name)
+        self.second = second
+
+    def start(self) -> AntigravityRun:
+        if self.second is not None:
+            self.second.start()
+        super().start()
+        return self
+
+    def stop(self) -> None:
+        try:
+            super().stop()
+        finally:
+            if self.second is not None:
+                try:
+                    self.second.stop()
+                finally:
+                    self.second.cleanup()
 
     def prepare(self) -> None:
         self.agy_home = self.base / "agy-home"
@@ -97,17 +121,29 @@ class AntigravityRun(Run):
                 dst = self.agy_home / rel
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 dst.write_bytes((real / rel).read_bytes())
+        self.agy("plugin", "install", str(plugin_dir()))
+        self.write_private(
+            self.agy_home / ".gemini" / "config" / "config.json", config_json(self.broker.url, self.token)
+        )
+        more = []
+        if self.second is not None:
+            _, token = self.second.make_token(self.device)
+            auth = f"Authorization: Bearer {token}"  # a throwaway broker's own
+            self.agy("mcp", "add", "--header", auth, "switchboard-2", f"{self.second.url}/mcp")
+            more.append("mcp(switchboard-2/*)")
+        self.write_private(
+            self.agy_home / ".gemini" / "antigravity-cli" / "settings.json", settings_json(*more)
+        )
+
+    def agy(self, *args: str) -> None:
+        """One of agy's own set-up commands, in the temp home."""
         subprocess.run(
-            ["agy", "plugin", "install", str(plugin_dir())],
+            ["agy", *args],
             env=clean_env(self.path, **self.env()),
             check=True,
             capture_output=True,
             timeout=120,
         )
-        self.write_private(
-            self.agy_home / ".gemini" / "config" / "config.json", config_json(self.broker.url, self.token)
-        )
-        self.write_private(self.agy_home / ".gemini" / "antigravity-cli" / "settings.json", settings_json())
 
     def env(self) -> dict[str, str]:
         return {
