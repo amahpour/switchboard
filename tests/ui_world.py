@@ -451,6 +451,11 @@ class UIWorld:
         assert self.web is not None, "UIWorld is not started"
         return ok(self.web.post(path, json=body, headers=self.broker.write_headers()))
 
+    def put(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
+        """PUT to the seeded broker's web API as the signed-in human."""
+        assert self.web is not None, "UIWorld is not started"
+        return ok(self.web.put(path, json=body, headers=self.broker.write_headers()))
+
     def command(self, room_slug: str, text: str) -> dict[str, Any]:
         """Run a slash command in a room as the human."""
         return self.post(f"/api/rooms/{room_slug}/command", {"text": text})
