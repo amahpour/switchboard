@@ -112,8 +112,8 @@ def test_a_line_longer_than_a_read_is_passed_over_and_the_next_prompt_is_found(
 
 def test_a_history_that_was_cut_or_replaced_is_read_again_for_what_is_new(tmp_path: Path) -> None:
     """A shorter file, or another one of any length, is read again, and only prompts from after the first look
-    count (those before it were counted then), even one whose line was half-written at that reading. Fails if a
-    prompt already in the new file is passed over, or an old one there ends the hook."""
+    count (those before it were counted then), even one whose line was half-written at that reading. Fails if
+    a prompt already in the new file is passed over, or an old one there ends the hook."""
     old, new = line(display="old", timestamp=1), line(display="new", timestamp=LATER)
     conv = conversation(tmp_path, old * 4)
     assert len(conv.history.typed()) == 4
