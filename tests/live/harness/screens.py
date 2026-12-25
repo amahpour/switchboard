@@ -31,6 +31,8 @@ _APPROVAL = {
         r"(?i)(yes, proceed|no, reject|always allow: |never allow: |allow once|reject once"
         r"|always-approve mode\))"
     ),
+    # agy's tool prompt: "Allow calling this tool?" or a numbered list with "Yes, allow" (Esc declines it)
+    "antigravity": re.compile(r"(?i)(allow calling this tool\?|yes, allow)"),
     "cursor": re.compile(
         r"(?i)(run this (mcp tool|command)|run \(once\)|skip \(esc or n\)"
         r"|allow .{0,30}(once|always)|\[a\] allow|waiting for approval)"
@@ -174,6 +176,44 @@ def grok_input_text(screen: str) -> str:
     rows = [x.strip().strip("│").strip() for x in lines[tops[-1] + 1 : ends[-1]]]
     text = " ".join(r for r in rows if r)
     return text.removeprefix("❯").strip()
+
+
+# Antigravity's start-up question about a folder's trust
+_AGY_TRUST = re.compile(r"Do you trust the contents of this project\?")
+_PATH_TOKEN = re.compile(r"(?<![\w.~/-])(?:~|/)[\w.~/-]*")
+
+
+def antigravity_trust_prompt(screen: str) -> bool:
+    """Whether agy is asking whether to trust a folder."""
+    return bool(_AGY_TRUST.search(screen))
+
+
+def antigravity_dialog(screen: str, workspaces: set[str]) -> str | None:
+    """What the driver does at agy's start-up trust question: the key to press, or None.
+
+    Only the question for the run's own scratch folder is answered, with Enter, as for Claude Code
+    (``claude_dialog``) and Grok Build (``grok_dialog``). The question must appear once, and every path on the
+    screen from it down (a word starting with ``/`` or ``~``) must be one of ``workspaces``, at least one of
+    them. What is above the question (agy's header) is not read. Anything else is ``FAIL``: the caller fails
+    the run and answers nothing. The dialog's layout was not recorded: this is what its one known line allows,
+    and a layout it doesn't read as safe fails closed."""
+    if not antigravity_trust_prompt(screen):
+        return None
+    lines = [line.strip() for line in screen.splitlines()]
+    asks = [i for i, line in enumerate(lines) if _AGY_TRUST.search(line)]
+    if len(asks) != 1:
+        return "FAIL"
+    paths = [p for line in lines[asks[0] :] for p in _PATH_TOKEN.findall(line)]
+    if not paths or any(p not in workspaces for p in paths):
+        return "FAIL"
+    return "Enter"
+
+
+def antigravity_input_text(screen: str) -> str:
+    """What is in agy's input box: the text after the ``>`` between the last two rows of ``─``. Empty when the
+    box can't be found."""
+    text = claude_input_text(screen)
+    return text.removeprefix(">").strip()
 
 
 def claude_agent_finished(screen: str) -> bool:
