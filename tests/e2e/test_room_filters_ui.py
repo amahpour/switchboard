@@ -17,7 +17,7 @@ import httpx
 import pytest
 from conftest import PHASE_REPORTS, sanitize_env
 from playwright.sync_api import Browser, Page, expect
-from test_web_ui import PHONE, UI, no_horizontal_scroll
+from test_web_ui import PHONE, UI, no_horizontal_scroll, open_room
 from ui_world import UIWorld, next_frames
 
 from switchboard.broker.web import WS_BACKLOG
@@ -523,6 +523,17 @@ def seen_covering(room: str, upto: int) -> Any:
     return match
 
 
+def open_and_marked(ui: UI, room: str) -> Page:
+    """``room`` open on All, with the mark of opening it sent. The page sends that mark from the first painted
+    frame that shows the log, at the newest message held by then. On a slow machine that was the mention a
+    test had just sent: leaving the room then had nothing left to send, and the test waited for it in vain."""
+    page = ui.open()
+    with page.expect_response(seen_covering(room, 1)):
+        open_room(page, room)
+    expect(button(page, "all")).to_have_attribute("aria-pressed", "true")
+    return page
+
+
 def test_a_mention_under_a_review_board_is_seen_once_back_to_the_conversation_shows_it(ui: UI) -> None:
     """F4: Review is opened from All, so the board covers the log, and an agent's @mention of alice arrives:
     the log holds it but it is not on screen. Back to the conversation uncovers the log without drawing it
@@ -539,8 +550,7 @@ def test_a_mention_under_a_review_board_is_seen_once_back_to_the_conversation_sh
 
     ui.world.broker.on_loop(plant)
     try:
-        page = ui.open(room)
-        expect(button(page, "all")).to_have_attribute("aria-pressed", "true")
+        page = open_and_marked(ui, room)
         toggle = page.locator("#board-toggle")
         expect(toggle).to_be_visible()
         toggle.click()
@@ -572,8 +582,7 @@ def test_a_mention_under_the_rename_dialog_is_seen_once_cancel_closes_it(ui: UI)
     room = "e2e-filters-rename-cancel"
     fresh_room(ui.world, room, agent="asker")
     try:
-        page = ui.open(room)
-        expect(button(page, "all")).to_have_attribute("aria-pressed", "true")
+        page = open_and_marked(ui, room)
         page.locator("#room-title-button").click()
         dialog = page.locator("#app-dialog")
         expect(dialog).to_have_attribute("open", "")
@@ -663,10 +672,10 @@ def test_a_mention_that_came_on_all_is_seen_when_leaving_for_home(ui: UI) -> Non
     room = "e2e-filters-all-seen"
     fresh_room(ui.world, room, agent="asker")
     try:
-        page = ui.open(room)
-        expect(button(page, "all")).to_have_attribute("aria-pressed", "true")
+        page = open_and_marked(ui, room)
         asked = ui.world.agent_say("#" + room, "asker", "@alice which branch is green?")
         expect(page.locator(f'#log .line[data-id="{asked}"]')).to_have_count(1)
+        next_frames(page)  # painted: only then was it on screen, and only then does leaving mark it
         with page.expect_response(seen_covering(room, asked)) as seen:
             page.locator("#home-nav").click()
         assert seen.value.request.post_data_json["id"] >= asked
