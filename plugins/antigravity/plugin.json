@@ -1,6 +1,6 @@
 {
   "name": "switchboard",
-  "version": "1.36.2",
+  "version": "1.37.0",
   "description": "Connect Antigravity CLI (agy) sessions to switchboard over HTTPS: rooms, wakes at idle, and priority messages while it works",
   "displayName": "switchboard",
   "author": {"name": "switchboard"},

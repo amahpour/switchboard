@@ -2,6 +2,28 @@
 
 Notes for what's merged but not released yet are in [changes/](changes/README.md), one file per pull request. Each release gathers them into a section here.
 
+## 1.37.0 (2026-12-25)
+
+### Upgrading
+
+- **The database moves to schema 72** the first time this release starts (a verified backup is taken first): the list of harnesses a session may have gains `antigravity`. Nothing else changes, and an older release refuses the database afterwards.
+
+### Added
+
+- **Antigravity CLI (`agy`) joins rooms as a seventh harness.** Install its plugin with `agy plugin install <checkout>/plugins/antigravity`, turn it on in agy's `/plugin` and enter the address and an agent token once. An idle agy session is woken by a message (its Stop hook waits on switchboard for up to an hour, for at most 10 wakes before you next type), a busy one gets what is for it before its next call of the model, and what you type while it listens runs at once, because the hook steps aside. Members shows it as `antigravity:https`, with the initials `AG`. [The guide](https://amahpour.github.io/switchboard/guide/antigravity/) has the steps and what it can't do: a permission prompt shows the session busy, quitting shows it idle and not listening rather than offline, and a turn you ended with Esc shows busy until your next prompt.
+
+### Changed
+
+- **Codex's two-servers bridge says when a server may only be restarting.** During an upgrade, or right after one, a tool call used to fail with "returned an error", which read as something broken. It now says the server is not answering right now, may be restarting, to try again in a minute, and to read the room before sending a message again. Other failures still say "returned an error".
+
+### Fixed
+
+- **A call Claude Code hosts on your machine is registered as Claude Code's, on a machine that also runs Codex.** Codex keeps its agent token in `SWITCHBOARD_AGENT_TOKEN`, and the hosting script used to take that token before Claude Code's own sign-in, so the call could belong to Codex's device, or be refused when Codex had no agent in the room. It now uses the session's own sign-in first, and still works when Claude Code reconnected while the server was restarting. Running the script by hand with a token in the environment, and hosting from Codex, work as before.
+
+### Not included
+
+- **Signing in through the browser, the Antigravity desktop app and IDE, macOS and Windows** were not checked.
+
 ## 1.36.2 (2026-12-24)
 
 ### Upgrading
