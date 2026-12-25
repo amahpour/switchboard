@@ -101,9 +101,8 @@ def test_an_antigravity_session_is_keyed_by_its_conversation_and_a_subagents_cal
 
 
 def test_the_wake_limit_is_said_where_a_person_and_an_agent_look() -> None:
-    """agy takes 10 continues in a row (measured): the join text, the parked reason and the tier note say
-    10 and
-    that the person must type after. Fails if any of the three keeps Grok's 7 or says nothing."""
+    """agy takes 10 continues in a row (measured): the join text, the parked reason and the tier note say 10
+    and that the person must type after. Fails if any of the three keeps Grok's 7 or says nothing."""
     a = HttpsAntigravityAdapter(CFG)
     p = part()
     sink = type("S", (), {"path": "stop_followup", "id": 9})()
@@ -117,9 +116,8 @@ def test_the_wake_limit_is_said_where_a_person_and_an_agent_look() -> None:
 
 
 def test_an_antigravity_stop_is_held_only_when_the_script_asks_for_it() -> None:
-    """The script asks for 3630 s (``wait_s``) and the broker holds it 5 s less; a Stop that asks for
-    nothing (a
-    plain report: past 10 wakes, or a queued prompt) is never held."""
+    """The script asks for 3630 s (``wait_s``) and the broker holds it 5 s less; a Stop that asks for nothing
+    (a plain report: past 10 wakes, or a queued prompt) is never held."""
     a = HttpsAntigravityAdapter(CFG)
     held = agent_http.hook_params("Stop", {"session_id": SID, "wait_s": 3630}, 100.0)
     assert a.park_s(part(), parse_hook_event("antigravity", "Stop", held)) == 3625.0
@@ -167,9 +165,9 @@ def test_the_hook_table_answers_agy_with_its_two_shapes_only() -> None:
 
 
 def test_antigravity_s_wait_cap_and_context_size() -> None:
-    """``[antigravity]`` in config.toml: a 60 s wait() by default (a Stop listener wakes it), never past
-    170 s (agy's
-    default tool timeout is 180 s), and 8000 characters of hook context, which the table prints whole."""
+    """``[antigravity]`` in config.toml: a 60 s wait() by default (a Stop listener wakes it), never past 170 s
+    (agy's default tool timeout is 180 s), and 8000 characters of hook context, which the table prints
+    whole."""
     a = HttpsAntigravityAdapter(CFG)
     assert a.caps().wait_cap_s == 60 and a.caps().ctx_max_chars == 8000 == hr.CONTEXT_MAX["antigravity"]
     assert client_wait_limit("antigravity") == 170

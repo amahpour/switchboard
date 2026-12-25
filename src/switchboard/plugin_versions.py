@@ -1,11 +1,9 @@
 """Which plugin version a session runs, and whether its major matches this server's (DESIGN.md §49.13).
 
-Every harness's plugin sends its own version in ``X-Switchboard-Plugin-Version``: Claude Code's and
-Codex's on their MCP connection, Cursor's, Devin's, Grok Build's and Antigravity's hooks and OpenCode's
-listener on
-the requests they make (#887, #851, #1246). It is a claim from outside: cut to ``HEADER_MAX`` characters
-and parsed
-strictly (``parse``), and anything that isn't ``X.Y.Z`` of digits is no version at all. Nothing here
+Every harness's plugin sends its own version in ``X-Switchboard-Plugin-Version``: Claude Code's and Codex's on
+their MCP connection, Cursor's, Devin's, Grok Build's and Antigravity's hooks and OpenCode's listener on the
+requests they make (#887, #851, #1246). It is a claim from outside: cut to ``HEADER_MAX`` characters and
+parsed strictly (``parse``), and anything that isn't ``X.Y.Z`` of digits is no version at all. Nothing here
 decides what a session may do; it only lets ``/who``, the Inspector and ``join`` say that a plugin's major
 differs, with the command that updates it when the plugin is the older major.
 
@@ -61,12 +59,11 @@ UPDATE = {
     ),
 }
 
-# Cursor's, Devin's, Grok Build's and Antigravity's hooks and OpenCode's listener send the header on their
-# own requests, but
-# their MCP connection is a static file with no version in it (Grok's is the plugin's .mcp.json, whose headers
-# a release does not stamp, and Antigravity's the plugin's mcp_config.json), so a call over MCP carries
-# none. For these an empty header says nothing: it never
-# replaces a version a hook or the listener reported.
+# Cursor's, Devin's, Grok Build's and Antigravity's hooks and OpenCode's listener send the header on their own
+# requests, but their MCP connection is a static file with no version in it (Grok's is the plugin's .mcp.json,
+# whose headers a release does not stamp, and Antigravity's the plugin's mcp_config.json), so a call over MCP
+# carries none. For these an empty header says nothing: it never replaces a version a hook or the listener
+# reported.
 HEADER_NOT_ON_MCP = frozenset({"cursor", "devin", "opencode", "grok", "antigravity"})
 
 

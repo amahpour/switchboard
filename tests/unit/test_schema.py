@@ -865,9 +865,8 @@ def test_schema_72_lets_a_participant_be_an_antigravity_session_on_postgres(
     postgres_engine: sa.Engine,
 ) -> None:
     """The same upgrade from 71 on Postgres: the one CHECK on ``participants.harness`` is replaced with the
-    list that has ``antigravity``, and the database is the MetaData's shape. Fails if the revision runs
-    only on
-    SQLite or leaves the old CHECK."""
+    list that has ``antigravity``, and the database is the MetaData's shape. Fails if the revision runs only
+    on SQLite or leaves the old CHECK."""
     schema_revisions.upgrade_postgres(postgres_engine)
     with postgres_engine.begin() as c:
         rows = c.execute(

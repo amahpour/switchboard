@@ -28,9 +28,8 @@ HTTPS_OPENCODE = "opencode@https"
 
 def build_adapters(cfg: Config) -> dict[str, Adapter]:
     """A session over HTTPS is woken by its own Stop hook (Claude Code, Codex, Cursor, Grok Build,
-    Antigravity: §49.4)
-    or its wait loop (Devin, §9.5). ``cloud`` serves a cloud agent, which nothing wakes (§49.16), ``unknown``
-    a session of no harness, ``test`` the scripted test agent of a test-mode broker."""
+    Antigravity: §49.4) or its wait loop (Devin, §9.5). ``cloud`` serves a cloud agent, which nothing wakes
+    (§49.16), ``unknown`` a session of no harness, ``test`` the scripted test agent of a test-mode broker."""
     return {
         HTTPS_ANTIGRAVITY: HttpsAntigravityAdapter(cfg),
         HTTPS_CLAUDE: HttpsClaudeAdapter(cfg),

@@ -446,15 +446,13 @@ class HttpsAntigravityAdapter(Listening):
     conversation is another's is a subagent's: it names no session (``broker/agent_http.py`` leaves the thread
     out), and is refused here.
 
-    Its plugin's Stop hook waits about an hour, in rounds of at most 15 minutes; the answer is
-    ``decision: continue`` with the message, which agy gives the model as a system message and goes on. agy
-    takes 10 continues in a row, so the plugin listens only while ``executionNum`` is under 10 and then
-    reports a
-    plain Stop: the session is idle and not listening until its person types, which the tier note, the join
-    text and the parked reason say. agy tells its hooks nothing of a permission prompt, so there is no
-    approval
-    status (§49.20). A ``continue`` keeps counting ``invocationNum``, so a turn that starts at 0 while a
-    follow-up is out is its person's own prompt, or a background report: the follow-up did not run."""
+    Its plugin's Stop hook waits about an hour, in rounds of at most 15 minutes; the answer is ``decision:
+    continue`` with the message, which agy gives the model as a system message and goes on. agy takes 10
+    continues in a row, so the plugin listens only while ``executionNum`` is under 10 and then reports a plain
+    Stop: the session is idle and not listening until its person types, which the tier note, the join text and
+    the parked reason say. agy tells its hooks nothing of a permission prompt, so there is no approval status
+    (§49.20). A ``continue`` keeps counting ``invocationNum``, so a turn that starts at 0 while a follow-up is
+    out is its person's own prompt, or a background report: the follow-up did not run."""
 
     reports_approval_mode = False  # agy's hooks carry no permission mode
     idle_why = ANTIGRAVITY_IDLE_WHY
@@ -474,8 +472,7 @@ class HttpsAntigravityAdapter(Listening):
 
     def continue_verdict(self, p: Participant, acked: bool, ev: HookEvent) -> str | None:
         # the model call a continue started (any PreInvocation after the first of a turn) confirms it, once
-        # the
-        # answer went out
+        # the answer went out
         if ev.ev == "PreInvocation":
             return "confirm" if acked else None
         return super().continue_verdict(p, acked, ev)

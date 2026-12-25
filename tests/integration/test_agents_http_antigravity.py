@@ -1,13 +1,11 @@
-"""Antigravity CLI over HTTPS (DESIGN.md §49.20, #1246): its MCP client and its plugin's hook script
-against an
-in-process broker.
+"""Antigravity CLI over HTTPS (DESIGN.md §49.20, #1246): its MCP client and its plugin's hook script against
+an in-process broker.
 
 The MCP requests are the ones agy 1.6.4 sent (``tests/fixtures/payloads/antigravity/https_mcp.jsonl``): client
 ``antigravity-client``, MCP 2026-07-28 (no ``initialize``), and the conversation in the ``_meta`` of each
 ``tools/call``. The hooks are the plugin's own script, run as agy runs it
-(``tests/fakes/antigravity_agent.py``),
-with a recorded payload on stdin and the address and token in agy's config.json; what it prints is what agy
-would read."""
+(``tests/fakes/antigravity_agent.py``), with a recorded payload on stdin and the address and token in agy's
+config.json; what it prints is what agy would read."""
 
 from __future__ import annotations
 
@@ -106,10 +104,9 @@ def test_an_antigravity_session_joins_by_its_conversation_and_a_subagents_call_i
 ) -> None:
     """agy's client name is served, the session is the conversation its call names, on the token's device,
     with agy's tier. A call with no conversation, or with a root that is another conversation's (a
-    subagent's),
-    names no session and is refused with one plain sentence; so is a client of another name (a call with a
-    conversation and no root is the conversation's own). Two conversations
-    are two members. Fails if a subagent can join or post as its parent, or agy is refused as unsupported."""
+    subagent's), names no session and is refused with one plain sentence; so is a client of another name (a
+    call with a conversation and no root is the conversation's own). Two conversations are two members. Fails
+    if a subagent can join or post as its parent, or agy is refused as unsupported."""
     broker.call("room.create", {"name": "#build"})
     token = make_token(broker)
     g = Agy(broker, token)
@@ -176,10 +173,9 @@ def test_status_follows_the_hooks_and_a_held_stop_wakes_the_session(joined: Any)
 def test_a_busy_session_hears_a_priority_message_at_its_next_model_call_and_only_as_injected_steps(
     joined: Any,
 ) -> None:
-    """A mention for a busy session reaches it at its next model call, the turn's first and a later one
-    alike, as
-    ``injectSteps`` with one system message; a tool's hook prints nothing, whatever a tool it was (agy could
-    only replace the tool's result with it). Fails if the context is printed anywhere else or in another
+    """A mention for a busy session reaches it at its next model call, the turn's first and a later one alike,
+    as ``injectSteps`` with one system message; a tool's hook prints nothing, whatever a tool it was (agy
+    could only replace the tool's result with it). Fails if the context is printed anywhere else or in another
     shape."""
     b, _g, home = joined
     home.run(home.payload("PreInvocation_prompt.json"))
@@ -220,9 +216,8 @@ def test_a_switchboard_tools_answer_confirms_what_it_read(joined: Any) -> None:
 def test_a_prompt_before_the_follow_ups_hook_sends_the_wake_back_and_the_model_call_gets_it(
     joined: Any,
 ) -> None:
-    """A Stop hook's continue keeps counting ``invocationNum``, so a turn that starts at 0 while a
-    follow-up is
-    out is its person's own prompt: the follow-up did not run. Its batch expires (``human_prompt``) and the
+    """A Stop hook's continue keeps counting ``invocationNum``, so a turn that starts at 0 while a follow-up
+    is out is its person's own prompt: the follow-up did not run. Its batch expires (``human_prompt``) and the
     same message reaches the new turn's first model call as ``injectSteps``. Fails if the message is marked
     delivered, or lost."""
     b, _g, home = joined
@@ -283,9 +278,8 @@ def test_a_stop_past_ten_wakes_is_idle_and_says_so(joined: Any) -> None:
 def test_a_typed_prompt_ends_the_held_stop_and_the_broker_stops_waiting_on_it(joined: Any) -> None:
     """While the Stop hook is held, its person types: agy writes the prompt to history.jsonl and queues it
     behind the hook, which steps aside within a look, printing nothing. The broker sees the request close and
-    ends the park, so a mention that arrives next is not handed to a hook nobody reads: it waits (the
-    session is
-    not listening). Fails if the park outlives the hook or the message is given to it."""
+    ends the park, so a mention that arrives next is not handed to a hook nobody reads: it waits (the session
+    is not listening). Fails if the park outlives the hook or the message is given to it."""
     b, _g, home = joined
     home.run(home.payload("PreInvocation_prompt.json"))
     proc = home.popen(home.payload("Stop.json"), **FAST)
@@ -313,8 +307,8 @@ def test_a_held_stop_is_ended_by_a_message_left_in_undelivered(joined: Any) -> N
 
 def test_the_hook_tool_the_model_could_call_does_nothing_for_antigravity(joined: Any) -> None:
     """agy's hooks are commands at /mcp/event: the hidden ``hook`` tool, called over its MCP connection (by
-    the
-    model, say), does nothing, not even a held Stop. Fails if a tool call can make or hold a hook report."""
+    the model, say), does nothing, not even a held Stop. Fails if a tool call can make or hold a hook
+    report."""
     b, g, _home = joined
     assert g.call("hook", event="Stop", session_id=SID, wait_s="600") == {}
     assert not parked(b)

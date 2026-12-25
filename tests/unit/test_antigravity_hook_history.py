@@ -1,8 +1,8 @@
-"""What Antigravity's hook script takes from agy's ``history.jsonl`` (DESIGN.md §49.20, #1246): a prompt is
-a new
-complete line of its own conversation whose ``display`` is not a slash command, and nothing else of a line is
-looked at. The script's use of it while it waits is in ``tests/integration/test_antigravity_hook_script.py``;
-this is the reading itself, with no process and no wait."""
+"""What Antigravity's hook script takes from agy's ``history.jsonl`` (DESIGN.md §49.20, #1246): a prompt is a
+new complete line of its own conversation whose ``display`` is not a slash command, and nothing else of a line
+is looked at. The script's use of it while it waits is in
+``tests/integration/test_antigravity_hook_script.py``; this is the reading itself, with no process and no
+wait."""
 
 from __future__ import annotations
 
@@ -41,8 +41,7 @@ def line(sid: str = SID, display: Any = "hello", timestamp: Any = 5, **extra: An
 
 def test_a_prompt_is_a_complete_line_of_this_conversation_that_is_not_a_slash_command(tmp_path: Path) -> None:
     """Fails if a slash command, another conversation's line, a half-written line, a line that is not an
-    object
-    or has no text, or a line too long to read counts as the person's prompt, or a prompt is missed."""
+    object or has no text, or a line too long to read counts as the person's prompt, or a prompt is missed."""
     data = (
         line(display="/compact")
         + line(OTHER, "elsewhere")

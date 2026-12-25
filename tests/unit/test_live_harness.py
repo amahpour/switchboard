@@ -997,43 +997,41 @@ def test_a_plain_pytest_skips_every_live_module() -> None:
 # ------------------------------------------------------- Antigravity CLI (#1246): written from the issue's
 # measurements; no screen of agy's own dialogs was recorded, so these are what the driver is held to
 AGY_WS = "/tmp/sb-live-antigravity-abc123/ws"
-AGY_TRUST_SCREEN = f"""
-  Antigravity CLI
-  ~/ws
+AGY_TRUST_SCREEN = f"""Accessing workspace:
 
-  Do you trust the contents of this project?
-  {AGY_WS}
+{AGY_WS}
 
-  > 1. Yes, trust this folder
-    2. No, exit
+Do you trust the contents of this project?
+
+Antigravity CLI requires permission to read, edit, and execute files here.
+
+> Yes, I trust this folder
+  No, exit
+
+  ↑/↓ Navigate · enter Confirm
+                                                                 Gemini Helium · low
 """
 
 
 def test_agy_s_start_up_trust_question_is_answered_only_for_the_run_s_own_folder() -> None:
-    """The driver presses Enter on agy's trust question for the run's own scratch folder, and nothing else:
-    no question is None; another folder, no folder, or two questions is FAIL (the run fails and answers
-    nothing), and so is a path of someone's else's anywhere from the question down. Fails if the run answers
-    for another folder."""
+    """The driver presses Enter on agy's trust question (its screen as recorded, 1.6.4) for the run's own
+    scratch folder, and nothing else: no question is None; another folder, no folder, two questions, another
+    highlighted answer or another layout is FAIL (the run fails and answers nothing)."""
     assert screens.antigravity_dialog(AGY_TRUST_SCREEN, {AGY_WS}) == "Enter"
     assert screens.antigravity_dialog("> \n? for shortcuts", {AGY_WS}) is None
-    for other in ("/tmp/sb-live-antigravity-abc123", "/home/someone", AGY_WS + "/sub", "~"):
+    for other in ("/tmp/sb-live-antigravity-abc123", "/home/someone", AGY_WS + "/sub", "~", ""):
         assert screens.antigravity_dialog(AGY_TRUST_SCREEN.replace(AGY_WS, other), {AGY_WS}) == "FAIL", other
-    assert screens.antigravity_dialog(AGY_TRUST_SCREEN.replace(AGY_WS, "the project"), {AGY_WS}) == "FAIL"
-    two = AGY_TRUST_SCREEN + "\nDo you trust the contents of this project?\n" + AGY_WS
-    assert screens.antigravity_dialog(two, {AGY_WS}) == "FAIL"
-    elsewhere = AGY_TRUST_SCREEN + "\n  also reads /home/someone/.ssh\n"
-    assert screens.antigravity_dialog(elsewhere, {AGY_WS}) == "FAIL"
-    assert (
-        screens.antigravity_dialog(AGY_TRUST_SCREEN.replace("~/ws", "/home/someone/other"), {AGY_WS})
-        == "Enter"
-    )
+    assert screens.antigravity_dialog(AGY_TRUST_SCREEN * 2, {AGY_WS}) == "FAIL"
+    no_first = AGY_TRUST_SCREEN.replace("> Yes, I", "  Yes, I").replace("  No, exit", "> No, exit")
+    assert screens.antigravity_dialog(no_first, {AGY_WS}) == "FAIL"
+    more = AGY_TRUST_SCREEN.replace("files here.", "files here.\nAlso trust /home/someone")
+    assert screens.antigravity_dialog(more, {AGY_WS}) == "FAIL"
 
 
 def test_agy_s_input_box_and_tool_prompt_are_read_from_the_screen() -> None:
-    """The text typed in agy is what follows ``>`` between the last two rules; its tool prompt is
-    ``Allow calling this tool?`` or the numbered ``Yes, allow`` list, which the driver declines with Esc.
-    Fails
-    if a prompt on the screen is missed (typed text would answer it) or an idle screen reads as one."""
+    """The text typed in agy is what follows ``>`` between the last two rules; its tool prompt is ``Allow
+    calling this tool?`` or the numbered ``Yes, allow`` list, which the driver declines with Esc. Fails if a
+    prompt on the screen is missed (typed text would answer it) or an idle screen reads as one."""
     rule = "─" * 40
     assert (
         screens.antigravity_input_text(f"output\n{rule}\n> hello there\n{rule}\n  ? for shortcuts")
@@ -1051,8 +1049,7 @@ def test_agy_s_home_holds_the_plugin_values_and_links_the_sign_in_instead_of_cop
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The live run gives agy a temp HOME of its own, with the person's sign-in linked (a link to the real
-    file,
-    removed by the run's scrub and never the file) and the first-run screens' file copied; ``agy plugin
+    file, removed by the run's scrub and never the file) and the first-run screens' file copied; ``agy plugin
     install`` runs on this checkout's plugin in that home; config.json (mode 0600) holds the address and the
     token as the plugin's values, and settings.json the allow rules and ``request-review``. The command has
     ``--model`` and, for a resume, ``--continue``, and nothing that skips an approval or a trust question.

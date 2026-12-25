@@ -1,7 +1,6 @@
-"""Antigravity's hook turns on TCP keepalive on its connection to the broker (DESIGN.md §49.20): the
-round's request
-is otherwise silent, and a NAT or proxy forgets a connection silent for 18 to 38 minutes. A stand-in socket
-records ``setsockopt``; a platform without an option is skipped and never breaks the hook."""
+"""Antigravity's hook turns on TCP keepalive on its connection to the broker (DESIGN.md §49.20): the round's
+request is otherwise silent, and a NAT or proxy forgets a connection silent for 18 to 38 minutes. A stand-in
+socket records ``setsockopt``; a platform without an option is skipped and never breaks the hook."""
 
 from __future__ import annotations
 

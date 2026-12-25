@@ -203,8 +203,7 @@ def test_antigravity_answers_only_its_two_shapes_on_their_own_events() -> None:
 
 def test_antigravity_shapes_are_written_for_it_alone() -> None:
     """The table writes ``injectSteps`` and ``decision: continue`` for Antigravity only, and no other
-    harness's
-    reply can be either, on any event. Fails if another harness is answered in agy's shapes."""
+    harness's reply can be either, on any event. Fails if another harness is answered in agy's shapes."""
     ctx, cont = {"kind": "context", "text": "t"}, {"kind": "continue", "text": "t"}
     for event in ("UserPromptSubmit", "PreInvocation"):
         assert hr.reply_for("antigravity", event, ctx) == AG_CONTEXT

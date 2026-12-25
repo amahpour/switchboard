@@ -1,8 +1,6 @@
 """Antigravity's hook script (``plugins/antigravity/lib/hook.py``, DESIGN.md §49.20, #1246) as a child
-process,
-run as agy runs it (through ``sh``, in the plugin's folder, the recorded payload on stdin), against a stub
-that
-records what it is sent and answers what the test says. The broker itself is in
+process, run as agy runs it (through ``sh``, in the plugin's folder, the recorded payload on stdin), against a
+stub that records what it is sent and answers what the test says. The broker itself is in
 ``test_agents_http_antigravity.py``.
 
 What is checked here is the script's side of the line: what it reports for each recorded hook and what never
@@ -130,12 +128,11 @@ def test_the_table_covers_every_recorded_hook() -> None:
 def test_each_recorded_hook_is_reported_as_the_broker_expects_and_nothing_private_goes_with_it(
     agy: AgyHome, stub: Stub, name: str
 ) -> None:
-    """The report of each hook agy sent: the event (agy's own name), the conversation's id, the counters,
-    the end's
-    reason and the model; for a switchboard tool its name and only the batch tokens of its answer, found in a
-    ``result`` that is otherwise marker text. The payload carries markers in the prompt, the paths, the tool's
-    arguments, its answer and its error: none of them is in any request. Fails if the script sends a key
-    outside its list, a value of the person's, or the wrong counter."""
+    """The report of each hook agy sent: the event (agy's own name), the conversation's id, the counters, the
+    end's reason and the model; for a switchboard tool its name and only the batch tokens of its answer, found
+    in a ``result`` that is otherwise marker text. The payload carries markers in the prompt, the paths, the
+    tool's arguments, its answer and its error: none of them is in any request. Fails if the script sends a
+    key outside its list, a value of the person's, or the wrong counter."""
     stub.replies = [({}, "ended")]
     p = private(agy.payload(name), agy)
     assert agy.run(p) == ""
@@ -225,9 +222,8 @@ def test_a_malformed_counter_is_not_reported_for_a_model_call_and_not_waited_on_
     agy: AgyHome, stub: Stub
 ) -> None:
     """A PreInvocation with no usable ``invocationNum`` is not reported (the broker would refuse it); a Stop
-    with no usable ``executionNum`` is reported plain, never held. Fails if a bool, a negative or text is
-    sent as
-    a counter."""
+    with no usable ``executionNum`` is reported plain, never held. Fails if a bool, a negative or text is sent
+    as a counter."""
     for odd in (None, True, -1, "0", 1.5, [0]):
         assert agy.run(agy.payload("PreInvocation_prompt.json", invocationNum=odd)) == "", odd
     assert stub.count() == 0
@@ -531,8 +527,7 @@ def test_what_is_not_a_queued_prompt_leaves_the_stop_held(agy: AgyHome, stub: St
 
 def test_a_message_waiting_when_the_turn_ends_is_not_waited_behind(agy: AgyHome, stub: Stub) -> None:
     """A marker already in ``messages/undelivered/`` (Alt+M, a subagent's report) is sent by agy the moment
-    the
-    hook ends, so the Stop is reported plain. Fails if the hook holds the turn for it."""
+    the hook ends, so the Stop is reported plain. Fails if the hook holds the turn for it."""
     agy.leave_message()
     assert waits(agy, stub) is False
 
@@ -565,9 +560,8 @@ def test_a_held_stop_ends_at_once_when_a_message_is_left_for_the_conversation(
 def test_a_held_stop_ends_at_once_when_its_person_types_and_not_for_other_lines(
     agy: AgyHome, stub: Stub
 ) -> None:
-    """A new complete line of this conversation in ``history.jsonl`` whose ``display`` is not a slash
-    command is
-    its person's prompt: the hook ends at once with nothing printed and agy sends it. Lines before the wait
+    """A new complete line of this conversation in ``history.jsonl`` whose ``display`` is not a slash command
+    is its person's prompt: the hook ends at once with nothing printed and agy sends it. Lines before the wait
     began, another conversation's, a slash command and a half-written line do not end it (the last one only
     once it is complete). Fails if the hook keeps the prompt waiting behind it, or ends for what is not
     one."""

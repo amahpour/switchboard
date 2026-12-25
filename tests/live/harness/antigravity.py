@@ -12,11 +12,10 @@ never writes a second copy; ``onboarding.json`` is copied, so the first-run scre
 writes ``.gemini/config/config.json`` (mode 0600) as agy writes it when its person turns the plugin on in
 ``/plugin`` and fills in the address and the token: the plugin's values are the only place the hook script
 reads them from. ``.gemini/antigravity-cli/settings.json`` allows switchboard's tools
-(``mcp(switchboard_switchboard/*)``) and the scratch script (``command(sh hold.sh *)``: the form of that rule
-is a guess) and asks for everything else; any other prompt is
-declined with Esc, never approved. agy asks once whether to trust the folder; the driver answers it with Enter
-for the run's own folder only (``screens.antigravity_dialog``), and fails the run on any other question or on
-one after start-up.
+(``mcp(switchboard_switchboard/*)``) and the scratch script (``command(sh hold.sh *)``) and asks for
+everything else; any other prompt is declined with Esc, never approved. agy asks once whether to trust the
+folder; the driver answers it with Enter for the run's own folder only (``screens.antigravity_dialog``), and
+fails the run on any other question or on one after start-up.
 
 The model is ``SWITCHBOARD_LIVE_AGY_MODEL`` or ``gemini-helium-low``. Google's capacity may answer ``Model
 unavailable (attempt N/9)``; the run waits that out, so its timeouts are three times the other harnesses'.
@@ -33,6 +32,7 @@ from typing import Any
 from . import screens
 from .run import Run
 from .tmuxdrv import REAL_HOME, clean_env
+from .world import wait_for
 
 REPO = Path(__file__).resolve().parents[3]
 DEFAULT_MODEL = "gemini-helium-low"
@@ -129,9 +129,16 @@ class AntigravityRun(Run):
         return "? for shortcuts" in screen
 
     def quit(self) -> None:
-        """Ctrl+C twice, as a person quits agy."""
-        self.tmux.key(self.session, "C-c")
-        self.tmux.key(self.session, "C-c")
+        """Ctrl+C until agy ends, as a person quits it: the first ends the waiting Stop hook, and the next
+        two, close together, quit ("press ctrl+c again to exit")."""
+
+        def pressed() -> bool:
+            if self.tmux.pane_dead(self.session):
+                return True
+            self.tmux.key(self.session, "C-c")
+            return False
+
+        wait_for(pressed, 60, "agy to quit on Ctrl+C", step=0.5, on_fail=self.dump)
 
     def wait(self, fn: Any, timeout: float, what: str, step: float = 0.25) -> Any:
         return super().wait(fn, timeout * TIMEOUT_FACTOR, what, step)
@@ -141,8 +148,8 @@ class AntigravityRun(Run):
 
     def decline_stray_prompt(self) -> None:
         """A start-up trust question never comes again; one that does is not a tool's prompt, is never
-        answered,
-        and fails the run. A tool's prompt no scenario asked for is declined with Esc, never approved."""
+        answered, and fails the run. A tool's prompt no scenario asked for is declined with Esc, never
+        approved."""
         screen = self.tmux.capture(self.session)
         assert not screens.antigravity_trust_prompt(screen), TRUST_FAIL + screen
         super().decline_stray_prompt()
@@ -154,8 +161,7 @@ class AntigravityRun(Run):
         return f"the person's Antigravity plan, model {model()}"
 
     def scrub(self) -> None:
-        """Remove the links to the person's sign-in first, before anything can fail (the files they point
-        to are
-        never touched)."""
+        """Remove the links to the person's sign-in first, before anything can fail (the files they point to
+        are never touched)."""
         for link in getattr(self, "linked", []):
             link.unlink(missing_ok=True)

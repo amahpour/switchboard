@@ -154,8 +154,7 @@ class AgyHome:
 class Stub:
     """A broker that is only a recorder: every POST's path, headers and JSON body are kept, and the answer is
     the next of ``replies`` (a body, and what to say of how a held Stop ended), or ``{}``. A request whose
-    body
-    has ``wait_s`` is a held Stop: with ``hold`` set it waits until ``release`` is set (or the client
+    body has ``wait_s`` is a held Stop: with ``hold`` set it waits until ``release`` is set (or the client
     goes)."""
 
     def __init__(self) -> None:

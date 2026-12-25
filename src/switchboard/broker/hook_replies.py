@@ -119,8 +119,8 @@ def reply_for(harness: str, event: str, out: Any) -> dict[str, Any] | None:
         return reply
     if harness == "antigravity":
         # Antigravity's two shapes (§49.20): injectSteps at its PreInvocation (a turn's first, which the
-        # broker
-        # reads as UserPromptSubmit, or a later one), and a Stop's continue. Exactly these and no other.
+        # broker reads as UserPromptSubmit, or a later one), and a Stop's continue. Exactly these and no
+        # other.
         context = {"injectSteps": [{"systemMessage": {"systemMessage": text}}]}
         if event in ("UserPromptSubmit", "PreInvocation") and reply == context:
             return reply

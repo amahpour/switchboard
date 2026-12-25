@@ -35,10 +35,9 @@ the person's, and a hosted broker is another machine (§11).
 
 The address and the token come from the plugin's own values in agy's ``config.json`` (two folders above the
 plugin's) and from nowhere else: not the environment, where ``SWITCHBOARD_URL`` and
-``SWITCHBOARD_AGENT_TOKEN`` may be another harness's (#1241, #1243). They go only to https, or plain http
-on this machine, directly (no
-proxy of the environment), and never follow a redirect: a 3xx is a failure, so the token never reaches an
-address the person did not set.
+``SWITCHBOARD_AGENT_TOKEN`` may be another harness's (#1241, #1243). They go only to https, or plain http on
+this machine, directly (no proxy of the environment), and never follow a redirect: a 3xx is a failure, so the
+token never reaches an address the person did not set.
 
 Everything it reads is bounded: its stdin, the file of values, ``history.jsonl`` and the broker's reply, and a
 tool's answer is walked for batch tokens to a size and a depth, never serialized whole.
@@ -184,8 +183,7 @@ class KeepaliveHTTPSHandler(urllib.request.HTTPSHandler):
 def opener():
     """urllib's handlers without its redirect handler and with no proxy: a 3xx answer is a failure
     (``HTTPError``) and is never followed, and no ``http_proxy`` or ``https_proxy`` of the environment is
-    used,
-    so the token in the request's header goes nowhere but the address the person entered, directly."""
+    used, so the token in the request's header goes nowhere but the address the person entered, directly."""
     o = urllib.request.OpenerDirector()
     for handler in (
         urllib.request.ProxyHandler({}),
@@ -440,10 +438,9 @@ class Conversation:
     def prompts_in(self, start, end):
         """The prompts this conversation's person typed, among the complete lines of ``history.jsonl`` from
         byte ``start`` to ``end`` (at most ``HISTORY_READ_MAX``): their ``timestamp``s (None for one with
-        none), and the offset after the last complete line read. A prompt is a line of this
-        ``conversationId`` whose
-        ``display`` does not start with ``/`` (a slash command runs at once and doesn't wait behind the hook).
-        Nothing else of a line is looked at, and no text leaves this function."""
+        none), and the offset after the last complete line read. A prompt is a line of this ``conversationId``
+        whose ``display`` does not start with ``/`` (a slash command runs at once and doesn't wait behind the
+        hook). Nothing else of a line is looked at, and no text leaves this function."""
         found, stop = [], start
         try:
             with open(self.history, "rb") as f:

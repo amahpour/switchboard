@@ -178,35 +178,37 @@ def grok_input_text(screen: str) -> str:
     return text.removeprefix("❯").strip()
 
 
-# Antigravity's start-up question about a folder's trust
-_AGY_TRUST = re.compile(r"Do you trust the contents of this project\?")
-_PATH_TOKEN = re.compile(r"(?<![\w.~/-])(?:~|/)[\w.~/-]*")
+# Antigravity's start-up question about a folder's trust, and the lines above and below it (recorded, 1.6.4)
+_AGY_TRUST = "Do you trust the contents of this project?"
+_AGY_TRUST_BELOW = (
+    "Antigravity CLI requires permission to read, edit, and execute files here.",
+    "> Yes, I trust this folder",
+    "No, exit",
+)
 
 
 def antigravity_trust_prompt(screen: str) -> bool:
     """Whether agy is asking whether to trust a folder."""
-    return bool(_AGY_TRUST.search(screen))
+    return _AGY_TRUST in screen
 
 
 def antigravity_dialog(screen: str, workspaces: set[str]) -> str | None:
     """What the driver does at agy's start-up trust question: the key to press, or None.
 
     Only the question for the run's own scratch folder is answered, with Enter, as for Claude Code
-    (``claude_dialog``) and Grok Build (``grok_dialog``). The question must appear once, and every path on the
-    screen from it down (a word starting with ``/`` or ``~``) must be one of ``workspaces``, at least one of
-    them. What is above the question (agy's header) is not read. Anything else is ``FAIL``: the caller fails
-    the run and answers nothing. The dialog's layout was not recorded: this is what its one known line allows,
-    and a layout it doesn't read as safe fails closed."""
+    (``claude_dialog``) and Grok Build (``grok_dialog``). The question must appear once, right under
+    ``Accessing workspace:`` and one of ``workspaces``, with "Yes" the highlighted answer under it, as
+    recorded. Anything else is ``FAIL``: the caller fails the run and answers nothing."""
     if not antigravity_trust_prompt(screen):
         return None
-    lines = [line.strip() for line in screen.splitlines()]
-    asks = [i for i, line in enumerate(lines) if _AGY_TRUST.search(line)]
-    if len(asks) != 1:
+    lines = [line.strip() for line in screen.splitlines() if line.strip()]
+    asks = [i for i, line in enumerate(lines) if _AGY_TRUST in line]
+    if len(asks) != 1 or asks[0] < 2 or lines[asks[0]] != _AGY_TRUST:
         return "FAIL"
-    paths = [p for line in lines[asks[0] :] for p in _PATH_TOKEN.findall(line)]
-    if not paths or any(p not in workspaces for p in paths):
+    at = asks[0]
+    if lines[at - 2] != "Accessing workspace:" or lines[at - 1] not in workspaces:
         return "FAIL"
-    return "Enter"
+    return "Enter" if tuple(lines[at + 1 : at + 4]) == _AGY_TRUST_BELOW else "FAIL"
 
 
 def antigravity_input_text(screen: str) -> str:

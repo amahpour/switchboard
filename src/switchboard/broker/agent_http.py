@@ -165,8 +165,7 @@ EVENT_PATH = "/mcp/event"
 STATUS_PATH = "/mcp/status"  # OpenCode V2's report-only plugin (§49.12)
 OPENCODE_SESSION_KEY = "ai.opencode/sessionID"
 # Antigravity CLI names its conversation, and the root of it, in each tools/call's _meta (§49.20): a
-# subagent's
-# call has a conversation of its own and its parent's root
+# subagent's call has a conversation of its own and its parent's root
 ANTIGRAVITY_SESSION_KEY = "antigravity.google/conversation_id"
 ANTIGRAVITY_ROOT_KEY = "antigravity.google/root_conversation_id"
 # What Antigravity's plugin reports at /mcp/event (§49.20), by agy's own name for each event. A PreInvocation
@@ -693,9 +692,8 @@ class HttpTools:
         elif harness == "opencode":
             thread = _id(request_meta(ctx).get(OPENCODE_SESSION_KEY))
         elif harness == "antigravity":
-            # A claim of the client like OpenCode's (§49.20): the conversation, cut and checked. A call
-            # whose root
-            # conversation is there and is not the same one is a subagent's, and names no session.
+            # A claim of the client like OpenCode's (§49.20): the conversation, cut and checked. A call whose
+            # root conversation is there and is not the same one is a subagent's, and names no session.
             meta = request_meta(ctx)
             thread = _id(meta.get(ANTIGRAVITY_SESSION_KEY))
             root = meta.get(ANTIGRAVITY_ROOT_KEY)
@@ -810,8 +808,7 @@ class HttpTools:
         if c is None or c.harness in ("opencode", "grok", "antigravity"):
             # none reports through this tool: OpenCode posts to /mcp/status, the command hooks of Grok Build
             # and Antigravity to /mcp/event (§49.15, §49.20), so a call of it from any is the model's, and
-            # does
-            # nothing
+            # does nothing
             return "{}"
         event, sid = str(fields.get("event") or ""), _id(fields.get("session_id"))
         if c.harness == "claude" and c.key is not None and sid:

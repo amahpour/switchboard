@@ -12,9 +12,8 @@ ROOT = Path(__file__).resolve().parents[2]
 def test_the_plugin_registers_what_the_script_reports_and_waits_within_agys_limits() -> None:
     """hooks.json is agy's native format: one named group, flat handlers for SessionStart, PreInvocation and
     Stop, a matcher group for PostToolUse; no PreToolUse (it could decide a permission, §11) and no
-    PostInvocation. The Stop hook gets longer than the script waits; the script listens for 10 continues,
-    as agy
-    takes. mcp_config.json asks for the address and the token as variables and sends neither as anything
+    PostInvocation. The Stop hook gets longer than the script waits; the script listens for 10 continues, as
+    agy takes. mcp_config.json asks for the address and the token as variables and sends neither as anything
     else."""
     plugin = ROOT / "plugins" / "antigravity"
     group = json.loads((plugin / "hooks.json").read_text())

@@ -1,10 +1,9 @@
-"""Antigravity's hook waits at Stop in rounds (DESIGN.md §49.20), and parks again only after a round that
-ran out:
-the broker says so (``X-Switchboard-Park``), by the listener's own rule. A round a newer Stop or another hook
-ended early ends the wait, however late in the round it came, so an older hook never parks over a newer one
-(#1125's review). A broker older than that says nothing, and then the wait ends after one round: no time held
-tells a round that ran out from a newer Stop's takeover just before its end. A stand-in ``send`` and clock: no
-broker, no waiting."""
+"""Antigravity's hook waits at Stop in rounds (DESIGN.md §49.20), and parks again only after a round that ran
+out: the broker says so (``X-Switchboard-Park``), by the listener's own rule. A round a newer Stop or another
+hook ended early ends the wait, however late in the round it came, so an older hook never parks over a newer
+one (#1125's review). A broker older than that says nothing, and then the wait ends after one round: no time
+held tells a round that ran out from a newer Stop's takeover just before its end. A stand-in ``send`` and
+clock: no broker, no waiting."""
 
 from __future__ import annotations
 
