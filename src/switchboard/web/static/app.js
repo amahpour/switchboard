@@ -594,7 +594,7 @@
   }
 
   // The avatar a member or message shows (#1072): the slot the broker names for a cloud agent whose connector
-  // sign-in was Claude's, else its harness. Only the picture: every other use of the harness is unchanged.
+  // sign-in was Claude's or ChatGPT's (#1256), else its harness. Only the picture: every other use of the harness is unchanged.
   // Nothing an agent sends picks it, so the client name it reports (``shown_as``) is not read here (#1083).
   function avatarOf(o) {
     if (o && o.avatar && Object.hasOwn(HARNESS, o.avatar)) return o.avatar;
@@ -5664,8 +5664,9 @@
     const head = el('div', 'agent-icon-head');
     const who = el('span', 'agent-icon-who');
     who.append(el('strong', null, name), el('span', 'fine agent-icon-state', agentIconState(have, iconThing(h))));
-    // one upload covers Claude's cloud agents too (#1072)
+    // one upload covers Claude's cloud agents too (#1072), and Codex's covers ChatGPT's (#1256)
     if (h === 'claude') who.append(el('span', 'fine agent-icon-note', 'Also shown for Claude\'s cloud agents.'));
+    if (h === 'codex') who.append(el('span', 'fine agent-icon-note', 'Also shown for ChatGPT\'s cloud agents.'));
     const reset = btn('btn', 'Reset');
     reset.id = 'agent-icon-reset-' + h;
     reset.dataset.focus = 'reset-' + h;
@@ -9417,7 +9418,8 @@
     const dark = theme === 'dark' || (theme !== 'light' && !!window.matchMedia
       && window.matchMedia('(prefers-color-scheme: dark)').matches);
     const want = dark ? 'dark' : 'light';
-    const harness = who.kind === 'human' || !HARNESS[who.harness] ? null : who.harness;
+    const look = avatarOf(who);  // a cloud agent's is the one its messages wear (§29.11)
+    const harness = who.kind === 'human' || !HARNESS[look] ? null : look;
     if (harness) {
       const mine = (await notifyIconList()).filter(function (i) { return i.harness === harness; });
       const pick = mine.find(function (i) { return i.scheme === want; }) || mine[0];
@@ -9444,7 +9446,7 @@
     } catch (e) { return undefined; }
   }
 
-  // `who` is the sender ({ harness, kind, name }) for the avatar; nothing for an item with no one behind it.
+  // `who` is the sender ({ harness, avatar, kind, name }) for the avatar; nothing for an item with no one behind it.
   async function notifyShow(key, title, body, go, live, who) {
     if (notified.has(key)) return;
     notified.add(key);
@@ -9473,7 +9475,7 @@
       if (c.kind === 'question') {
         const text = notifyLine(c.text, NOTIFY_BODY_MAX);
         const go = function () { goToRoom(c.room, function () { setTimeout(function () { jumpTo(c.id); }, 0); }); };
-        const who = { harness: c.harness, kind: c.from_kind, name: c.from };
+        const who = { harness: c.harness, avatar: c.avatar, kind: c.from_kind, name: c.from };
         if (showText && text) notifyShow('q:' + c.slug + ':' + c.id, (c.from || 'Someone') + ' in ' + c.room, text, go, false, who);
         else notifyShow('q:' + c.slug + ':' + c.id, (c.from || 'Someone') + ' needs you in ' + c.room, 'A message for you', go, false, who);
       } else if (c.kind === 'board') {

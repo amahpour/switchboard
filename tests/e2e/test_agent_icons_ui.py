@@ -150,17 +150,21 @@ def add_cursor_agent(world: UIWorld, room: str) -> None:
     b.on_loop(rewrite)
 
 
-def add_cloud_agents(world: UIWorld, room: str) -> None:
-    """A room with two cloud agents that have each said something: ``from-claude`` on a token Claude's
-    connector signed in to (``claude.ai``), ``typed`` on one made in Settings. The stand-ins are rewritten
-    into cloud sessions of those tokens, as ``add_cursor_agent`` does for Cursor."""
+def add_cloud_agents(world: UIWorld, room: str, asks: str = "") -> None:
+    """A room with three cloud agents that have each said something: ``from-claude`` on a token Claude's
+    connector signed in to (``claude.ai``), ``from-chatgpt`` on one ChatGPT's did (``chatgpt.com``), ``typed``
+    on one made in Settings. The stand-ins are rewritten into cloud sessions of those tokens, as
+    ``add_cursor_agent`` does for Cursor. ``asks`` is the one that then asks alice something."""
     from switchboard.broker import agent_tokens, cloud_agents
     from switchboard.models import session_key
 
     world.create_room(room)
-    world.add_agents(f"#{room}", ("from-claude", "typed"))
-    for name in ("from-claude", "typed"):
+    names = ("from-claude", "from-chatgpt", "typed")
+    world.add_agents(f"#{room}", names)
+    for name in names:
         world.agent_say(f"#{room}", name, f"{name} reporting.")
+    if asks:
+        world.agent_say(f"#{room}", asks, "@alice can you look at this?")
     b = world.broker
     b.on_loop(cloud_agents.set_enabled, b.state, True, "alice")
     signed = b.on_loop(
@@ -168,11 +172,16 @@ def add_cloud_agents(world: UIWorld, room: str) -> None:
             b.state, None, f"claude-{room}", "alice", "Claude", signed_in_from="claude.ai"
         )
     )
+    chatgpt = b.on_loop(
+        lambda: agent_tokens.make_signin(
+            b.state, None, f"chatgpt-{room}", "alice", "ChatGPT", signed_in_from="chatgpt.com"
+        )
+    )
     typed = b.on_loop(lambda: agent_tokens.make(b.state, None, f"typed-{room}", "alice", cloud=True))
 
     def rewrite() -> None:
         s = b.state.store
-        for name, made in (("from-claude", signed), ("typed", typed)):
+        for name, made in zip(names, (signed, chatgpt, typed), strict=True):
             member = s.find_member(s.get_room(f"#{room}").id, name)
             key = session_key("cloud", "", f"token-{made['id']}:{name}")
             with s.tx():
@@ -771,7 +780,7 @@ def test_a_claude_cloud_agent_shows_the_claude_avatar_and_another_keeps_the_clou
     add_cloud_agents(ui.world, room)
     page = ui.open(color_scheme=scheme)
     open_room(page, room)
-    expect(page.locator("#buddy-list .member")).to_have_count(2)
+    expect(page.locator("#buddy-list .member")).to_have_count(3)
     for where, avatar in (
         ("members", member(page, "from-claude")),
         ("log", page.locator('#log .line[data-from="from-claude"] > .avatar').first),
@@ -798,22 +807,49 @@ def test_a_claude_cloud_agent_shows_the_claude_avatar_and_another_keeps_the_clou
         assert avatar.evaluate(PIXEL) is None
 
 
-def test_home_shows_a_claude_cloud_agents_avatar_and_another_keeps_the_cloud_tile(ui: UI) -> None:
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+def test_a_chatgpt_cloud_agent_shows_the_openai_icon(ui: UI, scheme: str) -> None:
+    """A cloud agent on a token ChatGPT's connector signed in to draws the built-in OpenAI icon for the scheme
+    in Members, on its message line and in the Inspector, which still says it is a cloud agent. Fails if it
+    has the cloud tile's letters (#1256), or the other scheme's file."""
+    room = f"chatgpt-{scheme}"
+    add_cloud_agents(ui.world, room)
+    page = ui.open(color_scheme=scheme)
+    open_room(page, room)
+    expect(page.locator("#buddy-list .member")).to_have_count(3)
+    for where, avatar in (
+        ("members", member(page, "from-chatgpt")),
+        ("log", page.locator('#log .line[data-from="from-chatgpt"] > .avatar').first),
+        ("inspector", inspect(page, "from-chatgpt")),
+    ):
+        expect(avatar, where).to_have_class(re.compile(r"\bh-codex\b"))
+        got = avatar.evaluate(PIXEL)
+        assert got is not None and got["url"] == f"/static/agents/codex-{scheme}.png", (where, got)
+    expect(page.locator("#insp-body")).to_contain_text("cloud")
+
+
+def test_home_shows_a_cloud_agents_avatar_and_another_keeps_the_cloud_tile(ui: UI) -> None:
     """Home's agent rows draw the Claude tile (``h-claude``) for a cloud agent on a token Claude's connector
-    signed in to, and the cloud tile for one made in Settings. Fails if Home draws the harness only."""
+    signed in to, Codex's (``h-codex``) for ChatGPT's, and the cloud tile for one made in Settings. Fails if
+    Home draws the harness only."""
     add_cloud_agents(ui.world, "cloud-home")
     page = ui.open()
     page.click("#home-nav")
     row = lambda name: page.locator("#home .agent-row", has_text=name).locator(".home-av").first  # noqa: E731
     expect(row("from-claude")).to_have_class(re.compile(r"\bh-claude\b"))
+    expect(row("from-chatgpt")).to_have_class(re.compile(r"\bh-codex\b"))
     expect(row("typed")).to_have_class(re.compile(r"\bh-cloud\b"))
 
 
-def test_the_claude_row_says_its_icon_also_shows_for_claudes_cloud_agents(ui: UI) -> None:
-    """Settings → Appearance → Agent icons says, on Claude's row only, that its icon is shown for Claude's
-    cloud agents too. Fails if the note is missing or is on another row."""
+def test_the_claude_and_codex_rows_say_their_icons_also_show_for_cloud_agents(ui: UI) -> None:
+    """Settings → Appearance → Agent icons says, on Claude's row and on Codex's only, whose cloud agents its
+    icon is shown for too. Fails if a note is missing or is on another row."""
     page = ui.open()
     open_settings(page, "appearance")
-    note = "Also shown for Claude's cloud agents."
-    expect(page.locator(".agent-icon-row[data-harness=claude]")).to_contain_text(note)
-    expect(page.locator(".agent-icon-row", has_text=note)).to_have_count(1)
+    for harness, note in (
+        ("claude", "Also shown for Claude's cloud agents."),
+        ("codex", "Also shown for ChatGPT's cloud agents."),
+    ):
+        expect(page.locator(f".agent-icon-row[data-harness={harness}]")).to_contain_text(note)
+        expect(page.locator(".agent-icon-row", has_text=note)).to_have_count(1)
+    expect(page.locator(".agent-icon-row .agent-icon-note")).to_have_count(2)
