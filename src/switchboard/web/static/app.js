@@ -594,7 +594,7 @@
   }
 
   // The avatar a member or message shows (#1072): the slot the broker names for a cloud agent whose connector
-  // sign-in was Claude's, else its harness. Only the picture: every other use of the harness is unchanged.
+  // sign-in was Claude's or ChatGPT's (#1256), else its harness. Only the picture: every other use of the harness is unchanged.
   // Nothing an agent sends picks it, so the client name it reports (``shown_as``) is not read here (#1083).
   function avatarOf(o) {
     if (o && o.avatar && Object.hasOwn(HARNESS, o.avatar)) return o.avatar;
@@ -5657,8 +5657,9 @@
     const head = el('div', 'agent-icon-head');
     const who = el('span', 'agent-icon-who');
     who.append(el('strong', null, name), el('span', 'fine agent-icon-state', agentIconState(have, iconThing(h))));
-    // one upload covers Claude's cloud agents too (#1072)
+    // one upload covers Claude's cloud agents too (#1072), and Codex's covers ChatGPT's (#1256)
     if (h === 'claude') who.append(el('span', 'fine agent-icon-note', 'Also shown for Claude\'s cloud agents.'));
+    if (h === 'codex') who.append(el('span', 'fine agent-icon-note', 'Also shown for ChatGPT\'s cloud agents.'));
     const reset = btn('btn', 'Reset');
     reset.id = 'agent-icon-reset-' + h;
     reset.dataset.focus = 'reset-' + h;

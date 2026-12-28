@@ -1,8 +1,8 @@
-"""A Claude cloud agent's avatar (#1072, DESIGN.md §29.11, §49.16): an agent on a cloud token that Claude's
-connector signed in to (``signed_in_from`` is ``claude.ai``, from the admin's exact list) shows the Claude
-avatar, in the member list, on its messages and in the Inspector. It is only a picture: the harness stays
-``cloud``. A token made in Settings, or signed in from another host, keeps the cloud tile, and nothing an
-agent sends (its client name, its join) picks its avatar.
+"""A cloud agent's avatar (#1072, #1256, DESIGN.md §29.11, §49.16): an agent on a cloud token that Claude's or
+ChatGPT's connector signed in to (``signed_in_from`` is ``claude.ai`` or ``chatgpt.com``, from the admin's
+exact list) shows the Claude or the OpenAI avatar, in the member list, on its messages and in the Inspector.
+It is only a picture: the harness stays ``cloud``. A token made in Settings, or signed in from another host,
+keeps the cloud tile, and nothing an agent sends (its client name, its join) picks its avatar.
 """
 
 from __future__ import annotations
@@ -69,14 +69,35 @@ def test_a_cloud_token_signed_in_from_claude_ai_shows_the_claude_avatar(
     assert detail["harness"] == "cloud" and detail["tier"] == "cloud" and detail["avatar"] == "claude"
 
 
+def test_a_cloud_token_signed_in_from_chatgpt_shows_the_openai_avatar(
+    build: InProcBroker, web: httpx.Client
+) -> None:
+    """Members, messages, the Inspector's detail, Home, Usage and search all say ``codex`` (the slot that
+    holds the OpenAI icon) for an agent on a token ChatGPT's connector signed in to, and its harness stays
+    ``cloud``. Fails without chatgpt.com in the table, when ChatGPT had the plain cloud tile (#1256)."""
+    post(build, signin_token(build, "chatgpt", "chatgpt.com"), "gpt-1")
+    assert avatars(web) == {"gpt-1": ("cloud", "codex")}
+    detail = web.get("/api/rooms/build/members/gpt-1").json()["member"]
+    assert detail["harness"] == "cloud" and detail["tier"] == "cloud" and detail["avatar"] == "codex"
+    home = web.get("/api/home").json()
+    rows = [
+        *(a for a in home["agents"] if a["name"] == "gpt-1"),
+        *(c for c in home["done"] if c["kind"] == "turn" and c["who"] == "gpt-1"),
+        *(a for a in web.get("/api/usage").json()["agents"] if a["name"] == "gpt-1"),
+        *web.get("/api/search", params={"q": "hello"}).json()["hits"],
+    ]
+    assert len(rows) == 4 and all((r["avatar"], r["harness"]) == ("codex", "cloud") for r in rows), rows
+
+
 def test_every_other_cloud_token_keeps_the_cloud_tile(build: InProcBroker, web: httpx.Client) -> None:
     """A token made in Settings, and one signed in from another allowed host (or claude.ai's port, or a host
-    that merely ends in it), has no avatar of its own. Fails if the table matches by anything but the host."""
+    that merely ends in it or in chatgpt.com), has no avatar of its own.
+    Fails if the table matches by anything but the host."""
     post(build, typed_token(build, "typed"), "typed-1")
-    for i, host in enumerate(("chat.example.com", "claude.ai:8443", "notclaude.ai")):
+    for i, host in enumerate(("chat.example.com", "claude.ai:8443", "notclaude.ai", "notchatgpt.com")):
         post(build, signin_token(build, f"other-{i}", host), f"other-{i}")
     got = avatars(web)
-    assert set(got) == {"typed-1", "other-0", "other-1", "other-2"}
+    assert set(got) == {"typed-1", "other-0", "other-1", "other-2", "other-3"}
     assert all(v == ("cloud", None) for v in got.values()), got
 
 
@@ -98,11 +119,12 @@ def test_nothing_an_agent_sends_picks_its_avatar(build: InProcBroker, web: httpx
     assert avatars(web) == {"claude": ("cloud", None)}
 
 
-def test_the_avatar_table_is_claude_ais_only() -> None:
-    """The table is one small pure map from a host to an avatar slot: claude.ai, and nothing else."""
-    assert cloud_agents.avatar_for("claude.ai") == "claude"
+def test_the_avatar_table_holds_only_the_exact_hosts() -> None:
+    """The table is one small pure map from a host to an avatar slot: these two hosts, nothing like them."""
+    assert cloud_agents.AVATAR_BY_HOST == {"claude.ai": "claude", "chatgpt.com": "codex"}
     assert cloud_agents.avatar_for(None) is None
-    for host in ("claude.com", "Claude.ai", "claude.ai:8443", "x.claude.ai", ""):
+    near = ("claude.com", "Claude.ai", "claude.ai:8443", "x.claude.ai", "chatgpt.com:8443", "x.chatgpt.com")
+    for host in (*near, ""):
         assert cloud_agents.avatar_for(host) is None, host
 
 

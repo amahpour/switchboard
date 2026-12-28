@@ -69,8 +69,8 @@ grok-{members,inspector}-{light,dark} and grok-members-phone-light (a Grok Build
 Inspector, #851; ``--only grok``),
 wakechips-{before,after}-{fresh,capped}-{light,dark,phone-light} (the header with and without the two wake
 limits, #965; ``--only wake_chips``, ``SB_WAKE_CHIPS=before`` on the commit before),
-cloud-avatar-{built-in,upload}-{light,dark,phone-light} (a Claude cloud agent beside one made in Settings,
-without and with an uploaded Claude icon, #1072; ``--only cloud_avatar``),
+cloud-avatar-{built-in,upload}-{light,dark,phone-light} (a Claude and a ChatGPT cloud agent beside one made in Settings,
+without and with an uploaded Claude icon, #1072, #1256; ``--only cloud_avatar``),
 cloud-status-{members,inspector}-{light,dark,phone-light} (cloud agents with messages waiting, one of them a Claude
 Code connection, #1083; ``--only cloud_status``),
 approval-who-{wake,pull}-{members,inspector}-{light,dark,phone-light} (a cloud agent's "?" approval warning,
@@ -637,8 +637,8 @@ def shoot_opencode_avatar(browser: Any, out: Path, world: Any, stem: str = "open
 
 
 def shoot_cloud_avatar(browser: Any, out: Path, world: Any) -> None:
-    """#1072: a room with two cloud agents, ``claude-chat`` on a token Claude's connector signed in to
-    (``claude.ai``) and ``typed-chat`` on one made in Settings. Members and the log without and with an
+    """#1072, #1256: a room with three cloud agents, ``claude-chat`` on a token Claude's connector signed in to
+    (``claude.ai``), ``chatgpt-chat`` on one ChatGPT's did and ``typed-chat`` on one made in Settings. Members and the log without and with an
     uploaded Claude icon (drawn in ``badge``, nobody's logo): ``cloud-avatar-{built-in,upload}-{light,dark}``
     on a desktop and ``-phone-light`` (the log), and Home's agent rows
     ``cloud-avatar-home-{light,dark,phone-light}``. The upload is reset after."""
@@ -651,9 +651,11 @@ def shoot_cloud_avatar(browser: Any, out: Path, world: Any) -> None:
 
     b, web = world.broker, world.web
     world.create_room("#cloud")
-    world.add_agents("#cloud", ("claude-chat", "typed-chat"))
+    names = ("claude-chat", "chatgpt-chat", "typed-chat")
+    world.add_agents("#cloud", names)
     for name, text in (
         ("claude-chat", "I read the plan. Starting on the parser."),
+        ("chatgpt-chat", "I'll take the tests."),
         ("typed-chat", "On it too."),
     ):
         world.agent_say("#cloud", name, text)
@@ -663,11 +665,16 @@ def shoot_cloud_avatar(browser: Any, out: Path, world: Any) -> None:
             b.state, None, "claude-chat", "alice", "Claude", signed_in_from="claude.ai"
         )
     )
+    chatgpt = b.on_loop(
+        lambda: agent_tokens.make_signin(
+            b.state, None, "chatgpt-chat", "alice", "ChatGPT", signed_in_from="chatgpt.com"
+        )
+    )
     typed = b.on_loop(lambda: agent_tokens.make(b.state, None, "typed-chat", "alice", cloud=True))
 
     def rewrite() -> None:
         s = b.state.store
-        for name, made in (("claude-chat", signed), ("typed-chat", typed)):
+        for name, made in zip(names, (signed, chatgpt, typed), strict=True):
             member = s.find_member(s.get_room("#cloud").id, name)
             key = session_key("cloud", "", f"token-{made['id']}:{name}")
             with s.tx():
@@ -706,10 +713,10 @@ def shoot_cloud_avatar(browser: Any, out: Path, world: Any) -> None:
                     page.keyboard.press("Escape")
                 wait_js(
                     page,
-                    "() => document.querySelectorAll('#log .line.k-chat').length >= 2",
+                    "() => document.querySelectorAll('#log .line.k-chat').length >= 3",
                     timeout_ms=WAIT_MS,
                 )
-                expect(page.locator("#buddy-list .member")).to_have_count(2, timeout=WAIT_MS)
+                expect(page.locator("#buddy-list .member")).to_have_count(3, timeout=WAIT_MS)
                 shot(page, out, f"{stem}-{tag}.png")
             finally:
                 ctx.close()

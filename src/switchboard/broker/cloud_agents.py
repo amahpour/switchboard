@@ -48,11 +48,11 @@ CLOUD_ONLY = {
 }
 OPEN_HINT = "If you can't reach this address, call open_file(room, file) with the file id."
 SHARE_HINT = "If the command can't reach this address, use share()."
-# The avatar a cloud agent shows (#1072, §29.11): from the host its token's connector sign-in answered at
-# (``agent_tokens.signed_in_from``, the admin's exact list), never from anything an agent sends. Only a
-# picture:
-# the harness stays ``cloud``. One small table, so another platform is one more line.
-AVATAR_BY_HOST = {"claude.ai": "claude"}
+# The avatar a cloud agent shows (#1072, #1256, §29.11): from the host its token's connector sign-in answered
+# at (``agent_tokens.signed_in_from``, the admin's exact list), never from anything an agent sends. Only a
+# picture: the harness stays ``cloud``. One small table, so another platform is one more line. ChatGPT's is
+# Codex's slot: its built-in icon is the OpenAI logo, and one upload covers both.
+AVATAR_BY_HOST = {"claude.ai": "claude", "chatgpt.com": "codex"}
 
 
 def unread_line(n: int, routine: dict[str, Any] | None) -> str | None:
