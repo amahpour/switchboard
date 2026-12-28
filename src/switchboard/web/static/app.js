@@ -25,6 +25,7 @@
   const $ = (id) => document.getElementById(id);
   const roomTitleButton = $('room-title-button');
   const whiteboard = window.SBWhiteboard;
+  const talk = window.SBTalk && window.SBTalk.supported ? window.SBTalk : null;  // §65
   let whiteboardOpen = false;
   function closeWhiteboard() {
     if (!whiteboard) return;
@@ -155,6 +156,8 @@
     focusMode: false,
     sheetOpenerKey: null, // its data-focus key
     focusAfter: null,  // a data-focus key to move to at the next render (a new agent token's card)
+    spoken: false,     // the message box holds words that were spoken (§65)
+    aloud: null,       // the room whose replies are read aloud, after a spoken message
     draft: null,       // composer text a catch-up entry replaced; it comes back after the command (fillComposer)
     // people (a hosted broker, §32): the admin section's list, and the one-time password just made
     people: [],
@@ -1659,7 +1662,7 @@
   // The composer names the room it posts to; a rename changes that name under an open room (#316).
   function composerPlaceholder() {
     $('input').placeholder = state.rooms.size === 0 ? 'Create a room first.'
-      : 'Message ' + (state.active || '') + ' — @ to mention, / for commands';
+      : 'Message ' + (state.active || '') + ' — @ mentions, / commands';
   }
 
   // Send is on only while there is something to send: with an empty box, or only spaces, a click did nothing
@@ -1679,6 +1682,8 @@
     const input = $('input');
     input.disabled = noRooms;
     syncSend();
+    $('talk-btn').classList.toggle('hidden', !talk);
+    $('talk-btn').disabled = noRooms;
     $('cmd-btn').disabled = noRooms;
     $('mention-btn').disabled = noRooms;
     $('attach-btn').disabled = noRooms;
@@ -1712,6 +1717,42 @@
       : 'Focus: collapse agent chat not addressed to you to one line';
   }
 
+  // ------------------------------------------------------------------ Talk (§65, #1259; talk.js)
+  // The words go at the end of what is in the box, to check and send: nothing is posted by itself.
+  function saidWords(words) {
+    const input = $('input');
+    const had = String(input.value).replace(/\s+$/, '');
+    input.value = (had ? had + ' ' : '') + words;
+    state.spoken = true;
+    autoGrow();
+    renderComposerMentions();
+    // a finger's next tap is Send, and the keyboard would only cover the room; with a keyboard, Enter sends
+    if (byTouch()) return $('send').focus();
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+  }
+
+  function byTouch() {
+    return !!window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+  }
+
+  // After a spoken message, what an agent says back in that room is read aloud: a message to this person, or
+  // to nobody in particular. One for somebody else is not. It ends with a typed message, Stop, or leaving the room.
+  function readAloud(r, m) {
+    if (!talk || state.aloud !== r.name || m.kind !== 'chat' || m.sender_kind !== 'agent') return;
+    const names = m.mentions || [];
+    const toAll = !m.reply_to && (!names.length || names.indexOf('everyone') >= 0);
+    if (toAll || addressedToMe(r, m)) talk.read(m.from, m.text);
+  }
+
+  function talkOver() {  // another room, or another page: the microphone goes off and nothing more is read
+    state.aloud = null;
+    state.spoken = false;
+    if (!talk) return;
+    talk.cancel();
+    talk.hush();
+  }
+
   // `replayed`: one the hello replays because the page missed it (#1092), drawn as history (renderRows), not as
   // news: an @call after a card is its spoken row, and an old warning is no alert. A reload opens the room before
   // the replay lands, so it took this path, and the room looked different after switching away and back.
@@ -1721,6 +1762,7 @@
     r.msgs.push(m);
     r.lastId = m.id;
     if (r.msgs.length > MAX_LINES) r.msgs.splice(0, r.msgs.length - MAX_LINES);
+    if (!replayed) readAloud(r, m);
     if (r.name !== state.active) {
       // a person's message counts only when it's another person's @mention of you (#418) or
       // @humans (#138); otherwise a person's messages are left out, as they were before (#109).
@@ -2833,7 +2875,10 @@
       state.boardOpen = false;
       state.boardSel = null;
     }
-    if (state.active !== name) closeWhiteboard();
+    if (state.active !== name) {
+      closeWhiteboard();
+      talkOver();
+    }
     state.active = name;
     syncWhiteboardButton();
     const activeR = state.rooms.get(name);
@@ -5533,7 +5578,44 @@
       sizeChoices.append(option);
     }
     panel.append(sizeLabel, sizeChoices);
+    if (talk) buildReadAloud(panel);
     if ((state.me || {}).can_set_icons) buildAgentIcons(panel);
+  }
+
+  // Whether the reply to a message they spoke is read aloud (§65.4), on every browser of theirs
+  function buildReadAloud(panel) {
+    const choices = el('div', 'settings-theme-options');
+    choices.setAttribute('role', 'group');
+    choices.setAttribute('aria-label', 'Read replies aloud');
+    const now = function () { return ((state.me || {}).preferences || {}).read_aloud !== false; };
+    const mark = function () {
+      for (const b of choices.children) b.setAttribute('aria-pressed', String((b.id === 'settings-aloud-on') === now()));
+    };
+    for (const [value, label] of [[true, 'On'], [false, 'Off']]) {
+      const option = btn('settings-theme-option', label);
+      option.id = 'settings-aloud-' + (value ? 'on' : 'off');
+      option.addEventListener('click', async function () {
+        if (value === now()) return;
+        for (const button of panel.querySelectorAll('button')) button.disabled = true;
+        try {
+          state.me.preferences = (await api('PUT', '/api/me/preferences', { read_aloud: value })).preferences;
+          if (!value) {
+            state.aloud = null;
+            talk.hush();
+          }
+          $('settings-error').textContent = '';
+        } catch (e) {
+          $('settings-error').textContent = String(e.message || e);
+        } finally {
+          mark();
+          for (const button of panel.querySelectorAll('button')) button.disabled = false;
+        }
+      });
+      choices.append(option);
+    }
+    mark();
+    panel.append(el('span', 'settings-label', 'Read replies aloud'), choices,
+      el('p', 'fine', 'After you send a message you spoke with Talk, the reply is read to you.'));
   }
 
   // ------------------------------------------- the agents' avatars (#498, DESIGN.md §29.11)
@@ -9267,6 +9349,7 @@
     closePop();
     if (state.active) markRoomSeen(state.rooms.get(state.active), false);  // what came while it was open was seen
     state.home = true;
+    talkOver();
     { const left = activeRoom(); if (left) left.boardWanted = false; }
     closeWhiteboard();
     state.active = null;
@@ -10192,6 +10275,7 @@
       $('input').focus();
       return;
     }
+    if (talk && talk.stop()) return;  // the microphone, the writing or the reading ends
     // in the composer, with a draft a catch-up entry replaced: Esc puts the draft back
     if (state.draft && document.activeElement === $('input') && restoreDraft()) return;
     for (const id of SHEETS) {
@@ -10251,9 +10335,16 @@
       // a draft that a catch-up entry replaced comes back once this command has gone out
       const draft = text[0] === '/' ? state.draft : null;
       if (draft) state.draft = null;
+      const spoken = state.spoken;
+      state.spoken = false;
+      const prefs = (state.me || {}).preferences || {};
+      state.aloud = spoken && prefs.read_aloud !== false ? state.active : null;
+      if (talk && state.aloud) talk.unlock();  // in the tap itself: an iPhone lets a page speak only after one
+      else if (talk) talk.hush();
       submitText(text).then(function (ok) {
         if (!ok && !input.value) {
           input.value = text;  // give a failed message back
+          state.spoken = spoken;
           autoGrow();
           renderComposerMentions();
           if (draft && !state.draft) state.draft = draft;  // and keep the draft for the retry
@@ -10264,7 +10355,8 @@
           if (!input.value) restoreDraft();
         }
       });
-      input.focus();
+      // after a spoken message a phone's keyboard would only cover the reply: the next tap is to talk again
+      (spoken && talk && byTouch() ? $('talk-btn') : input).focus();
     });
     input.addEventListener('keydown', function (ev) {
       if (ev.key === 'Escape') state.mentionIntent = false;
@@ -10293,6 +10385,7 @@
       }
     });
     input.addEventListener('input', function () {
+      if (!input.value) state.spoken = false;
       autoGrow();
       updatePopover();
       renderComposerMentions();
@@ -10316,6 +10409,11 @@
       input.focus();
       updatePopover();
       renderComposerMentions();
+    });
+    if (talk) talk.bind({
+      text: saidWords,
+      fail: function (why) { renderLocal(why, true); },
+      stopped: function () { state.aloud = null; },
     });
     $('attach-btn').addEventListener('click', function () { $('attach-file').click(); });
     $('attach-file').addEventListener('change', function () {
@@ -11965,6 +12063,7 @@
     if (state.home) leaveHome();
     if (state.active) markRoomSeen(state.rooms.get(state.active), false);
     state.usage = true;
+    talkOver();
     { const left = activeRoom(); if (left) left.boardWanted = false; }
     closeWhiteboard();
     state.active = null;

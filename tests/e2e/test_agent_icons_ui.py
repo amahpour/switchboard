@@ -302,7 +302,7 @@ def test_the_heading_and_its_tip_read_as_the_maintainer_wrote_them_and_work_by_k
     info = page.locator("#agent-icons-info")
     tip = page.locator("#agent-icons-tip")
     expect(tip).to_be_hidden()
-    page.focus("#settings-text-larger")
+    page.focus("#settings-aloud-off")  # the last control before it
     page.keyboard.press("Tab")
     expect(info).to_be_focused()
     expect(tip).to_be_visible()

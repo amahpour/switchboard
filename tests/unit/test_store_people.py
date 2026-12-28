@@ -222,15 +222,17 @@ def test_preferences_default_save_and_update_in_place(store_on: Store) -> None:
         "room_rules": "",
         "budget_per_hour": None,
         "hop_limit": None,
+        "read_aloud": True,
     }
     store_on.set_preferences(None, {"theme": "dark", "budget_per_hour": 30})
-    got = store_on.set_preferences(None, {"text_size": "large", "hop_limit": 0})
+    got = store_on.set_preferences(None, {"text_size": "large", "hop_limit": 0, "read_aloud": False})
     assert got == {
         "theme": "dark",
         "text_size": "large",
         "room_rules": "",
         "budget_per_hour": 30,
         "hop_limit": 0,
+        "read_aloud": False,
     }
     assert store_on.set_preferences(None, {"budget_per_hour": None})["budget_per_hour"] is None
     store_on.set_preferences(5, {"room_rules": "be brief"})
@@ -240,6 +242,8 @@ def test_preferences_default_save_and_update_in_place(store_on: Store) -> None:
     assert store_on.sql.all(text("SELECT COUNT(*) FROM preferences"))[0][0] == 2
     with pytest.raises(ValueError):
         store_on.set_preferences(None, {"theme": "neon"})
+    with pytest.raises(ValueError):
+        store_on.set_preferences(None, {"read_aloud": 0})
 
 
 def test_agent_names_held_and_reserved(store_on: Store, clock: FakeClock) -> None:

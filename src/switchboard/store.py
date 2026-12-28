@@ -554,13 +554,15 @@ AGENT_NAME_RESERVED = text(
     "SELECT 1 FROM memberships WHERE screen_name=:name AND (left_at IS NULL OR left_at>=:since) LIMIT 1"
 )
 PREFERENCES = text(
-    "SELECT theme, text_size, room_rules, budget_per_hour, hop_limit FROM preferences WHERE person_id=:person"
+    "SELECT theme, text_size, room_rules, budget_per_hour, hop_limit, read_aloud FROM preferences"
+    " WHERE person_id=:person"
 )
 PREFERENCES_SET = text(
-    "INSERT INTO preferences(person_id, theme, text_size, room_rules, budget_per_hour, hop_limit)"
-    " VALUES(:person, :theme, :text_size, :room_rules, :budget_per_hour, :hop_limit)"
+    "INSERT INTO preferences(person_id, theme, text_size, room_rules, budget_per_hour, hop_limit, read_aloud)"
+    " VALUES(:person, :theme, :text_size, :room_rules, :budget_per_hour, :hop_limit, :read_aloud)"
     " ON CONFLICT(person_id) DO UPDATE SET theme=excluded.theme, text_size=excluded.text_size,"
-    " room_rules=excluded.room_rules, budget_per_hour=excluded.budget_per_hour, hop_limit=excluded.hop_limit"
+    " room_rules=excluded.room_rules, budget_per_hour=excluded.budget_per_hour, hop_limit=excluded.hop_limit,"
+    " read_aloud=excluded.read_aloud"
 )
 
 COUNT_EVENTS = {
@@ -4197,10 +4199,11 @@ class Store:
             # default to fall back to here, since 0 is itself a meaningful budget/hop value.
             "budget_per_hour": row["budget_per_hour"] if row else None,
             "hop_limit": row["hop_limit"] if row else None,
+            "read_aloud": bool(row["read_aloud"]) if row else True,  # the reply to a spoken message (§65)
         }
 
     def set_preferences(self, person_id: int | None, changes: dict[str, Any]) -> dict[str, Any]:
-        fields = {"theme", "text_size", "room_rules", "budget_per_hour", "hop_limit"}
+        fields = {"theme", "text_size", "room_rules", "budget_per_hour", "hop_limit", "read_aloud"}
         if not changes or set(changes) - fields:
             raise ValueError("invalid preferences")
         if "theme" in changes and changes["theme"] not in ("system", "light", "dark"):
@@ -4231,6 +4234,8 @@ class Store:
             )
         ):
             raise ValueError(f"hop limit must be an integer from 0 to {MAX_HOPS}, or null")
+        if "read_aloud" in changes and not isinstance(changes["read_aloud"], bool):
+            raise ValueError("read_aloud must be true or false")
         key = person_id if person_id is not None else 0
         with self.sql.tx():
             saved = self.preferences(person_id) | changes
@@ -4243,6 +4248,7 @@ class Store:
                     "room_rules": saved["room_rules"],
                     "budget_per_hour": saved["budget_per_hour"],
                     "hop_limit": saved["hop_limit"],
+                    "read_aloud": int(saved["read_aloud"]),
                 },
             )
         return self.preferences(person_id)

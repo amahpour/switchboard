@@ -14,6 +14,7 @@ DEFAULT_PREFS = {
     "room_rules": "",
     "budget_per_hour": None,
     "hop_limit": None,
+    "read_aloud": True,
 }
 
 
@@ -115,3 +116,24 @@ def test_budget_and_hop_limit_defaults_are_saved_bounded_and_clearable(
     assert web.put(path, json={"budget_per_hour": None}, headers=good).json() == {
         "preferences": {**DEFAULT_PREFS, "hop_limit": 15}
     }
+
+
+def test_reading_replies_aloud_is_on_until_the_person_turns_it_off(hosted: InProcBroker) -> None:
+    """The choice (§65.4, #1259) is the signed-in person's own, on for someone who never chose, and only true
+    or false. Fails if one person's Off reaches another, or a value that isn't a boolean is stored."""
+    admin = set_up(hosted)
+    bob = join_as_bob(hosted, admin)
+    path = "/api/me/preferences"
+    try:
+        off = bob.c.put(path, json={"read_aloud": False}, headers=bob.headers(True))
+        assert off.json()["preferences"] == {**DEFAULT_PREFS, "read_aloud": False}
+        assert admin.get("/api/me").json()["preferences"] == DEFAULT_PREFS
+        for value in (0, "off", None):
+            r = bob.c.put(path, json={"read_aloud": value}, headers=bob.headers(True))
+            assert r.status_code == 400, value
+        assert bob.get("/api/me").json()["preferences"]["read_aloud"] is False
+        on = bob.c.put(path, json={"read_aloud": True}, headers=bob.headers(True))
+        assert on.json()["preferences"] == DEFAULT_PREFS
+    finally:
+        bob.close()
+        admin.close()

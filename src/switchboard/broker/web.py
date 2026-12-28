@@ -82,7 +82,15 @@ from switchboard.broker import (
     webhook,
 )
 from switchboard.broker import search as search_api
-from switchboard.broker.auth import BOARD_CSP, COOKIE_NAME, SESSION_TTL_S, app_csp, sha256_hex, upload_path
+from switchboard.broker.auth import (
+    BOARD_CSP,
+    COOKIE_NAME,
+    SESSION_TTL_S,
+    SPEECH_CSP,
+    app_csp,
+    sha256_hex,
+    upload_path,
+)
 from switchboard.broker.commands import MAX_BUDGET, MAX_HOPS, Actor
 from switchboard.broker.hub import WsSubscriber
 from switchboard.broker.passkeys import CEREMONY_TTL_S, CLAIM_GRACE_S, clean_name, sign_count_ok
@@ -95,6 +103,7 @@ from switchboard.broker.passwords import (
     verify_password,
 )
 from switchboard.broker.service import PRIVATE_NEEDS_PEOPLE, ServiceError, is_member
+from switchboard.broker.speech import ENGINE, MODEL, SpeechError
 from switchboard.delivery import rules
 from switchboard.files import (
     FILE_ID_RE,
@@ -413,6 +422,36 @@ def install(app: FastAPI, state: "BrokerState") -> None:
         ):
             return _err(404, "not_found", "not found")
         return FileResponse(target, headers={"cache-control": "no-cache", "access-control-allow-origin": "*"})
+
+    @app.get("/speech/{asset:path}", include_in_schema=False)
+    async def speech_asset(request: Request, asset: str) -> Response:
+        """What Talk needs (§65): the worker with its own CSP, the engine, and the model's files, which this
+        broker downloads the first time. For someone signed in, so a stranger can't make it fetch or serve
+        44 MB. The engine and the model are named by what is in them, so a browser may keep them."""
+        w = who(request)
+        if w is None or w.must_reset:
+            return unauthorized()
+        if asset == "worker.js":
+            return FileResponse(
+                STATIC_DIR / "speech-worker.js",
+                media_type="text/javascript",
+                headers={"cache-control": "no-cache", "content-security-policy": SPEECH_CSP},
+            )
+        keep = {"cache-control": "private, max-age=31536000, immutable"}
+        if asset == ENGINE:
+            return FileResponse(
+                STATIC_DIR / "vendor" / "speech" / "ort-wasm-simd-threaded.wasm.gz",
+                media_type="application/wasm",
+                headers={**keep, "content-encoding": "gzip"},
+            )
+        folder, _, name = asset.partition("/")
+        try:
+            path = await state.speech.get(name) if state.speech is not None and folder == MODEL else None
+        except SpeechError as e:
+            return _err(503, "speech_model", str(e))
+        if path is None:
+            return _err(404, "not_found", "not found")
+        return FileResponse(path, media_type="application/octet-stream", headers=keep)
 
     app.mount("/static", _StaticFiles(directory=STATIC_DIR, html=False), name="static")
 
@@ -2080,7 +2119,7 @@ def install(app: FastAPI, state: "BrokerState") -> None:
             return unauthorized()
         try:
             body = await _json_body(request)
-            fields = {"theme", "text_size", "room_rules", "budget_per_hour", "hop_limit"}
+            fields = {"theme", "text_size", "room_rules", "budget_per_hour", "hop_limit", "read_aloud"}
             if not body or set(body) - fields:
                 raise ServiceError("bad_request", "unknown preference")
             if "theme" in body and body["theme"] not in ("system", "light", "dark"):
@@ -2117,6 +2156,8 @@ def install(app: FastAPI, state: "BrokerState") -> None:
                 raise ServiceError(
                     "bad_request", f"hop_limit must be an integer from 0 to {MAX_HOPS}, or null"
                 )
+            if "read_aloud" in body and not isinstance(body["read_aloud"], bool):
+                raise ServiceError("bad_request", "read_aloud must be true or false")
             return _ok({"preferences": state.store.set_preferences(w.person_id, body)})
         except ServiceError as e:
             return _svc_err(e)

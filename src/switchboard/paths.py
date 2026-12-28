@@ -115,6 +115,11 @@ class Paths:
         return self.home / "files"
 
     @property
+    def speech_dir(self) -> Path:
+        """The speech model's files, downloaded when Talk is first used (DESIGN.md §65); never archived."""
+        return self.home / "speech"
+
+    @property
     def restore_dir(self) -> Path:
         """A single archive queued for the next start (DESIGN.md §57)."""
         return self.home / "restore"

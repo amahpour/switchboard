@@ -258,6 +258,15 @@ BOARD_CSP = (
 )
 
 
+# The speech worker's own CSP (DESIGN §65.2, #1259), on its script's response alone: a worker keeps the
+# policy it was served with, so the page that starts it still may not compile WebAssembly. The maintainer
+# approved this one exception. It reads scripts and files from this address and nothing else.
+SPEECH_CSP = (
+    "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; "
+    "object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
+)
+
+
 class SecurityHeaders:
     """Adds CSP, nosniff, no-referrer (and a few friends) to every HTTP response."""
 
