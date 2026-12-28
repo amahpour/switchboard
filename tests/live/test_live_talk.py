@@ -76,8 +76,8 @@ def test_a_spoken_sentence_becomes_its_words(
                 print(f"{take} take: {heard!r}, {len(asked)} requests")
                 want = set(re.findall(r"[a-z]{3,}", SENTENCE.lower()))
                 assert len(want & set(re.findall(r"[a-z]+", heard.lower()))) >= len(want) - 2, heard
-                home = world.broker.paths.speech_dir / MODEL
-                assert all(matches(home / name, file) for name, file in FILES.items())
+                top = world.broker.paths.speech_dir
+                assert all(matches(top / MODEL / name, file, top) for name, file in FILES.items())
                 model = [u for u in asked if f"/{MODEL}/" in u or "/engine-" in u]
                 assert len(model) == (len(FILES) + 1 if take == "first" else 0), model
                 page.reload()
