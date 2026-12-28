@@ -1662,6 +1662,12 @@
       : 'Message ' + (state.active || '') + ' — @ to mention, / for commands';
   }
 
+  // Send is on only while there is something to send: with an empty box, or only spaces, a click did nothing
+  // though it looked ready. Everything that changes the box's text ends in renderComposerMentions, which calls this.
+  function syncSend() {
+    $('send').disabled = state.rooms.size === 0 || !String($('input').value).trim();
+  }
+
   function renderLog() {
     const log = $('log');
     const r = activeRoom();
@@ -1672,7 +1678,7 @@
     log.classList.toggle('hidden', noRooms);
     const input = $('input');
     input.disabled = noRooms;
-    $('send').disabled = noRooms;
+    syncSend();
     $('cmd-btn').disabled = noRooms;
     $('mention-btn').disabled = noRooms;
     $('attach-btn').disabled = noRooms;
@@ -3925,6 +3931,7 @@
     if (!text || text.endsWith('\n')) frag.append(' ');
     $('input-mirror').replaceChildren(frag);
     fitMirror();
+    syncSend();
   }
 
   // The mirror scrolls with #input (past 8 lines #input scrolls). Its width needs no JS: both
