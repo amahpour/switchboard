@@ -411,8 +411,8 @@ SPEECH_ASSETS = {
 
 def test_the_speech_engine_is_the_vetted_release() -> None:
     """Every file under ``vendor/speech`` is npm's, but for how it is kept: the ``.wasm`` is gzipped, and two
-    names that speech doesn't use are changed (its NOTICE says which and why). Fails if any other byte changes,
-    by an update or by hand."""
+    names that speech doesn't use are changed (its NOTICE says which and why). Fails if any other byte
+    changes, by an update or by hand."""
     for name, sha in SPEECH_ASSETS.items():
         data = (STATIC / name).read_bytes()
         if name.endswith(".gz"):
