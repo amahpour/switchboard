@@ -2183,7 +2183,7 @@ REAL_KINDS = ("claude", "codex", "opencode", "cursor", "devin", "grok", "antigra
 def test_every_agents_name_is_whole_in_the_mention_list_and_in_members(ui: UI, size: str) -> None:
     """#1262: with one agent of every kind, carrying what its adapter really says about how it is woken, each
     name in the @ list and in Members is on one line with nothing painted over it. Fails if the wake's words
-    come back beside the name (a real one is up to 100 characters, and left the name a letter a line), or if
+    come back beside the name (a real one can pass 100 characters, and left the name a letter a line), or if
     the "?" of an unknown approval mode is painted on its whole 44 px target, over the end of the name."""
     room = f"e2e-real-kinds-{size}"
     ui.world.create_room(f"#{room}")
