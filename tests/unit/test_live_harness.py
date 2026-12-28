@@ -963,11 +963,11 @@ def test_a_harness_runs_only_when_named(monkeypatch: pytest.MonkeyPatch) -> None
 
 
 def test_a_plain_pytest_skips_every_live_module() -> None:
-    """With no ``SWITCHBOARD_LIVE`` the fifteen live modules (thirteen harness runs, the meeting self-test and
-    its hosted variant, which start containers and join a real call) are collected and skipped, each with the
-    line that says how to run it, and nothing is run. (The hosted variant imports the self-test, whose skip
-    it shares, so that line shows twice.) Fails if a live module starts a broker, a container or a CLI on
-    import, or if one is added without the opt-in."""
+    """With no ``SWITCHBOARD_LIVE`` the sixteen live modules (thirteen harness runs, Talk with the real speech
+    model, and the meeting self-test and its hosted variant, which start containers and join a real call)
+    are collected and skipped, each with the line that says how to run it, and nothing is run. (The hosted
+    variant imports the self-test, whose skip it shares, so that line shows twice.) Fails if a live module
+    starts a broker, a container or a CLI on import, or if one is added without the opt-in."""
     env = {k: v for k, v in os.environ.items() if not k.startswith(("SWITCHBOARD", "CLAUDE", "CODEX"))}
     r = subprocess.run(
         [sys.executable, "-m", "pytest", "tests/live", "-q", "-rs", "-p", "no:cacheprovider", "-m", "live"],
@@ -975,8 +975,8 @@ def test_a_plain_pytest_skips_every_live_module() -> None:
     )  # fmt: skip
     out = r.stdout + r.stderr
     assert r.returncode in (0, 5), out  # 5: no test was collected, every module skipped itself
-    assert "15 skipped" in out and "passed" not in out and "failed" not in out, out
-    for h in ("claude", "codex", "devin", "cursor", "opencode", "grok", "antigravity", "meeting"):
+    assert "16 skipped" in out and "passed" not in out and "failed" not in out, out
+    for h in ("claude", "codex", "devin", "cursor", "opencode", "grok", "antigravity", "talk", "meeting"):
         assert f"SWITCHBOARD_LIVE={h}" in out, out
     assert sorted(p.name for p in (LIVE).glob("test_live_*.py")) == [
         "test_live_antigravity.py",
@@ -992,6 +992,7 @@ def test_a_plain_pytest_skips_every_live_module() -> None:
         "test_live_grok.py",
         "test_live_opencode.py",
         "test_live_restart.py",
+        "test_live_talk.py",
     ]
 
 

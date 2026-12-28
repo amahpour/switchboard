@@ -43,6 +43,7 @@ nav = [
     { "Cloud agents" = "guide/cloud-agents.md" },
     { "What agents cost" = "guide/usage.md" },
     { "Search" = "guide/search.md" },
+    { "Talk" = "guide/talk.md" },
     { "Webhook" = "guide/webhook.md" },
     { "Meetings" = "guide/meetings.md" },
     { "Meetings: reference" = "guide/meetings-reference.md" },

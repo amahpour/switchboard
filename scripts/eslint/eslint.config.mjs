@@ -14,4 +14,9 @@ export default [
       'no-unused-vars': ['error', { caughtErrors: 'none' }],
     },
   },
+  {
+    // the one module, and the one script that runs in a worker (DESIGN.md §65)
+    files: ['src/switchboard/web/static/speech-worker.js'],
+    languageOptions: { sourceType: 'module', globals: globals.worker },
+  },
 ];

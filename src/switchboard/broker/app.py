@@ -45,6 +45,7 @@ from switchboard.broker.room_board import RoomBoard
 from switchboard.broker.rpc import RpcServer
 from switchboard.broker.search import SearchLimiter
 from switchboard.broker.service import BrokerInfo, RoomService
+from switchboard.broker.speech import SpeechFiles
 from switchboard.clock import Clock, SystemClock
 from switchboard.config import Config
 from switchboard.delivery.engine import Engine
@@ -101,6 +102,7 @@ class BrokerState:
     hosted_calls: Any = None
     talker: Any = None  # the calls' fast talker (meeting/talker.py, §52.11)
     attachments: Any = None  # files a room holds (files.py, §53)
+    speech: SpeechFiles | None = None  # the speech model, for Talk (broker/speech.py, §65)
     backups: Backups | None = None
     files_swept: float = 0.0  # when the retention sweep last ran (broker clock)
     # what ``sys.stop`` calls (§3.2): the host's stop; the daemon's ends the process, as before
@@ -442,6 +444,9 @@ def create_app(
                 state.store, FolderStore(paths.files_dir), clock, cfg, web_origin.origin, state.hub
             )
             state.attachments.ensure()
+            state.speech = SpeechFiles(
+                paths.speech_dir, disk_room=lambda size: state.host.room_on_disk(paths.home, size)
+            )
             state.backups = Backups(state)
             state.service.attachments = state.attachments
             state.engine.attachments = state.attachments

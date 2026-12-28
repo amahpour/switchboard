@@ -93,6 +93,8 @@ board-header-commit-{light,dark,phone-light} (the header names the newest commit
 ``--only header_commit``),
 room-filters-{all,mentions}-{light,dark,phone-light}, guide-room-filters-light (a room's All, Mentions and Files,
 #914; ``--only room_filters``),
+talk-{listening,words,reading,settings}-{light,dark,phone-light}, guide-talk-light (Talk: the microphone on, the
+words waiting in the box, the reply read aloud, and its setting, #1259; ``--only talk``),
 report-conflict-{before,after}-{light,dark,phone-light} (the board's header for a pull request that
 conflicts with its base: only "CI none", then "conflicts with its base", #907; ``--only report_conflict``),
 phone-light, phone-dark-sheet, offline-light, offline-dark, offline-phone-dark (#129),
@@ -5755,6 +5757,87 @@ def shoot_room_filters(browser: Any, out: Path, world: Any) -> None:
         page.context.close()
 
 
+# Stand-ins for shoot_talk: a tone for the microphone, a voice that says one thing and doesn't stop, and a worker
+# that hears the same sentence every time (the real one needs its 44 MB model).
+TALK_STANDINS = """
+if (navigator.mediaDevices) navigator.mediaDevices.getUserMedia = async function () {
+  const ctx = new AudioContext(), tone = ctx.createOscillator(), out = ctx.createMediaStreamDestination();
+  tone.connect(out); tone.start();
+  return out.stream;
+};
+window.SpeechSynthesisUtterance = function (text) { this.text = text; };
+Object.defineProperty(window, 'speechSynthesis', { value: { speaking: true, pending: false,
+  getVoices: function () { return []; }, cancel: function () {},
+  speak: function (u) { if (!u.text) setTimeout(function () { if (u.onend) u.onend(); }, 0); } } });
+"""
+TALK_WORKER = """self.onmessage = function (ev) {
+  self.postMessage({ id: ev.data.id, ok: true, text: 'Claude, how did the tests go on the payments branch?' });
+};"""
+
+
+def shoot_talk(browser: Any, out: Path, world: Any) -> None:
+    """#1259 (DESIGN.md §65): Talk in rooms of their own: the microphone on, the words in the box, the
+    reply read aloud, and the setting. ``guide-talk-light`` is the guide's picture."""
+    from playwright.sync_api import expect
+
+    for room in ("#payments", "#checkout"):  # the guide's, which stays short, and the others'
+        world.create_room(room)
+        world.add_agents(room, ("claude-1",))
+        world.say(room[1:], "@claude-1 run the tests on the `payments` branch, please.")
+        world.agent_call(room, "claude-1", "say", text="On it. I'll post the result here.")
+    world.set_member_harness("#payments", "claude-1", "claude")  # and it makes no more calls
+    world.set_approval_modes("#payments", {"claude-1": "prompting"})
+    base = {"timezone_id": "UTC", "locale": "en-US"}
+    guide = {"viewport": {"width": 1100, "height": 560}, "device_scale_factor": 1.5, "color_scheme": "light"}
+    for theme, room, ctx_args in (
+        ("guide", "#payments", guide),
+        ("light", "#checkout", {**DESKTOP, "color_scheme": "light"}),
+        ("dark", "#checkout", {**DESKTOP, "color_scheme": "dark"}),
+        ("phone-light", "#checkout", {**PHONE, "color_scheme": "light"}),
+    ):
+        ctx = browser.new_context(**base, **ctx_args)
+        ctx.set_default_timeout(WAIT_MS)
+        ctx.add_init_script(TALK_STANDINS)
+        ctx.route(
+            "**/speech/worker.js", lambda route: route.fulfill(response=route.fetch(), body=TALK_WORKER)
+        )
+        page = ctx.new_page()
+        try:
+            sign_in(page, world.broker)
+            tab = page.locator(f'#tabs .room[data-room="{room}"]')
+            if not tab.is_visible():
+                page.click("#rooms-toggle")
+            tab.click()
+            expect(page.locator("#room-title")).to_have_text(room[1:])
+            page.click("#talk-btn")
+            expect(page.locator("#talk-clock")).to_have_text("0:03")
+            if theme == "guide":
+                shot(page, out, "guide-talk-light.png")
+                continue
+            shot(page, out, f"talk-listening-{theme}.png")
+            page.click("#talk-btn")
+            expect(page.locator("#input")).to_have_value(
+                "Claude, how did the tests go on the payments branch?"
+            )
+            shot(page, out, f"talk-words-{theme}.png")
+            page.click("#send")
+            expect(page.locator("#input")).to_have_value("")
+            world.agent_call(
+                room, "claude-1", "say", text="All 214 pass. The slowest is the refund test, at 3 s."
+            )
+            expect(page.locator("#talk-words")).to_have_text("Reading the reply aloud")
+            shot(page, out, f"talk-reading-{theme}.png")
+            page.click("#talk-stop")
+            if "phone" in theme:
+                page.click("#rooms-toggle")
+            page.click("#me-settings")
+            page.click("#settings-row-appearance" if "phone" in theme else "#settings-tab-appearance")
+            page.locator("#settings-aloud-on").scroll_into_view_if_needed()
+            shot(page, out, f"talk-settings-{theme}.png")
+        finally:
+            ctx.close()
+
+
 ONLY: dict[str, Any] = {
     "cloud_status": shoot_cloud_status,
     "approval_who": shoot_approval_who,
@@ -5798,6 +5881,7 @@ ONLY: dict[str, Any] = {
     "room_members": shoot_room_members,
     "header_commit": shoot_header_commit,
     "room_filters": shoot_room_filters,
+    "talk": shoot_talk,
     "connector": shoot_connector,
     "routine_wake": shoot_routine_wake,
 }

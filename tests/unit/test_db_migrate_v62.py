@@ -46,14 +46,16 @@ def test_rooms_at_the_old_default_move_to_no_limit_and_the_rest_keep_theirs(tmp_
     con = db.open_db(path)
     backup = db.connect(db.backup_path_for(path, 60), readonly=True)
     try:
-        assert db.schema_version(con) == db.SCHEMA_VERSION == 72
+        assert db.schema_version(con) == db.SCHEMA_VERSION == 73
         assert [tuple(r) for r in con.execute(ROOMS)] == [
             ("#build", 0, 0, 1790000000.0, 15),
             ("#small", 10, 3, 1790000000.0, 6),
             ("#big", 100, 100, 1790000000.0, 6),
             ("#spent", 0, 0, 1790000000.0, 6),
         ]
-        assert [tuple(r) for r in con.execute("SELECT * FROM preferences ORDER BY person_id")] == prefs
+        # every value as it was; 73's column (#1259), at its default, comes after them
+        after = [tuple(r) for r in con.execute("SELECT * FROM preferences ORDER BY person_id")]
+        assert after == [(*row, 1) for row in prefs]
         assert db.row_counts(con, db.TABLES) == {**counts, "room_coordinators": 0}  # 65's table (#976), empty
         assert [r[0] for r in backup.execute("SELECT budget_per_hour FROM rooms ORDER BY id")] == [
             60,

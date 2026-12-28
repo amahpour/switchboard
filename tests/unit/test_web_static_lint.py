@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import re
 from pathlib import Path
@@ -385,11 +386,54 @@ def test_the_vendored_mermaid_is_the_vetted_release() -> None:
             "vendor/mermaid/LICENSE",
             MERMAID,
             *BOARD_ASSETS,
+            *SPEECH_ASSETS,
         ]
     ), nested
     assert hashlib.sha256((STATIC / MERMAID).read_bytes()).hexdigest() == MERMAID_SHA256
     lic = STATIC / "vendor" / "mermaid" / "LICENSE"
     assert hashlib.sha256(lic.read_bytes()).hexdigest() == MERMAID_LICENSE_SHA256
+
+
+# The speech engine (#1259, DESIGN.md §65): what Talk's worker runs. The hashes are npm's own files', from
+# @huggingface/transformers 4.3.2 and onnxruntime-web 1.31.0-dev.20260914-8d85527a0.
+SPEECH_ASSETS = {
+    "vendor/speech/transformers.min.js": "8b5a3171f8876bab2b1820a7d65eb87628e3d30bb5ea85b9dd398e76eb34decb",
+    "vendor/speech/ort-wasm-simd-threaded.mjs": (
+        "c57ca56328877353a575e51bbca6f18450027d6c9bf2307a2cb2c41363b4de9f"
+    ),
+    "vendor/speech/ort-wasm-simd-threaded.wasm.gz": (
+        "06ba057753da3847e4c24f02d91ab133455b0817c69a44993a9a53a2146df9e3"
+    ),
+    "vendor/speech/LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "vendor/speech/NOTICE": "0c2532674ffb330bd46da9baff5a064d4a7764c30bffe3f255de16a606e5aa07",
+}
+
+
+def test_the_speech_engine_is_the_vetted_release() -> None:
+    """Every file under ``vendor/speech`` is npm's, but for how it is kept: the ``.wasm`` is gzipped, and two
+    names that speech doesn't use are changed (its NOTICE says which and why). Fails if any other byte changes,
+    by an update or by hand."""
+    for name, sha in SPEECH_ASSETS.items():
+        data = (STATIC / name).read_bytes()
+        if name.endswith(".gz"):
+            data = gzip.decompress(data)
+        elif name.endswith((".js", ".mjs")):
+            assert data.count(b"/home/user") == 1, name
+            data = data.replace(b"/home/user", b"/home/" + b"web_user")
+            data = data.replace(b"Mistral3Unused", b"Mistral3" + b"ForConditionalGeneration")
+        assert hashlib.sha256(data).hexdigest() == sha, name
+
+
+def test_speech_never_uses_the_browsers_own_recognition_or_another_host() -> None:
+    """The browser's built-in speech recognition may send the sound to its maker, so no script here uses it
+    (§65.1), and the worker may load nothing but this broker's files. Fails if either is switched on."""
+    js = {p.name: p.read_text() for p in files("js")}
+    assert not [n for n, t in js.items() if re.search(r"SpeechRecognition", t)]
+    worker = js["speech-worker.js"]
+    assert "env.allowRemoteModels = false" in worker and "://" not in worker
+    assert [n for n, t in js.items() if "new Worker(" in t] == ["talk.js"]
+    assert "new Worker('/speech/worker.js', { type: 'module' })" in js["talk.js"]
+    assert [n for n, t in js.items() if "getUserMedia(" in t] == ["talk.js"]
 
 
 def test_markdown_loads_before_the_app() -> None:

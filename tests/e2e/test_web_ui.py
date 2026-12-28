@@ -5490,8 +5490,10 @@ def test_composer_grows_with_wrapped_text_and_shrinks_after_send(ui: UI) -> None
     its own (sending actually posts a message, so #build's seeded count stays untouched). The
     third pass turns CSS ``field-sizing`` off, as a browser without it has it: then the box
     grows through ``autoGrow()``'s rows alone, which Chromium otherwise never needs."""
-    paragraph = "the quick brown fox jumps over the lazy dog " * 5  # wraps with no '\n' in it
-    for i, (options, fallback) in enumerate((({}, False), (PHONE, False), ({}, True))):
+    # wraps with no '\n' in it, and stays under the 8 lines where the box starts to scroll: a phone's box is
+    # 48 px narrower since Talk's button is beside it (#1259), so its paragraph is shorter
+    for i, (options, fallback, times) in enumerate((({}, False, 5), (PHONE, False, 3), ({}, True, 5))):
+        paragraph = "the quick brown fox jumps over the lazy dog " * times
         room = f"e2e-composer-grow-{i}"
         ui.world.create_room("#" + room)
         page = ui.open(room=room, **options)

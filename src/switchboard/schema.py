@@ -380,12 +380,14 @@ PREFERENCES = sa.Table(
     sa.Column("room_rules", TEXT, nullable=False, server_default=sa.text("''")),
     sa.Column("budget_per_hour", INT),
     sa.Column("hop_limit", INT),
+    sa.Column("read_aloud", INT, nullable=False, server_default=sa.text("1")),  # §65, schema 73
     check("person_id >= 0"),
     check("theme IN ('system','light','dark')"),
     check("text_size IN ('small','default','large','larger')"),
     check("length(room_rules) <= 2000"),
     check("budget_per_hour IS NULL OR (budget_per_hour BETWEEN 0 AND 1000000)"),
     check("hop_limit IS NULL OR (hop_limit BETWEEN 0 AND 1000)"),
+    check("read_aloud IN (0, 1)"),
 )
 
 ROOM_PEOPLE = sa.Table(

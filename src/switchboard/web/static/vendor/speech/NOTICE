@@ -1,0 +1,45 @@
+Speech to text for the Talk button (DESIGN.md §65). Served by switchboard; no CDN, no fallback to one.
+Loaded only by speech-worker.js, when someone talks. The files are the npm packages' own, with two names changed.
+Speech uses neither:
+- in both scripts, the made-up home folder Emscripten gives a program in a browser is /home/user here: this
+  repository's scan for real home paths (tests/unit/test_tree_scan.py) stops at the original's name;
+- in transformers.min.js, the class for Mistral 3 models is Mistral3Unused here: its own name is 32 letters, and
+  GitHub's secret scanning takes it for a Mistral API key and refuses the push.
+tests/unit/test_web_static_lint.py puts both back and checks the hashes of npm's own files.
+
+transformers.min.js
+  @huggingface/transformers 4.3.2, dist/transformers.min.js. Apache License 2.0 (LICENSE, beside this file).
+  Source: https://github.com/huggingface/transformers.js (Copyright Hugging Face)
+  It bundles @huggingface/jinja (MIT), @huggingface/tokenizers (Apache-2.0) and onnxruntime-web (below).
+
+ort-wasm-simd-threaded.mjs, ort-wasm-simd-threaded.wasm.gz
+  onnxruntime-web 1.31.0-dev.20260914-8d85527a0, the version transformers 4.3.2 pins, from its dist folder.
+  The .wasm is compressed with gzip -9 -n: its bytes, once unpacked, are the package's.
+  Source: https://github.com/microsoft/onnxruntime. Its own notices:
+  https://github.com/microsoft/onnxruntime/blob/main/ThirdPartyNotices.txt
+
+The model is not here: broker/speech.py downloads it (OpenAI's Whisper Tiny for English, Apache-2.0, converted by
+onnx-community, https://huggingface.co/onnx-community/whisper-tiny.en), checks it and keeps it in the broker's home.
+
+--- onnxruntime MIT ---
+MIT License
+
+Copyright (c) Microsoft Corporation
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

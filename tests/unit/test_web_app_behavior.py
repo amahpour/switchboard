@@ -710,7 +710,7 @@ def test_the_welcome_form_creates_the_named_room() -> None:
     out = run("welcome_create")
     assert out["shown"] and out["label"] == "Create #ops" and out["preview"] == "join switchboard room #ops"
     assert out["posted"] == "#ops" and out["tabs"] == ["#ops"]
-    assert out["placeholder"] == "Message #ops — @ to mention, / for commands"
+    assert out["placeholder"] == "Message #ops — @ mentions, / commands"
 
 
 def test_a_room_with_several_open_boards_shows_tabs_and_one_board_at_a_time() -> None:
