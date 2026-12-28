@@ -555,8 +555,8 @@ def test_the_mention_popover_lists_people_after_the_agents_that_match() -> None:
     """Issue #418: on a hosted broker the @ popover lists the room's people after the agents that
     match, so a person can be @mentioned from the page at all. Everyone the `people` frame names
     is offered in a public room, those with a page open now before those away at the same rank,
-    never the viewer (alice); a person has the round person avatar and a presence dot, and no tier
-    chip (nothing wakes a person); the agents keep their own head and count and the people get
+    never the viewer (alice); a person has the round person avatar and a presence dot; the
+    agents keep their own head and count and the people get
     theirs. Picking one inserts @name, which the composer highlights without the admin's people
     list. Fails if the popover still walks only the room's agents: no person is ever listed."""
     out = run("mention_people_popover")
@@ -581,7 +581,7 @@ def test_the_mention_popover_lists_people_after_the_agents_that_match() -> None:
     assert person["bobbyAvatar"] == "avatar human" and person["bobbyDot"] == "dot s-human"
     assert person["bobbyStatus"] == "Online · Person"
     assert person["bobDot"] == "dot s-offline" and person["bobStatus"] == "Offline · Person"
-    assert person["bobbyTier"] == 0 and person["helperTier"] == 1  # an agent has its tier chip, a person none
+    assert person["bobbyTier"] == 0 and person["helperTier"] == 0  # no row has the wake chip (#1262)
     assert out["exact"] == ["men-helper-bob", "men-bob", "men-bobby"]  # the exact name, then the longer one
     assert out["car"] == {"ids": ["men-carol"], "heads": ["People in #build1"]}  # no agent: one head
     assert out["viewer"] == {"hidden": True}  # "@ali" is only the viewer: nothing to offer
