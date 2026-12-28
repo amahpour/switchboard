@@ -88,19 +88,21 @@ WRONG = (
 UNWRITABLE = "The switchboard server couldn't store the speech model. Ask whoever runs it to check its disk."
 
 
-def there(path: Path, want: ModelFile) -> bool:
-    """Whether a file of its own, not a link, of the right size is at ``path``."""
+def there(path: Path, want: ModelFile, top: Path) -> bool:
+    """Whether a file of the right size is at ``path``, and no link is, there or at a folder from ``top``."""
     try:
+        if any(folder.is_symlink() for folder in path.parents if folder.is_relative_to(top)):
+            return False
         st = path.lstat()
     except OSError:
         return False
     return stat.S_ISREG(st.st_mode) and st.st_size == want.size
 
 
-def matches(path: Path, want: ModelFile) -> bool:
+def matches(path: Path, want: ModelFile, top: Path) -> bool:
     """Whether the file at ``path`` is exactly ``want``. The size first, so a cut file costs no hashing."""
     try:
-        if not there(path, want):
+        if not there(path, want, top):
             return False
         with path.open("rb") as f:
             return hashlib.file_digest(f, "sha256").hexdigest() == want.sha256
@@ -135,6 +137,7 @@ class SpeechFiles:
         transport: httpx.AsyncBaseTransport | None = None,
         disk_room: Callable[[int], bool] = lambda size: True,
     ) -> None:
+        self.top = folder  # <home>/speech
         self.folder = folder / MODEL
         self.files = FILES if files is None else files
         self._transport = transport  # a test's stand-in for the network
@@ -149,12 +152,14 @@ class SpeechFiles:
         if want is None:
             return None
         path = self.folder / name
-        if name in self._checked and there(path, want):
+        if name in self._checked and there(path, want, self.top):
             return path
         async with self._lock:
-            if name in self._checked and there(path, want):  # another request got it while this one waited
+            if name in self._checked and there(
+                path, want, self.top
+            ):  # another request got it while this one waited
                 return path
-            if not await asyncio.to_thread(matches, path, want):
+            if not await asyncio.to_thread(matches, path, want, self.top):
                 await self._download(name, want, path)
             self._checked.add(name)
         return path
@@ -169,7 +174,7 @@ class SpeechFiles:
             if await asyncio.to_thread(lambda: hashlib.sha256(data).hexdigest()) != want.sha256:
                 log.warning("speech model: %s is not the file switchboard expects; it was thrown away", name)
                 raise SpeechError(WRONG)
-            await asyncio.to_thread(store, data, path, self.folder.parent)
+            await asyncio.to_thread(store, data, path, self.top)
             log.info("speech model: got %s (%d bytes)", name, want.size)
         except (httpx.HTTPError, TimeoutError) as e:  # a TimeoutError is an OSError: this one goes first
             log.warning("speech model: couldn't download %s (%s)", name, type(e).__name__)

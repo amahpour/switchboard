@@ -102,8 +102,9 @@ async def test_a_link_left_in_the_folder_is_never_followed(tmp_path: Path, link:
     it points at is not written, and not served as the model. Fails if a download can overwrite another file
     of the person's, or land outside ``speech/``."""
     outside = tmp_path / "outside"
-    outside.mkdir()
-    (outside / "tiny.onnx").write_bytes(GOOD)  # the right bytes: a link to them isn't the model's file either
+    (outside / "onnx").mkdir(parents=True)
+    for spare in (outside / "tiny.onnx", outside / "onnx" / "tiny.onnx"):
+        spare.write_bytes(GOOD)  # the right bytes: a link to them isn't the model's file either
     victim = outside / "notes"
     victim.write_bytes(b"the person's own")
     at = tmp_path / "speech" / MODEL / NAME
@@ -117,15 +118,28 @@ async def test_a_link_left_in_the_folder_is_never_followed(tmp_path: Path, link:
         spot.parent.mkdir(exist_ok=True)
         spot.symlink_to(outside, target_is_directory=True)
     got = files(tmp_path, lambda r: httpx.Response(200, content=GOOD))
-    if link == "the model's folder" or link == "a folder in it":
-        (outside / "tiny.onnx").unlink()
+    before = sorted(outside.rglob("*"))
+    if link in ("the model's folder", "a folder in it"):
         with pytest.raises(SpeechError, match="couldn't store"):
             await got.get(NAME)
-        assert [p.name for p in outside.iterdir()] == ["notes"]
     else:
         assert await got.get(NAME) == at and at.read_bytes() == GOOD and not at.is_symlink()
-        assert (outside / "tiny.onnx").read_bytes() == GOOD
-    assert victim.read_bytes() == b"the person's own"
+    assert sorted(outside.rglob("*")) == before and victim.read_bytes() == b"the person's own"
+
+
+async def test_a_folder_swapped_for_a_link_after_the_file_was_checked_is_not_served(tmp_path: Path) -> None:
+    """A file whose hash was seen to match is served without hashing it again, so its folder must still be the
+    broker's own. Fails if a link put there later serves another file of the same size as the model."""
+    got = files(tmp_path, lambda r: httpx.Response(200, content=GOOD))
+    path = await got.get(NAME)
+    assert path is not None
+    outside = tmp_path / "outside"
+    path.parent.rename(outside)
+    (outside / path.name).write_bytes(b"X" * len(GOOD))
+    path.parent.symlink_to(outside, target_is_directory=True)
+    with pytest.raises(SpeechError, match="couldn't store"):
+        await got.get(NAME)
+    assert (outside / path.name).read_bytes() == b"X" * len(GOOD)
 
 
 async def test_a_request_that_goes_away_leaves_the_next_download_whole(
