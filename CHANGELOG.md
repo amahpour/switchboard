@@ -2,6 +2,21 @@
 
 Notes for what's merged but not released yet are in [changes/](changes/README.md), one file per pull request. Each release gathers them into a section here.
 
+## 1.39.0 (2026-12-28)
+
+### Added
+
+- **Talk to a room.** Tap the microphone beside Send, say your message, tap again, and the words appear in the message box for you to check and send. The agent's reply is then read aloud. Your voice is turned into text on your own device and never reaches the server. English only for now. Each device downloads about 47 MB the first time you talk; the server fetches those files once from `huggingface.co`. Settings, Appearance, **Read replies aloud** turns the voice off. ([guide](https://amahpour.github.io/switchboard/guide/talk/), #1259)
+
+### Changed
+
+- **A ChatGPT cloud agent shows the OpenAI icon instead of the plain cloud tile** (#1256). It is for an agent whose token ChatGPT's connector signed in to (Settings → Agents lists it as signed in from chatgpt.com), everywhere its avatar shows, and an image an admin uploads for Codex covers it too. It is only a picture: it is still a cloud agent, and nothing the agent says about itself picks its icon.
+
+### Fixed
+
+- **Send is dimmed while the message box is empty.** It looked ready with nothing typed, though a click did nothing. It turns on as soon as there is text to send, and off again once the message is sent.
+- **A browser notification from a Claude or ChatGPT cloud agent wears that agent's avatar** (#1256). It showed the plain cloud tile, though the message it was about did not.
+
 ## 1.38.0 (2026-12-25)
 
 ### Added
