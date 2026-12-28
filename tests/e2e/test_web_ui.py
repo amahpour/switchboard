@@ -2257,6 +2257,25 @@ def test_the_message_box_is_as_wide_as_a_phone_with_its_buttons_inside(ui: UI, w
     expect(page.locator("#mentions [role=option]").first).to_be_visible()
 
 
+def test_turning_a_phone_upright_shortens_the_hint_in_the_message_box(ui: UI) -> None:
+    """#1263: a phone on its side is wider than 760 px and gets the desktop's hint. Turned upright, the box
+    must drop to the short one, and back again. Fails if the hint is written only when a room is drawn: the
+    long one stays, wraps, and the empty box loses a line at the first letter."""
+    page = ui.open(
+        viewport={"width": 844, "height": 390}, device_scale_factor=2, is_mobile=True, has_touch=True
+    )
+    box = page.locator("#input")
+    expect(box).to_have_attribute("placeholder", re.compile("^Message #.* — @ mentions, / commands$"))
+    page.set_viewport_size({"width": 390, "height": 844})
+    expect(box).to_have_attribute("placeholder", re.compile("^Message #[^ ]+$"))
+    height = "() => document.querySelector('.composer-box').getBoundingClientRect().height"
+    empty = page.evaluate(height)
+    box.fill("a")
+    assert page.evaluate(height) == empty
+    page.set_viewport_size({"width": 844, "height": 390})
+    expect(box).to_have_attribute("placeholder", re.compile("commands$"))
+
+
 def _walk_popover(page: Page, selector: str) -> None:
     """Check every selection, including both wraps. A row too tall to fit must start in view."""
     options = page.locator(f"{selector} [role=option]")

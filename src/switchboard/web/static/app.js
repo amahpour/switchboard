@@ -10609,11 +10609,12 @@
       renderInspector();
     });
     if (typeof window.addEventListener === 'function') window.addEventListener('resize', setOverlay);
-    // the line under the room's name is shorter on a phone: redraw it when the window crosses 760 px
+    // the line under the room's name and the message box's hint are shorter on a phone: redraw both when the
+    // window crosses 760 px, as turning a phone does
     let wasPhone = phone();
     if (typeof window.addEventListener === 'function') {
       window.addEventListener('resize', function () {
-        if (phone() !== wasPhone) { wasPhone = phone(); updateTitle(); }
+        if (phone() !== wasPhone) { wasPhone = phone(); updateTitle(); composerPlaceholder(); }
       });
     }
     // the divider's limits follow the window (#343)
