@@ -5516,6 +5516,47 @@ def test_composer_grows_with_wrapped_text_and_shrinks_after_send(ui: UI) -> None
         assert shrunk_height == one_line_height, (options, shrunk_height, one_line_height)
 
 
+def test_send_is_off_until_there_is_something_to_send(ui: UI) -> None:
+    """Send is disabled while the message box is empty or holds only spaces, when a click on it did nothing
+    though it looked ready, and on as soon as there is text, however it got there: typed, the @ and / buttons,
+    a picked mention, a command given back by Cancel. Sending turns it off again, and Enter still
+    sends. Fails if Send is on with an empty box, or stays off with text in it."""
+    ui.world.create_room("#e2e-send-off")
+    ui.world.add_agents("#e2e-send-off", ("claude-1",))
+    page = ui.open(room="e2e-send-off")
+    box, send = page.locator("#input"), page.locator("#send")
+    expect(page.locator("#buddy-list .member")).to_have_count(1)
+    expect(send).to_be_disabled()
+    box.press_sequentially("  ")
+    expect(send).to_be_disabled()
+    box.press_sequentially("hi")
+    expect(send).to_be_enabled()
+    send.click()
+    expect(page.locator("#log .line.k-chat", has_text="hi")).to_have_count(1)
+    expect(send).to_be_disabled()
+    expect(box).to_be_focused()
+
+    page.click("#cmd-btn")
+    expect(send).to_be_enabled()
+    box.fill("")
+    expect(send).to_be_disabled()
+    page.click("#mention-btn")
+    box.press_sequentially("cl")
+    box.press("Enter")  # picks the one agent it matches
+    expect(box).to_have_value("@claude-1 ")
+    expect(send).to_be_enabled()
+    box.press_sequentially("hello")
+    box.press("Enter")
+    expect(page.locator("#log .line.k-chat", has_text="hello")).to_have_count(1)
+    expect(send).to_be_disabled()
+
+    box.fill("/close it")  # the question before a /close: Cancel gives the text back
+    send.click()
+    page.locator("#app-dialog-cancel").click()
+    expect(box).to_have_value("/close it")
+    expect(send).to_be_enabled()
+
+
 def test_eight_lines_on_a_phone_fit_the_composer_without_scrolling_it(ui: UI) -> None:
     """The composer grows to 8 lines before it scrolls (autoGrow's cap). On a phone #input has
     8px of padding above and below, and its 168px max-height, a border-box one, held 7.6 lines
