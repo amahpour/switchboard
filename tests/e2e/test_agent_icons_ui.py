@@ -150,11 +150,11 @@ def add_cursor_agent(world: UIWorld, room: str) -> None:
     b.on_loop(rewrite)
 
 
-def add_cloud_agents(world: UIWorld, room: str) -> None:
+def add_cloud_agents(world: UIWorld, room: str, asks: str = "") -> None:
     """A room with three cloud agents that have each said something: ``from-claude`` on a token Claude's
     connector signed in to (``claude.ai``), ``from-chatgpt`` on one ChatGPT's did (``chatgpt.com``), ``typed``
     on one made in Settings. The stand-ins are rewritten into cloud sessions of those tokens, as
-    ``add_cursor_agent`` does for Cursor."""
+    ``add_cursor_agent`` does for Cursor. ``asks`` is the one that then asks alice something."""
     from switchboard.broker import agent_tokens, cloud_agents
     from switchboard.models import session_key
 
@@ -163,6 +163,8 @@ def add_cloud_agents(world: UIWorld, room: str) -> None:
     world.add_agents(f"#{room}", names)
     for name in names:
         world.agent_say(f"#{room}", name, f"{name} reporting.")
+    if asks:
+        world.agent_say(f"#{room}", asks, "@alice can you look at this?")
     b = world.broker
     b.on_loop(cloud_agents.set_enabled, b.state, True, "alice")
     signed = b.on_loop(

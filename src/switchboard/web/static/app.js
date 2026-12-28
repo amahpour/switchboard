@@ -9411,7 +9411,8 @@
     const dark = theme === 'dark' || (theme !== 'light' && !!window.matchMedia
       && window.matchMedia('(prefers-color-scheme: dark)').matches);
     const want = dark ? 'dark' : 'light';
-    const harness = who.kind === 'human' || !HARNESS[who.harness] ? null : who.harness;
+    const look = avatarOf(who);  // a cloud agent's is the one its messages wear (§29.11)
+    const harness = who.kind === 'human' || !HARNESS[look] ? null : look;
     if (harness) {
       const mine = (await notifyIconList()).filter(function (i) { return i.harness === harness; });
       const pick = mine.find(function (i) { return i.scheme === want; }) || mine[0];
@@ -9438,7 +9439,7 @@
     } catch (e) { return undefined; }
   }
 
-  // `who` is the sender ({ harness, kind, name }) for the avatar; nothing for an item with no one behind it.
+  // `who` is the sender ({ harness, avatar, kind, name }) for the avatar; nothing for an item with no one behind it.
   async function notifyShow(key, title, body, go, live, who) {
     if (notified.has(key)) return;
     notified.add(key);
@@ -9467,7 +9468,7 @@
       if (c.kind === 'question') {
         const text = notifyLine(c.text, NOTIFY_BODY_MAX);
         const go = function () { goToRoom(c.room, function () { setTimeout(function () { jumpTo(c.id); }, 0); }); };
-        const who = { harness: c.harness, kind: c.from_kind, name: c.from };
+        const who = { harness: c.harness, avatar: c.avatar, kind: c.from_kind, name: c.from };
         if (showText && text) notifyShow('q:' + c.slug + ':' + c.id, (c.from || 'Someone') + ' in ' + c.room, text, go, false, who);
         else notifyShow('q:' + c.slug + ':' + c.id, (c.from || 'Someone') + ' needs you in ' + c.room, 'A message for you', go, false, who);
       } else if (c.kind === 'board') {

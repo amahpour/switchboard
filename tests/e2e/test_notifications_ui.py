@@ -295,6 +295,31 @@ def test_the_icon_is_the_brokers_own_never_a_remote_address(ui: UI) -> None:
         reset_all(ui.world)
 
 
+def test_a_cloud_agents_icon_is_its_avatar_not_the_cloud_tile(ui: UI) -> None:
+    """A cloud agent's notification wears the avatar its messages do (#1072, #1256): the OpenAI image for one
+    signed in from ChatGPT, and the tile a Claude Code agent has for one from Claude. Fails if the icon
+    follows the harness alone, which is cloud for both."""
+    from test_agent_icons_ui import add_cloud_agents
+
+    page, room = room_page(ui)
+    set_harness(ui, room, "scout", "claude")
+    turn_on(page)
+    page.evaluate("window.__hidden = true")
+    ui.world.agent_say(f"#{room}", "scout", "@alice one")
+    wait_shown(page, 1, 30_000)
+    # The stand-ins speak first and are made cloud agents after. This handler runs only during a call to the
+    # page, so every read of Home waits for wait_shown, and none sees them half made.
+    page.route("**/api/home", lambda route: route.continue_())
+    add_cloud_agents(ui.world, f"{room}-a", asks="from-chatgpt")
+    wait_shown(page, 2, 30_000)
+    add_cloud_agents(ui.world, f"{room}-b", asks="from-claude")
+    wait_shown(page, 3, 30_000)
+    assert shown(page)[1:] == [f"from-chatgpt in #{room}-a", f"from-claude in #{room}-b"]
+    claude_code, chatgpt, claude = page.evaluate("window.__shown.map(n => n.icon)")
+    assert chatgpt == "/static/agents/codex-light.png"
+    assert claude_code.startswith("data:image/png;base64,") and claude == claude_code
+
+
 def test_a_message_to_the_person_never_shows_while_the_page_is_in_front(ui: UI) -> None:
     """Visible and focused: a message to the person shows nothing, whatever the setting. Fails if a
     notification shows over the page the person is looking at."""
