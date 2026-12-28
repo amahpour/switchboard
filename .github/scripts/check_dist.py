@@ -46,8 +46,9 @@ SDIST_MAY = (
 )
 # It was 11 MB with docs/media and the tests in it. The cap was 4 MB until the package's own runtime
 # files (the vendored Mermaid and whiteboard bundles, app.js) outgrew it; 5 MB with the maintainer's
-# yes of 2026-12-01.
-SDIST_MAX_BYTES = 5_000_000
+# yes of 2026-12-01; 9 MB with their yes of 2026-12-28, for Talk's speech engine (#1259), which is in
+# the package so that a server needs no other site to get it.
+SDIST_MAX_BYTES = 9_000_000
 
 
 def fail(msg: str) -> None:
