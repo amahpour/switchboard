@@ -430,10 +430,11 @@
       <!-- What Talk is doing (§65): listening, writing it down, reading the reply aloud. talk.js fills it. -->
       <div class="talk-bar hidden" id="talk-bar">
         <span class="talk-dot" aria-hidden="true"></span>
-        <span class="talk-words" id="talk-words" role="status"></span>
+        <span class="talk-words" id="talk-words"></span>
         <span class="talk-clock" id="talk-clock" aria-hidden="true"></span>
         <button type="button" class="btn" id="talk-stop">Cancel</button>
       </div>
+      <p class="sr-only" id="talk-live" role="status"></p>
       <div class="composer-box">
         <label class="sr-only" for="input">Message</label>
         <!-- The mirror layer (issue #110): a same-font, same-padding copy of #input's text behind

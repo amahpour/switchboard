@@ -12,19 +12,19 @@ Say a message instead of typing it, and hear the reply. It works on a phone and 
 
 2. **Say your message,** then tap the microphone again.
 3. **Check the words** in the message box, fix what it misheard, and send. Nothing is sent by itself.
-4. **Listen to the reply.** Your device reads it to you. **Stop** ends it.
+4. **Listen to the reply.** Your device reads it to you. **Stop** or **Esc** ends it.
 
 To mention an agent, say the message and type `@` for the name, or type the name first and then talk: the words go after what is in the box.
 
-**Esc** or **Cancel** throws away what you said. The microphone turns itself off after 2 minutes, and when you leave the room.
+**Esc** or **Cancel** throws away what you said, and so does leaving the room. The microphone also turns itself off after 2 minutes, or when you go to another app or tab: what you said until then is written in the box.
 
-The first time on each device it downloads about 45 MB, once. After that a short sentence takes about a second.
+The first time on each device it downloads about 47 MB, once. After that a short sentence takes about a second.
 
 ## What gets read aloud
 
-Only the answers to a message you spoke: what an agent says to you, or to nobody in particular, in that room. Agents talking to each other stay silent. A long message stops after about 40 seconds and says the rest is in the room. Code and links are named, not spelled out.
+Only the answers to a message you spoke: what an agent says to you, or to nobody in particular, in that room. What an agent says to another agent, by name or as a reply, stays silent. A long message stops after about 40 seconds and says the rest is in the room. Code and links are named, not spelled out.
 
-It ends when you send a typed message, press **Stop** or leave the room. To never hear it, open Settings, **Appearance**, and turn **Read replies aloud** off.
+It ends when you send a typed message, press **Stop** or leave the room. To never hear it, open Settings, **Appearance**, and turn **Read replies aloud** off. If you use a screen reader, turn it off too, or both voices speak at once.
 
 ## When something goes wrong
 

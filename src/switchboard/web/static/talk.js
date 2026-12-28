@@ -89,7 +89,6 @@
   let recorder = null;
   let since = 0;
   let clock = 0;
-  let still = 0;           // ticks in a row with nothing being said, while reading
   let progress = null;     // the first download's percentage, while there is one
 
   function set(next) {
@@ -108,7 +107,10 @@
       : on ? 'Listening. Tap the microphone when done'
         : mode === 'writing' ? (progress === null ? 'Writing down what you said' : 'Getting speech ready. This happens once')
           : mode === 'reading' ? 'Reading the reply aloud' : '';
-    if (el('talk-words').textContent !== words) el('talk-words').textContent = words;
+    if (el('talk-words').textContent !== words) {
+      el('talk-words').textContent = words;
+      el('talk-live').textContent = words;  // always in the page, so a screen reader says each change
+    }
     const at = Math.floor((Date.now() - since) / 1000);
     el('talk-clock').textContent = on ? Math.floor(at / 60) + ':' + String(at % 60).padStart(2, '0')
       : mode === 'writing' && progress !== null ? progress + '%' : '';
@@ -117,11 +119,7 @@
 
   function tick() {
     if (mode === 'listening' && Date.now() - since >= MAX_S * 1000) finish();
-    // some browsers never say an utterance ended: nothing speaking and nothing waiting, twice, means it did
-    else if (mode === 'reading') {
-      still = speechSynthesis.speaking || speechSynthesis.pending ? 0 : still + 1;
-      if (still > 1) readDone();
-    } else show();
+    else show();
   }
 
   // An iPhone plays sound through the earpiece, or not at all, unless the page says what it is for.
@@ -252,6 +250,7 @@
       if (!text) throw new Error('Nothing was heard. Try again, closer to the microphone.');
       set('idle');
       hooks.text(text);
+      el('talk-live').textContent = 'In the message box: ' + text;
       next();
     } catch (e) {
       if (mine === turn) quit(e.message);
@@ -292,6 +291,8 @@
     next();
   }
 
+  // Only the voice's own events say that it is done. An iPhone can answer that nothing is speaking and nothing
+  // waits while a reply does, and ending there would take its sound to the earpiece in mid-sentence.
   function next() {
     if (!later.length || (mode !== 'idle' && mode !== 'reading')) return;
     session('playback');
@@ -308,7 +309,6 @@
       saying.add(u);
       speechSynthesis.speak(u);
     }
-    still = 0;
     set('reading');
   }
 
@@ -327,6 +327,19 @@
     readDone();
   }
 
+  // Cancel, Stop and Esc: whatever is going on ends. False when nothing was.
+  function stop() {
+    if (mode === 'idle') return false;
+    const reading = mode === 'reading';
+    if (reading) {
+      hush();
+      hooks.stopped();
+    } else cancel();
+    // the button that was pressed is gone; someone typing while a reply was read stays where they are
+    if (!reading || document.activeElement === el('talk-stop')) el('talk-btn').focus();
+    return true;
+  }
+
   window.SBTalk = {
     supported: !!(window.isSecureContext && navigator.mediaDevices && navigator.mediaDevices.getUserMedia
       && window.MediaRecorder && window.OfflineAudioContext && window.WebAssembly && window.Worker),
@@ -337,21 +350,19 @@
         if (mode === 'listening') finish();
         else if (mode === 'idle' || mode === 'reading') start();
       });
-      el('talk-stop').addEventListener('click', function () {
-        if (mode === 'reading') {
-          hush();
-          hooks.stopped();
-        } else cancel();
-        el('talk-btn').focus();
-      });
+      el('talk-stop').addEventListener('click', stop);
       // a phone turns the microphone off when the page goes away: what was said so far is written down
       document.addEventListener('visibilitychange', function () { if (document.hidden && mode === 'listening') finish(); });
     },
-    busy: function () { return mode !== 'idle' && mode !== 'reading'; },
+    stop: stop,
     cancel: cancel,
     hush: hush,
     read: read,
-    unlock: unlock,
+    // in the tap on Send: the reply may be spoken later, and through the speaker
+    unlock: function () {
+      session('playback');
+      unlock();
+    },
     pure: pure,
   };
 })();

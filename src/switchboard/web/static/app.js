@@ -1727,9 +1727,13 @@
     autoGrow();
     renderComposerMentions();
     // a finger's next tap is Send, and the keyboard would only cover the room; with a keyboard, Enter sends
-    const touch = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
-    (touch ? $('send') : input).focus();
-    if (!touch) input.setSelectionRange(input.value.length, input.value.length);
+    if (byTouch()) return $('send').focus();
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+  }
+
+  function byTouch() {
+    return !!window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
   }
 
   // After a spoken message, what an agent says back in that room is read aloud: a message to this person, or
@@ -10271,11 +10275,7 @@
       $('input').focus();
       return;
     }
-    if (talk && talk.busy()) {  // the microphone is on, or what was said is being written: given up
-      talk.cancel();
-      $('talk-btn').focus();
-      return;
-    }
+    if (talk && talk.stop()) return;  // the microphone, the writing or the reading ends
     // in the composer, with a draft a catch-up entry replaced: Esc puts the draft back
     if (state.draft && document.activeElement === $('input') && restoreDraft()) return;
     for (const id of SHEETS) {
@@ -10355,7 +10355,8 @@
           if (!input.value) restoreDraft();
         }
       });
-      input.focus();
+      // after a spoken message a phone's keyboard would only cover the reply: the next tap is to talk again
+      (spoken && talk && byTouch() ? $('talk-btn') : input).focus();
     });
     input.addEventListener('keydown', function (ev) {
       if (ev.key === 'Escape') state.mentionIntent = false;

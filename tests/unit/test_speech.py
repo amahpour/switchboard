@@ -8,8 +8,10 @@ from __future__ import annotations
 import asyncio
 import gzip
 import hashlib
+import os
 import re
-from collections.abc import Callable
+import threading
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 
 import httpx
@@ -92,6 +94,77 @@ async def test_a_spoiled_copy_on_disk_is_downloaded_again(tmp_path: Path) -> Non
     at.write_bytes(GOOD[:-1] + b"X")
     got = files(tmp_path, lambda r: httpx.Response(200, content=GOOD))
     assert await got.get(NAME) == at and at.read_bytes() == GOOD
+
+
+@pytest.mark.parametrize("link", ["the old .part name", "the file", "the model's folder", "a folder in it"])
+async def test_a_link_left_in_the_folder_is_never_followed(tmp_path: Path, link: str) -> None:
+    """Something else that writes in the home leaves a link where a file or a folder of the model's goes: what
+    it points at is not written, and not served as the model. Fails if a download can overwrite another file
+    of the person's, or land outside ``speech/``."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "tiny.onnx").write_bytes(GOOD)  # the right bytes: a link to them isn't the model's file either
+    victim = outside / "notes"
+    victim.write_bytes(b"the person's own")
+    at = tmp_path / "speech" / MODEL / NAME
+    (tmp_path / "speech").mkdir(mode=0o700)
+    if link in ("the old .part name", "the file"):
+        at.parent.mkdir(parents=True)
+        spot = at.with_name("tiny.onnx.part") if link != "the file" else at
+        spot.symlink_to(victim if link != "the file" else outside / "tiny.onnx")
+    else:
+        spot = at.parent if link == "a folder in it" else at.parent.parent
+        spot.parent.mkdir(exist_ok=True)
+        spot.symlink_to(outside, target_is_directory=True)
+    got = files(tmp_path, lambda r: httpx.Response(200, content=GOOD))
+    if link == "the model's folder" or link == "a folder in it":
+        (outside / "tiny.onnx").unlink()
+        with pytest.raises(SpeechError, match="couldn't store"):
+            await got.get(NAME)
+        assert [p.name for p in outside.iterdir()] == ["notes"]
+    else:
+        assert await got.get(NAME) == at and at.read_bytes() == GOOD and not at.is_symlink()
+        assert (outside / "tiny.onnx").read_bytes() == GOOD
+    assert victim.read_bytes() == b"the person's own"
+
+
+async def test_a_request_that_goes_away_leaves_the_next_download_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first request is cancelled while its thread is moving the file into place, and the thread finishes
+    in the middle of the next request's download. Fails if two downloads share a file, so that the late one
+    moves away what the other is still writing."""
+    started, release, moved = threading.Event(), threading.Event(), threading.Event()
+    replace = os.replace
+
+    def slow(src: str, dst: str) -> None:
+        if started.is_set():
+            return replace(src, dst)
+        started.set()
+        release.wait(20)
+        try:
+            replace(src, dst)
+        finally:
+            moved.set()
+
+    async def halves() -> AsyncIterator[bytes]:
+        yield GOOD[: len(GOOD) // 2]
+        release.set()
+        assert await asyncio.to_thread(moved.wait, 20)
+        yield GOOD[len(GOOD) // 2 :]
+
+    bodies: list[bytes | AsyncIterator[bytes]] = [GOOD, halves()]
+    monkeypatch.setattr(speech, "CHUNK", 1000)
+    monkeypatch.setattr(speech.os, "replace", slow)
+    got = files(tmp_path, lambda r: httpx.Response(200, content=bodies.pop(0)))
+    first = asyncio.create_task(got.get(NAME))
+    assert await asyncio.to_thread(started.wait, 20)
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    path = await got.get(NAME)
+    assert path is not None and path.read_bytes() == GOOD and not bodies
+    assert left(tmp_path) == ["tiny.onnx"]
 
 
 async def test_no_way_out_is_said_in_words_and_tried_again_next_time(tmp_path: Path) -> None:

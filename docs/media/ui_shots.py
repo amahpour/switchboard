@@ -2541,7 +2541,7 @@ def shoot_agent_icons(browser: Any, out: Path, world: Any) -> None:
             title = page.locator("#agent-icons-title")
             title.scroll_into_view_if_needed()
             if tip:
-                page.focus("#settings-text-larger")
+                page.focus("#settings-aloud-off")
                 page.keyboard.press("Tab")
                 expect(page.locator("#agent-icons-tip")).to_be_visible()
             else:

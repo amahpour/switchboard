@@ -25,9 +25,16 @@ from switchboard.broker.speech import UNREACHABLE, SpeechFiles
 
 pytestmark = pytest.mark.e2e
 
-# The microphone and the voice. __mics is every track handed out; __said is what the voice was given.
+# The microphone and the voice. __mics is every track handed out; __said is what the voice was given, and
+# __how the audio session each line was given in; __tick is the last thing the page asked to be done every
+# second.
 STUB = """
-window.__mics = []; window.__said = []; window.__loud = true; window.__refuse = '';
+window.__mics = []; window.__said = []; window.__how = []; window.__session = 'auto';
+Object.defineProperty(navigator, 'audioSession', { value: { set type(t) { window.__session = t; } } });
+(function (every) {
+  window.setInterval = function (f, ms) { if (ms === 1000) window.__tick = f; return every(f, ms); };
+})(window.setInterval);
+ window.__loud = true; window.__refuse = '';
 if (navigator.mediaDevices) navigator.mediaDevices.getUserMedia = async function () {
   if (window.__refuse) throw new DOMException('no', window.__refuse);
   const ctx = new AudioContext();
@@ -50,7 +57,9 @@ if (navigator.mediaDevices) navigator.mediaDevices.getUserMedia = async function
   Object.defineProperty(window, 'speechSynthesis', { value: {
     get speaking() { return !!now; }, get pending() { return line.length > 0; },
     getVoices: function () { return []; },
-    speak: function (u) { window.__said.push(u.text); line.push(u); go(); },
+    speak: function (u) {
+      window.__said.push(u.text); window.__how.push(window.__session); line.push(u); go();
+    },
     cancel: function () { line.length = 0; now = null; window.__said.push('<stop>'); },
   } });
 })();
@@ -138,6 +147,7 @@ def test_spoken_words_wait_in_the_box_and_the_reply_is_read_aloud(ui: UI) -> Non
     expect(page.locator("#input")).to_have_value("Scout, Run the tests please.")
     expect(page.locator("#input")).to_be_focused()
     expect(page.locator("#talk-bar")).to_be_hidden()
+    expect(page.locator("#talk-live")).to_have_text("In the message box: Run the tests please.")
     assert mic_off(page) and page.locator("#log .msg-text").count() == 0
     page.keyboard.press("Enter")
     expect(page.locator("#log .msg-text")).to_have_text("Scout, Run the tests please.")
@@ -150,7 +160,7 @@ def test_spoken_words_wait_in_the_box_and_the_reply_is_read_aloud(ui: UI) -> Non
 
 
 def test_only_replies_to_a_spoken_message_and_to_this_person_are_read(ui: UI) -> None:
-    """After a typed message nothing is read. After a spoken one, agents' talk among themselves isn't, and a
+    """After a typed message nothing is read. After a spoken one, what an agent says to another isn't, and a
     typed message ends it. Fails if the page starts reading a room aloud to someone who didn't speak."""
     page, room = talking(ui)
     page.fill("#input", "typed")
@@ -212,6 +222,68 @@ def test_stop_ends_the_reading_and_the_setting_turns_it_off(ui: UI) -> None:
         page.click("#settings-tab-appearance")
         page.click("#settings-aloud-on")
         expect(page.locator("#settings-aloud-on")).to_have_attribute("aria-pressed", "true")
+
+
+def test_escape_ends_the_reading_and_leaves_the_draft_alone(ui: UI) -> None:
+    """Someone types their next message while the reply is read, and Esc is the quickest way to quiet: the
+    voice stops, for later answers too, and the box keeps its text and the focus. Fails if only Stop does."""
+    page, room = talking(ui)
+    speak(page)
+    expect(page.locator("#input")).to_have_value("Run the tests please.")
+    page.keyboard.press("Enter")
+    ui.world.agent_say(f"#{room}", "scout", "A long answer")
+    wait_said(page, "scout says: A long answer.")
+    page.locator("#input").press_sequentially("and then")
+    page.keyboard.press("Escape")
+    expect(page.locator("#talk-bar")).to_be_hidden()
+    expect(page.locator("#input")).to_have_value("and then")
+    expect(page.locator("#input")).to_be_focused()
+    ui.world.agent_say(f"#{room}", "scout", "And more")
+    expect(page.locator("#log .msg-text").last).to_have_text("And more")
+    assert said(page) == ["scout says: A long answer.", "<stop>"]
+
+
+def test_a_voice_that_says_it_is_silent_is_not_cut_short(ui: UI) -> None:
+    """An iPhone can answer that nothing is speaking and nothing waits while a reply is on its way. The page
+    goes by the end of the voice's own line, so the reply keeps the speaker until then. Fails if a few seconds
+    of that answer end the reading, which gives the sound back to the earpiece."""
+    page, room = talking(ui)
+    speak(page)
+    expect(page.locator("#input")).to_have_value("Run the tests please.")
+    page.keyboard.press("Enter")
+    page.evaluate("""() => {
+      const quiet = { get: () => false };
+      Object.defineProperties(window.speechSynthesis, { speaking: quiet, pending: quiet });
+    }""")
+    ui.world.agent_say(f"#{room}", "scout", "An answer")
+    wait_said(page, "scout says: An answer.")
+    expect(page.locator("#talk-words")).to_have_text("Reading the reply aloud")
+    page.evaluate("for (let i = 0; i < 5; i++) window.__tick()")
+    assert page.evaluate("[window.__session, document.getElementById('talk-words').textContent]") == [
+        "playback",
+        "Reading the reply aloud",
+    ]
+    page.evaluate("window.__end()")
+    expect(page.locator("#talk-bar")).to_be_hidden()
+    assert page.evaluate("window.__session") == "auto"
+
+
+@pytest.mark.parametrize("why", ["two minutes", "another app"])
+def test_the_microphone_turns_itself_off_and_what_was_said_is_kept(ui: UI, why: str) -> None:
+    """After 2 minutes, or when the page is hidden, the microphone goes off by itself and the words said until
+    then are in the box. Fails if a forgotten microphone stays on, or a long message is lost."""
+    page, _room = talking(ui)
+    page.click("#talk-btn")
+    expect(page.locator("#talk-clock")).to_have_text("0:01")
+    if why == "two minutes":
+        page.evaluate("(function (now) { Date.now = () => now() + 120000; })(Date.now)")
+    else:
+        page.evaluate("""() => {
+          Object.defineProperty(document, 'hidden', { value: true });
+          document.dispatchEvent(new Event('visibilitychange'));
+        }""")
+    expect(page.locator("#input")).to_have_value("Run the tests please.")
+    assert mic_off(page)
 
 
 @pytest.mark.parametrize("way", ["escape", "cancel", "another room", "home"])
@@ -306,8 +378,9 @@ def test_the_page_itself_still_may_not_compile_webassembly(ui: UI) -> None:
 
 def test_talk_on_a_phone(ui: UI) -> None:
     """At phone width the line has a row of its own, nothing is wider than the screen, both buttons are big
-    enough for a finger and on one line with the others, the newest message stays in view, and Send has
-    the focus so no keyboard covers the room. Fails if the line squeezes the message box."""
+    enough for a finger and on one line with the others, and the newest message stays in view. Send has the
+    focus and then the microphone, so no keyboard covers the room or the reply, and the tap on Send readies
+    the voice for the speaker. Fails if the line squeezes the box, or a spoken send opens the keyboard."""
     page, room = talking(ui, **PHONE)
     for i in range(12):
         ui.world.say(room, f"line {i}\n\nmore of it")
@@ -331,3 +404,7 @@ def test_talk_on_a_phone(ui: UI) -> None:
     page.click("#talk-btn")
     expect(page.locator("#input")).to_have_value("Run the tests please.")
     expect(page.locator("#send")).to_be_focused()
+    page.tap("#send")
+    expect(last).to_have_text("Run the tests please.")
+    expect(page.locator("#talk-btn")).to_be_focused()
+    assert page.evaluate("[window.__said.at(-1), window.__how.at(-1)]") == ["", "playback"]

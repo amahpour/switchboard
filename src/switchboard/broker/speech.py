@@ -7,8 +7,10 @@ gets each file the first time a signed-in person's browser asks for it, and keep
 
 - **What it may fetch is fixed here**: seven files of one revision of one model, each with its size and
   sha256. Nothing a request says reaches the address: a name that is not in ``FILES`` is not found.
-- **A file is kept only once its hash matches.** It is written beside its place and moved in whole, so a
-  download that was cut, or changed on the way, is thrown away and never served.
+- **A file reaches the disk only once its hash matches.** Until then it is in memory, 30 MB at most, so a
+  download that was cut, or changed on the way, is never on the disk. It is written under a new name of its
+  own beside its place, and moved in whole, in one step that a request going away can't leave half done.
+- **No link is followed**, not at the file and not at its folders: a link there is replaced or refused.
 - **One download at a time**, however many browsers ask, with a deadline for each.
 
 A broker with no way out to the internet says so in words (``SpeechError``); a person can put the files in
@@ -22,6 +24,8 @@ import contextlib
 import hashlib
 import logging
 import os
+import stat
+import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -84,15 +88,43 @@ WRONG = (
 UNWRITABLE = "The switchboard server couldn't store the speech model. Ask whoever runs it to check its disk."
 
 
+def there(path: Path, want: ModelFile) -> bool:
+    """Whether a file of its own, not a link, of the right size is at ``path``."""
+    try:
+        st = path.lstat()
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode) and st.st_size == want.size
+
+
 def matches(path: Path, want: ModelFile) -> bool:
     """Whether the file at ``path`` is exactly ``want``. The size first, so a cut file costs no hashing."""
     try:
-        if path.stat().st_size != want.size:
+        if not there(path, want):
             return False
         with path.open("rb") as f:
             return hashlib.file_digest(f, "sha256").hexdigest() == want.sha256
     except OSError:
         return False
+
+
+def store(data: bytearray, path: Path, top: Path) -> None:
+    """Put ``data`` at ``path``, whole or not at all; ``top`` is the one folder above the model's. Blocking,
+    and one call: it runs on in its thread when the request that began it is gone, so it cleans up itself."""
+    ensure_private_dir(top)
+    for folder in (top / path.relative_to(top).parts[0], path.parent):
+        folder.mkdir(mode=0o700, exist_ok=True)
+        if folder.is_symlink():
+            raise UnsafePathError(f"{folder} is a link")
+    fd, part = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".part")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.replace(part, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(part)
+        raise
 
 
 class SpeechFiles:
@@ -117,10 +149,10 @@ class SpeechFiles:
         if want is None:
             return None
         path = self.folder / name
-        if name in self._checked and path.is_file():
+        if name in self._checked and there(path, want):
             return path
         async with self._lock:
-            if name in self._checked and path.is_file():  # another request got it while this one waited
+            if name in self._checked and there(path, want):  # another request got it while this one waited
                 return path
             if not await asyncio.to_thread(matches, path, want):
                 await self._download(name, want, path)
@@ -128,18 +160,16 @@ class SpeechFiles:
         return path
 
     async def _download(self, name: str, want: ModelFile, path: Path) -> None:
-        part = path.with_name(path.name + ".part")
         try:
             if not self._disk_room(want.size):
                 log.warning("speech model: no room on the disk for %s", name)
                 raise SpeechError(UNWRITABLE)
-            await asyncio.to_thread(self._make_folder, path.parent)
             async with asyncio.timeout(DEADLINE_S):
-                digest = await self._fetch(name, want.size, part)
-            if digest != want.sha256:
+                data = await self._fetch(name, want.size)
+            if await asyncio.to_thread(lambda: hashlib.sha256(data).hexdigest()) != want.sha256:
                 log.warning("speech model: %s is not the file switchboard expects; it was thrown away", name)
                 raise SpeechError(WRONG)
-            await asyncio.to_thread(os.replace, part, path)
+            await asyncio.to_thread(store, data, path, self.folder.parent)
             log.info("speech model: got %s (%d bytes)", name, want.size)
         except (httpx.HTTPError, TimeoutError) as e:  # a TimeoutError is an OSError: this one goes first
             log.warning("speech model: couldn't download %s (%s)", name, type(e).__name__)
@@ -147,30 +177,17 @@ class SpeechFiles:
         except (OSError, UnsafePathError) as e:
             log.warning("speech model: couldn't store %s (%s)", name, type(e).__name__)
             raise SpeechError(UNWRITABLE) from None
-        finally:
-            with contextlib.suppress(OSError):
-                await asyncio.to_thread(part.unlink, True)
 
-    async def _fetch(self, name: str, size: int, part: Path) -> str:
-        """Write the file to ``part`` and answer its sha256. Never more than one chunk past ``size``: an
-        answer that goes on is cut there, and its hash can't match."""
-        digest, got = hashlib.sha256(), 0
+    async def _fetch(self, name: str, size: int) -> bytearray:
+        """The file, never more than one chunk past ``size``: an answer that goes on is cut there, and its
+        hash can't match."""
+        data = bytearray()
         wait = httpx.Timeout(30.0, connect=10.0)
         client = httpx.AsyncClient(follow_redirects=True, timeout=wait, transport=self._transport)
         async with client, client.stream("GET", SOURCE + name) as answer:
             answer.raise_for_status()
-            f = await asyncio.to_thread(part.open, "wb")
-            try:
-                async for chunk in answer.aiter_bytes(CHUNK):
-                    digest.update(chunk)
-                    await asyncio.to_thread(f.write, chunk)
-                    got += len(chunk)
-                    if got > size:
-                        break
-            finally:
-                await asyncio.to_thread(f.close)
-        return digest.hexdigest()
-
-    def _make_folder(self, parent: Path) -> None:
-        ensure_private_dir(self.folder.parent)
-        parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            async for chunk in answer.aiter_bytes(CHUNK):
+                data += chunk
+                if len(data) > size:
+                    break
+        return data

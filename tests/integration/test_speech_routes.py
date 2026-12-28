@@ -123,6 +123,7 @@ def test_a_server_with_no_way_out_says_so(broker: InProcBroker, web: httpx.Clien
     assert r.status_code == 503 and r.json() == {"error": "speech_model", "message": UNREACHABLE}
 
 
+@pytest.mark.sqlite_only("a backup archives SQLite's file (§57); a Postgres store refuses one")
 def test_a_backup_leaves_the_model_out(
     broker: InProcBroker, web: httpx.Client, asked: list[httpx.Request], tmp_path: Path
 ) -> None:
