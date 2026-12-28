@@ -145,7 +145,7 @@ def test_attach_and_drop_post_a_card_that_downloads(ui: UI, hosted: tuple[InProc
     phone = open_room(ui, hosted, **PHONE)
     expect(phone.locator("#log .md-artifact").first).to_be_visible()
     expect(phone.locator("#attach-btn")).to_be_visible()
-    expect(phone.locator("#mention-btn")).to_be_hidden()
+    expect(phone.locator("#mention-btn")).to_be_visible()  # the box is as wide as the phone (#1263)
     no_horizontal_scroll(phone)
 
     open_files_settings(page)

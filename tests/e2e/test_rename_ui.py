@@ -91,7 +91,7 @@ def test_room_title_renames_with_keyboard_and_keeps_focus(
     assert page.evaluate("location.hash") == new
     # the composer names the room it posts to: it kept the old name until the page was reloaded
     expect(page.locator("#input")).to_have_attribute(
-        "placeholder", re.compile("^Message " + re.escape(new) + " ")
+        "placeholder", re.compile("^Message " + re.escape(new) + "( |$)")
     )
     final = new + "-cmd"
     page.fill("#input", "/rename " + final)
@@ -99,7 +99,7 @@ def test_room_title_renames_with_keyboard_and_keeps_focus(
     expect(title).to_have_text(final[1:])
     assert page.evaluate("location.hash") == final
     expect(page.locator("#input")).to_have_attribute(
-        "placeholder", re.compile("^Message " + re.escape(final) + " ")
+        "placeholder", re.compile("^Message " + re.escape(final) + "( |$)")
     )
 
 

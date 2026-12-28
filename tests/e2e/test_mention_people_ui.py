@@ -189,9 +189,8 @@ def test_the_popover_lists_people_and_picking_one_mentions_them_without_waking_a
     expect(mentions.locator(".pal-head strong")).to_have_text(["Agents in #build", "People in #build"])
     bob = mentions.locator("#men-bob")
     expect(bob.locator(".avatar.human")).to_have_count(1)
-    expect(bob.locator(".tier")).to_have_count(0)  # an agent has its tier chip; nothing wakes a person
     expect(bob.locator(".m-status")).to_have_text("Offline · Person")
-    expect(mentions.locator("#men-helper-bob .tier")).to_have_count(1)
+    expect(mentions.locator(".tier")).to_have_count(0)  # no row says how an agent is woken (#1262)
 
     # bob opens his page: the open popover follows, without a keystroke
     bob_page = page_for(ui, hosted, hosted.bob)

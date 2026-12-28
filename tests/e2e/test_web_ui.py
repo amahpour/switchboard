@@ -2176,6 +2176,106 @@ def test_a_long_mention_popover_scrolls_and_keeps_every_row_whole(ui: UI, phone:
     assert [r["id"] for r in look["rows"] if r["text"] > r["bottom"] + 0.5] == [], look
 
 
+REAL_KINDS = ("claude", "codex", "opencode", "cursor", "devin", "grok", "antigravity", "cloud")
+
+
+@pytest.mark.parametrize("size", ["desktop", "phone", "small-phone"])
+def test_every_agents_name_is_whole_in_the_mention_list_and_in_members(ui: UI, size: str) -> None:
+    """#1262: with one agent of every kind, carrying what its adapter really says about how it is woken, each
+    name in the @ list and in Members is on one line with nothing painted over it. Fails if the wake's words
+    come back beside the name (a real one can pass 100 characters, and left the name a letter a line), or if
+    the "?" of an unknown approval mode is painted on its whole 44 px target, over the end of the name."""
+    room = f"e2e-real-kinds-{size}"
+    ui.world.create_room(f"#{room}")
+    ui.world.add_agents(f"#{room}", tuple(f"{k}-reviewer" for k in REAL_KINDS))
+    for k in REAL_KINDS:
+        ui.world.set_member_harness(f"#{room}", f"{k}-reviewer", k, tier=True)
+    options: dict[str, Any] = {} if size == "desktop" else dict(PHONE)
+    if size == "small-phone":
+        options["viewport"] = {"width": 320, "height": 640}
+    page = ui.open(room=room, **options)
+    names = """selector => [...document.querySelectorAll(selector)].map(row => {
+      const name = row.querySelector('.m-name');
+      const text = document.createRange();
+      text.selectNodeContents(name);
+      const flag = row.querySelector('.flag-unknown');
+      const style = getComputedStyle(flag);
+      // the painted part of the flag: its content box when the background is clipped to it, else all of it
+      const inset = style.backgroundClip === 'content-box' ? parseFloat(style.paddingLeft) : 0;
+      return {
+        name: name.textContent,
+        lines: new Set([...text.getClientRects()].map(r => Math.round(r.top))).size,
+        covered: text.getBoundingClientRect().right > flag.getBoundingClientRect().left + inset + 0.5,
+      };
+    })"""
+    want = {f"{k}-reviewer" for k in REAL_KINDS}
+
+    page.locator("#input").focus()
+    page.keyboard.type("@reviewer")
+    expect(page.locator("#mentions [role=option]")).to_have_count(len(REAL_KINDS))
+    rows = page.evaluate(names, "#mentions [role=option]")
+    assert {r["name"] for r in rows} == want
+    assert [r for r in rows if r["lines"] != 1 or r["covered"]] == []
+    page.locator("#input").fill("")
+
+    if size != "desktop":
+        page.click("#buddy-toggle")
+    expect(page.locator("#buddy-list .member")).to_have_count(len(REAL_KINDS))
+    rows = page.evaluate(names, "#buddy-list .member")
+    assert {r["name"] for r in rows} == want
+    assert [r for r in rows if r["lines"] != 1 or r["covered"]] == []
+
+
+@pytest.mark.parametrize("width", [320, 393])
+def test_the_message_box_is_as_wide_as_a_phone_with_its_buttons_inside(ui: UI, width: int) -> None:
+    """#1263: on a phone the words have the whole width of the box and the buttons sit under them, inside it:
+    attach, @, /, Talk and Send, each at least 44 px. The empty box and the box with one letter in it are the
+    same height. Fails if the buttons are back beside the words (with Talk's they left 57% of the screen), if
+    one is missing or squeezed, or if the hint wraps again and the box jumps at the first letter."""
+    page = ui.open(
+        viewport={"width": width, "height": 640}, device_scale_factor=2, is_mobile=True, has_touch=True
+    )
+    expect(page.locator("#talk-btn")).to_be_visible()
+    look = """() => {
+      const r = s => document.querySelector(s).getBoundingClientRect().toJSON();
+      return {box: r('.composer-box'), input: r('#input'),
+              buttons: ['#attach-btn', '#mention-btn', '#cmd-btn', '#talk-btn', '#send'].map(r)};
+    }"""
+    empty = page.evaluate(look)
+    assert empty["box"]["width"] >= width - 24 and empty["input"]["width"] >= empty["box"]["width"] - 4, empty
+    for b in empty["buttons"]:
+        assert b["width"] >= 44 and b["height"] >= 44, empty
+        assert b["top"] >= empty["input"]["bottom"] - 0.5 and b["bottom"] <= empty["box"]["bottom"], empty
+        assert empty["box"]["left"] <= b["left"] and b["right"] <= empty["box"]["right"], empty
+    gaps = zip(empty["buttons"], empty["buttons"][1:], strict=False)
+    assert all(a["right"] <= b["left"] + 0.5 for a, b in gaps), empty
+    page.locator("#input").fill("a")
+    assert page.evaluate(look)["box"]["height"] == empty["box"]["height"]
+
+    page.locator("#input").fill("")
+    page.locator("#mention-btn").tap()  # what a phone hid: it opens the list as the desktop's does
+    expect(page.locator("#mentions [role=option]").first).to_be_visible()
+
+
+def test_turning_a_phone_upright_shortens_the_hint_in_the_message_box(ui: UI) -> None:
+    """#1263: a phone on its side is wider than 760 px and gets the desktop's hint. Turned upright, the box
+    must drop to the short one, and back again. Fails if the hint is written only when a room is drawn: the
+    long one stays, wraps, and the empty box loses a line at the first letter."""
+    page = ui.open(
+        viewport={"width": 844, "height": 390}, device_scale_factor=2, is_mobile=True, has_touch=True
+    )
+    box = page.locator("#input")
+    expect(box).to_have_attribute("placeholder", re.compile("^Message #.* — @ mentions, / commands$"))
+    page.set_viewport_size({"width": 390, "height": 844})
+    expect(box).to_have_attribute("placeholder", re.compile("^Message #[^ ]+$"))
+    height = "() => document.querySelector('.composer-box').getBoundingClientRect().height"
+    empty = page.evaluate(height)
+    box.fill("a")
+    assert page.evaluate(height) == empty
+    page.set_viewport_size({"width": 844, "height": 390})
+    expect(box).to_have_attribute("placeholder", re.compile("commands$"))
+
+
 def _walk_popover(page: Page, selector: str) -> None:
     """Check every selection, including both wraps. A row too tall to fit must start in view."""
     options = page.locator(f"{selector} [role=option]")

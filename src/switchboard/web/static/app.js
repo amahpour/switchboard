@@ -1659,10 +1659,11 @@
     syncCallCards(r);
   }
 
-  // The composer names the room it posts to; a rename changes that name under an open room (#316).
+  // The composer names the room it posts to; a rename changes that name under an open room (#316). On a phone
+  // that is all it says: with the hint it wrapped, and the empty box lost a line at the first letter.
   function composerPlaceholder() {
     $('input').placeholder = state.rooms.size === 0 ? 'Create a room first.'
-      : 'Message ' + (state.active || '') + ' — @ mentions, / commands';
+      : 'Message ' + (state.active || '') + (phone() ? '' : ' — @ mentions, / commands');
   }
 
   // Send is on only while there is something to send: with an empty box, or only spaces, a click did nothing
@@ -4305,7 +4306,7 @@
         main.append(nl);
         if (m.approval_mode === 'bypass') main.append(el('span', 'm-warn', 'Approvals off: acts without asking'));
         if (m.parked) main.append(el('span', 'm-warn', 'Parked — needs a poke'));
-        o.append(withDot(avatar(avatarOf(m), 'agent', m.name), m), main, tierChip(m));
+        o.append(withDot(avatar(avatarOf(m), 'agent', m.name), m), main);
         if (i === p.sel) selected = o;
         bindOption(o, i);
         box.append(o);
@@ -10608,11 +10609,12 @@
       renderInspector();
     });
     if (typeof window.addEventListener === 'function') window.addEventListener('resize', setOverlay);
-    // the line under the room's name is shorter on a phone: redraw it when the window crosses 760 px
+    // the line under the room's name and the message box's hint are shorter on a phone: redraw both when the
+    // window crosses 760 px, as turning a phone does
     let wasPhone = phone();
     if (typeof window.addEventListener === 'function') {
       window.addEventListener('resize', function () {
-        if (phone() !== wasPhone) { wasPhone = phone(); updateTitle(); }
+        if (phone() !== wasPhone) { wasPhone = phone(); updateTitle(); composerPlaceholder(); }
       });
     }
     // the divider's limits follow the window (#343)
