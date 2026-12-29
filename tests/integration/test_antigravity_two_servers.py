@@ -266,9 +266,15 @@ def test_a_server_that_missed_the_turns_start_is_told_until_it_answers(
     message would be lost. Fails if the start is told once and forgotten."""
     a, b = stubs
     a.replies = [(CONTINUE, None)]
-    b.hold = True
-    json.loads(agy.run(agy.payload("Stop.json")))
-    sent(a), sent(b)
+    a.hold = b.hold = True
+    proc = agy.popen(agy.payload("Stop.json"), **FAST)
+    # the hook ends at the first message, with its request to the other server sent, half sent or not begun
+    wait_for(lambda: a.count() == 1 and b.count() == 1, 20, what="both held Stops")
+    a.release.set()
+    out, err = proc.communicate(timeout=20)
+    assert proc.returncode == 0, err
+    assert json.loads(out)["reason"] == FIRST_SAYS + CONTINUE["reason"]
+    assert sent(a) == sent(b) == [("Stop", None)]
     b.redirect = "http://127.0.0.1:9/"  # any answer but a 200 is a report that wasn't taken
     agy.run(agy.payload(first))
     agy.run(tool_call(agy, "call_mcp_tool", {"ServerName": SECOND, "ToolName": "read"}))
