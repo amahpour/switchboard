@@ -785,6 +785,49 @@ def test_codexs_plugin_moves_when_there_is_something_new_in_it(
     assert ship(repo, tmp_path) == {"claude": "v0.4.3", "codex": "v0.4.2"}
 
 
+@pytest.mark.parametrize(
+    ("path", "after", "line"),
+    [
+        (
+            "plugins/codex/.codex-plugin/plugin.json",
+            '"x 1.0.0',
+            " git+https://github.com/amahpour/switchboard@v0.2.{}",
+        ),
+        (
+            "plugins/codex/meeting/compose.yaml",
+            "switchboard:0.4.0}\n",
+            '    x-note: {{"version": "0.2.{}"}}\n',
+        ),
+    ],
+)
+def test_a_number_that_a_release_does_not_write_is_a_change(
+    tmp_path: Path, path: str, after: str, line: str
+) -> None:
+    """A release writes the version into the manifest and the image's tag into the Compose file, and never the
+    other way round, so a tag that changes in the manifest, or a version in the Compose file, is somebody's
+    edit. Fails if both files are compared with both kinds of number taken out."""
+    repo = make_repo(tmp_path)
+    file = repo / path
+    text = file.read_text()
+    file.write_text(text.replace(after, after + line.format(0)))
+    git(repo, "commit", "-qam", "fix: name a number (#30)")
+    assert ship(repo, tmp_path)["codex"] == "v0.4.1"
+    file.write_text(file.read_text().replace("0.2.0", "0.2.1"))
+    git(repo, "commit", "-qam", "fix: another number (#31)")
+    assert ship(repo, tmp_path)["codex"] == "v0.4.2"
+
+
+def test_a_release_stops_when_codexs_tag_is_not_here(tmp_path: Path) -> None:
+    """With nothing to compare with, the script can't say whether Codex's plugin is new. Fails if it guesses,
+    or stops without naming the tag."""
+    repo = make_repo(tmp_path)
+    market = repo / CODEX_MARKET
+    market.write_text(market.read_text().replace("v0.4.0", "v0.3.9"))
+    git(repo, "commit", "-qam", "fix: a tag nobody made")
+    with pytest.raises(SystemExit, match=r"names v0\.3\.9, which is not a tag here"):
+        rel.release(repo, tmp_path / "notes.md", "2026-12-29")
+
+
 def test_a_major_release_moves_codexs_plugin_with_nothing_changed_in_it(tmp_path: Path) -> None:
     """A plugin works with servers of its own major version only (#850), so a plugin left on the old major
     would warn in every session. Fails if a major release leaves it there."""

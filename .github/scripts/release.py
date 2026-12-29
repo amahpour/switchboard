@@ -102,8 +102,6 @@ PLUGIN_MANIFESTS = {
 PLUGIN_VERSION_RE = re.compile(r'("version"\s*:\s*")(\d+)\.(\d+)\.(\d+)(")')
 # what a Codex user gets from the plugin: its files, and the meeting code its relay's image runs (§54)
 CODEX_PLUGIN_PARTS = ("plugins/codex", "src/switchboard/meeting")
-# the two of those files that every release rewrites: the version in one, the image's tag in the other
-CODEX_STAMPED = (PLUGIN_MANIFESTS["plugins/codex"], "plugins/codex/meeting/compose.yaml")
 # with the notes files, all a release PR changes
 RELEASE_FILES = (
     *VERSION_FILES,
@@ -287,11 +285,6 @@ def stamp_plugin(text: str, version: str, where: str = "a plugin manifest") -> s
     return stamped
 
 
-def unstamped(text: str) -> str:
-    """A file of a plugin without what a release writes into it: the manifest's version, the image's tag."""
-    return update_pins(PLUGIN_VERSION_RE.sub(r"\g<1>0.0.0\g<5>", text, count=1), "0.0.0")
-
-
 def pin_chart(text: str, version: str, where: str = CHART_FILE) -> str:
     """A chart file with its `appVersion` set to the release (#608). The chart installs the image of its
     appVersion unless told otherwise, so one left on the last release would deploy the last release from the
@@ -373,13 +366,20 @@ def codex_plugin_is_new(root: Path, pinned: str, version: str) -> bool:
     if version.split(".")[0] != pinned.split(".")[0]:
         return True
     tag = f"v{pinned}"
+    if not git("tag", "--list", tag, root=root).strip():
+        raise SystemExit(f"{CODEX_MARKETPLACE} names {tag}, which is not a tag here: git fetch --tags")
+    # the two files of the plugin that a release writes, each with how it does
+    stamps = {
+        PLUGIN_MANIFESTS["plugins/codex"]: stamp_plugin,
+        "plugins/codex/meeting/compose.yaml": update_pins,
+    }
     changed = git("diff", "--name-status", "--no-renames", tag, "HEAD", "--", *CODEX_PLUGIN_PARTS, root=root)
     for line in changed.splitlines():
         status, path = line.split("\t", 1)
-        if status != "M" or path not in CODEX_STAMPED:
+        if status != "M" or path not in stamps:
             return True
-        old, new = (git("show", f"{at}:{path}", root=root) for at in (tag, "HEAD"))
-        if unstamped(old) != unstamped(new):
+        old, new = (stamps[path](git("show", f"{at}:{path}", root=root), version) for at in (tag, "HEAD"))
+        if old != new:
             return True
     return False
 
