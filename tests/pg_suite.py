@@ -28,6 +28,11 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+try:
+    import store_view
+except ImportError:  # imported as tests.pg_suite, from the repository's root (scripts/bench_broker.py)
+    from tests import store_view
+
 STORE_ENV = "SWITCHBOARD_TEST_STORE"
 ON = os.environ.get(STORE_ENV, "").strip().lower() == "postgres"
 SCHEMA_PREFIX = "sbh_"
@@ -73,12 +78,13 @@ def start(base_url: str) -> None:
 
     store_open.open_store = open_store  # type: ignore[assignment]
 
-    # A test that reads its broker's store from its own thread (``broker.state.store.get_room(...)``, about
-    # seventy of them) shares the broker's one connection across two threads. SQLite's connection takes that;
-    # a SQLAlchemy connection does not (a second thread's statement lands inside the loop's transaction, or
-    # finds its marker). So here each statement and each whole transaction holds a lock of its connection's:
-    # the test thread waits for the loop's transaction to end. The broker itself never does this (its store
-    # is the loop's alone, and a worker thread has a connection of its own, ``Opened.reader``).
+    # One connection takes one thread: a second thread's statement lands inside the loop's transaction, or
+    # finds its marker, and on SQLite one thread's read can take the other's row (#1274). A test's calls on a
+    # running broker's ``state.store`` run on its loop (``store_view.py``, #1275). What reaches the
+    # connection from another thread anyway (``state.store.sql`` itself, a store a test took from
+    # ``state.service``) still needs a lock here: each statement and each whole transaction holds its
+    # connection's, so that thread waits for the loop's transaction to end. The broker itself never does this
+    # (its store is the loop's alone, and a worker thread has a connection of its own, ``Opened.reader``).
     from contextlib import contextmanager as _cm
 
     real_init = store_engine.PostgresStatements.__init__
@@ -232,9 +238,10 @@ def _qmarks(sql: str) -> str:
 
 
 class _Cursor:
-    def __init__(self, rows: list[Any], rowcount: int):
+    def __init__(self, rows: list[Any], rowcount: int, lastrowid: int | None = None):
         self._rows = rows
         self.rowcount = rowcount
+        self.lastrowid = lastrowid
 
     def fetchone(self) -> Any:
         return self._rows.pop(0) if self._rows else None
@@ -343,12 +350,43 @@ class _OnStore:
         pass
 
 
+class _OnLoop:
+    """Raw SQL on a running broker's SQLite connection, asked for from another thread than its loop: each
+    statement runs on the loop, and its rows are read there before the cursor comes back (#1275)."""
+
+    def __init__(self, con: Any, on: store_view.Loop):
+        self._con = con
+        self._on = on
+
+    def execute(self, sql: str, params: Any = ()) -> Any:
+        if not self._on.elsewhere():
+            return self._con.execute(sql, params)
+
+        def run() -> _Cursor:
+            cur = self._con.execute(sql, params)
+            return _Cursor(cur.fetchall(), cur.rowcount, cur.lastrowid)
+
+        return self._on.run(run)
+
+    def executemany(self, sql: str, rows: Any) -> None:
+        rows = list(rows)
+        self._on.run(lambda: self._con.executemany(sql, rows))
+
+    def commit(self) -> None:
+        self._on.run(self._con.commit)
+
+    def close(self) -> None:
+        pass
+
+
 def raw(store: Any) -> Any:
-    """Raw SQL on a running broker's own store: SQLite's connection itself (``Store.con``); on Postgres the
-    store's own connection when called on the thread that opened it (the broker's loop, through ``on_loop``),
-    else a second connection to the same database (a read from the test's own thread)."""
+    """Raw SQL on a running broker's own store: SQLite's connection itself (``Store.con``), and from another
+    thread than the broker's loop, run on the loop; on Postgres the store's own connection when called on the
+    thread that opened it (the broker's loop, through ``on_loop``), else a second connection to the same
+    database (a read from the test's own thread)."""
+    store, on = store_view.parts(store)
     if store.backend == "sqlite":
-        return store.con
+        return _OnLoop(store.con, on) if on is not None and on.elsewhere() else store.con
     if getattr(store, "_pg_suite_thread", None) == threading.get_ident():
         return _OnStore(store)
     return RawPostgres(store.sql.engine, own=False)
