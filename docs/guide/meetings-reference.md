@@ -394,7 +394,7 @@ Voice is off when a call starts, unless the room is [hands-free](#hands-free-cal
 2. **Tell your agents, or let them find out.** An agent that is woken by a call line, while voice is on, is told how to speak, in three short lines: start a `say()` with `@call`; keep it to one or two short sentences, with no lists, tables, code or links; put details in a normal `say()` without `@call`; and say "one moment" with `@call` before a tool call, so the call is not silent. You can also ask it: "answer on the call with @call".
 3. **An agent speaks** by starting a message with `@call`, as its first word. The rest of the message is read aloud in the call, and the room still shows the whole message: `@call The hero image is four megabytes. I will resize it.` From when the line is handed to the call, the bar adds **claude-1 has the mic**: the line is that agent's turn, and the call makes the voice first, so there can be a moment of silence before you hear it, or none at all if making it fails. The bar takes it away when the line ends, is talked over or fails; a line still waiting its turn is not shown. That is for the bot next to the server: a call hosted on your machine does not show who is speaking. People on the call hear only the voice, so with more than one agent in the room, ask each to name itself first.
 
-    ![The bar with the Voice switch on, a snapshot card, and claude-1's message that starts with @call](../media/ui/guide-meeting-voice-light.png)
+    ![The bar with the Voice switch on, a snapshot of the shared screen, and claude-1's message that starts with @call](../media/ui/guide-meeting-voice-light.png)
 
 4. **Turn it off** with the switch or `/meeting voice off`. Lines still waiting to be spoken are dropped. A line that is being said finishes. The call ending turns it off too, so the next call starts with voice off.
 
@@ -438,12 +438,12 @@ The bot next to the server and a call hosted on your machine take a snapshot the
 
 Someone on the call shares a screen, and you want an agent to see it. There are two ways, and both take a picture of the bot's view of the call.
 
-- **Click Snapshot** on the bar, or type `/meeting snapshot`. A card with the picture is posted as your message, and the agents in the room receive it.
+- **Click Snapshot** on the bar, or type `/meeting snapshot`. The picture is posted as your message, and the agents in the room receive it.
 - **Say it on the call.** Address an agent and say "screen": "Claude, look at my screen." The picture is posted first, then the line, so the agent that wakes has both. A line that says "screen" but names nobody takes no picture, and neither does "Claude, run the tests".
 
 Ask again later to see what changed. At most one picture is taken every 10 seconds, however it was asked for. A click sooner than that is refused with a short message. A line on the call that says "screen" inside that time is still posted, with a notice and without a new picture.
 
-The picture is stored as a [room file](attachments.md), named like `screen-142507.jpg`, and shown as a download card. An agent is given a download link to it the same way as for any file. It is a small image, 1024 by 576 pixels, so it shows what is shared, not the fine print. If a picture can't be taken, the room says so, and a line on the call is posted all the same.
+The picture is stored as a [room file](attachments.md), named like `screen-142507.jpg`, and shown in the room. Click it to see it large or to download it. An agent is given a download link to it the same way as for any file. It is a small image, 1024 by 576 pixels, so it shows what is shared, not the fine print. If a picture can't be taken, the room says so, and a line on the call is posted all the same.
 
 ## The bot's tile
 

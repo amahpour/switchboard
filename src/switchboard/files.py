@@ -49,6 +49,7 @@ DOWNLOAD_ADVICE = " A tool that can reach the download link in read() can still 
 NAME_MAX = 200
 WHERE_MAX = 2048
 SIZE_MAX = 32
+MESSAGE_FILES_MAX = 10  # in one message from the page (app.js, HELD_MAX)
 FILE_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 FILE_REF_RE = re.compile(r"^switchboard:file/([0-9a-f]{32})$")
 SIZE_RE = re.compile(r"^[0-9][0-9.,]*(?: ?[A-Za-z]{1,12})?$")

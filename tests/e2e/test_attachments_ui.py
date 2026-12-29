@@ -1,22 +1,27 @@
 """Attaching a file, and how long files are kept (issue #544, DESIGN.md §53).
 
-The attach button and a drop post a card whose link downloads. An admin can shorten
+A picked, dropped or pasted file waits in the message box until Send (#1266). A picture is drawn, there and
+in the room; any other file is a card whose link downloads. An admin can shorten
 retention and is warned first. Someone who is not an admin does not see that group.
 Light, dark and a phone width. Marker ``e2e``.
 """
 
 from __future__ import annotations
 
+import base64
 import re
 import shutil
+import struct
+import zlib
 from collections.abc import Iterator
 from typing import Any
 
 import httpx
 import pytest
 from conftest import InProcBroker, make_tmp_home, sanitize_env
-from playwright.sync_api import Browser, Page, Request, expect
+from playwright.sync_api import Browser, Locator, Page, Request, expect
 from test_web_ui import PHASE_REPORTS, PHONE, UI, no_horizontal_scroll, rgb
+from ui_world import wait_js
 
 from switchboard.broker.auth import WebOrigin
 
@@ -92,6 +97,30 @@ def open_files_settings(page: Page) -> None:
     expect(page.locator("#settings-files-days")).to_be_visible()
 
 
+def png(width: int, height: int, color: tuple[int, int, int] = (200, 30, 60)) -> bytes:
+    """A real picture of one colour, so a test can ask the canvas what was drawn."""
+
+    def chunk(kind: bytes, body: bytes) -> bytes:
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+
+    head = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    rows = (b"\x00" + bytes(color) * width) * height
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", head)
+        + chunk(b"IDAT", zlib.compress(rows))
+        + chunk(b"IEND", b"")
+    )
+
+
+def pixel(canvas: Any) -> list[int]:
+    """The colour in the middle of a canvas."""
+    got: list[int] = canvas.evaluate(
+        "c => [...c.getContext('2d').getImageData(c.width >> 1, c.height >> 1, 1, 1).data].slice(0, 3)"
+    )
+    return got
+
+
 def test_attach_and_drop_post_a_card_that_downloads(ui: UI, hosted: tuple[InProcBroker, str]) -> None:
     """The button and a drop each post a card. Its link downloads the bytes, as an attachment.
     The card uses the theme's pre-bg in light and in dark, and it fits a phone. Fails if the
@@ -104,6 +133,9 @@ def test_attach_and_drop_post_a_card_that_downloads(ui: UI, hosted: tuple[InProc
     page.locator("#attach-file").set_input_files(
         {"name": "notes.txt", "mimeType": "text/plain", "buffer": b"hello from the page"}
     )
+    expect(page.locator("#held .held-name")).to_have_text("notes.txt")
+    expect(page.locator("#held .held-size")).to_have_text("19 bytes")
+    page.click("#send")
     card = page.locator("#log .md-artifact").first
     expect(card).to_be_visible()
     expect(card.locator(".md-artifact-name")).to_have_text("notes.txt")
@@ -131,6 +163,7 @@ def test_attach_and_drop_post_a_card_that_downloads(ui: UI, hosted: tuple[InProc
             new DragEvent('drop', {bubbles: true, cancelable: true, dataTransfer: dt}));
         }"""
     )
+    page.click("#send")
     expect(page.locator("#log .md-artifact")).to_have_count(2)
     expect(page.locator("#log .md-artifact").nth(1).locator(".md-artifact-name")).to_have_text("dropped.txt")
 
@@ -161,12 +194,20 @@ def test_attach_and_drop_post_a_card_that_downloads(ui: UI, hosted: tuple[InProc
 
 PASTE = """([parts, text]) => {
   const dt = new DataTransfer();
-  for (const [name, type, body] of parts) dt.items.add(new File([body], name, {type}));
+  for (const [name, type, b64] of parts) {
+    dt.items.add(new File([Uint8Array.from(atob(b64), c => c.charCodeAt(0))], name, {type}));
+  }
   if (text) dt.setData('text/plain', text);
   const ev = new ClipboardEvent('paste', {bubbles: true, cancelable: true, clipboardData: dt});
   document.querySelector('#input').dispatchEvent(ev);
   return ev.defaultPrevented;
 }"""
+
+
+def paste(page: Page, name: str, kind: str, body: bytes, text: str = "") -> bool:
+    """Paste one file; whether the page took it."""
+    got: bool = page.evaluate(PASTE, [[[name, kind, base64.b64encode(body).decode()]], text])
+    return got
 
 
 def _uploads(page: Page) -> list[str]:
@@ -183,6 +224,14 @@ def _uploads(page: Page) -> list[str]:
     return seen
 
 
+def _send(page: Page) -> Locator:
+    """Press Send, and the row of the message it made. By its id: the room's history is still loading while
+    the page is new, and a file only named .png turns into a card late, so a count or "the last" moves."""
+    with page.expect_response(re.compile(r"/say$")) as said:
+        page.click("#send")
+    return page.locator(f'#log .line.k-chat[data-id="{said.value.json()["id"]}"]')
+
+
 def _send_marker(page: Page, text: str) -> None:
     """Send a message and wait for it in the room (what `_uploads` needs after a paste)."""
     page.fill("#input", text)
@@ -190,38 +239,508 @@ def _send_marker(page: Page, text: str) -> None:
     expect(page.locator("#log")).to_contain_text(text)
 
 
-def test_pasted_picture_posts_a_card_and_keeps_the_draft(ui: UI, hosted: tuple[InProcBroker, str]) -> None:
-    """Pasting a PNG uploads it like the paperclip: one card named pasted-<date>-<time>.png whose
-    link downloads the same bytes, and the draft in the box is neither changed nor sent. Fails
-    if the page ignores the paste (no card), keeps the browser's image.png, or sends the draft."""
+def test_a_pasted_picture_is_seen_first_and_goes_with_the_words(
+    ui: UI, hosted: tuple[InProcBroker, str]
+) -> None:
+    """Pasting a picture shows it in the message box and sends nothing. Enter sends the words and the picture
+    as one message, and the room draws the picture, with no file name, size or checksum. The bytes are the
+    ones pasted. Fails if the paste uploads at once, if the two go apart, or if the room shows the card."""
     b, _cookie = hosted
     page = open_room(ui, hosted)
-    before = page.locator("#log .md-artifact").count()
-    page.fill("#input", "my draft")
-    png = "\u0089PNG pasted bytes"
-    assert page.evaluate(PASTE, [[["image.png", "image/png", png]], ""]) is True
-    cards = page.locator("#log .md-artifact")
-    expect(cards).to_have_count(before + 1)
-    card = cards.nth(before)
-    expect(card.locator(".md-artifact-name")).to_have_text(re.compile(r"^pasted-\d{4}-\d\d-\d\d-\d{6}\.png$"))
-    href = card.locator("a.md-file").get_attribute("href")
-    assert href
-    got = page.request.get(b.state.web_origin.origin + href)
-    assert got.ok and got.body() == png.encode()
-    expect(page.locator("#input")).to_have_value("my draft")
-    expect(page.locator("#log")).not_to_contain_text("my draft")
+    row = page.locator("#log .line.k-chat", has_text="what is wrong here?")
+    uploads = _uploads(page)
+    shot = png(300, 200)
+    page.fill("#input", "what is wrong here?")
+    assert paste(page, "image.png", "image/png", shot) is True
+    waiting = page.locator("#held .picture-open canvas")
+    expect(waiting).to_be_visible()
+    assert pixel(waiting) == [200, 30, 60]
+    expect(page.locator("#input")).to_have_value("what is wrong here?")
+    expect(page.locator("#input")).to_be_focused()
+    assert uploads == [] and row.count() == 0
+
+    page.press("#input", "Enter")
+    drawn = row.locator(".picture.drawn canvas")
+    expect(drawn).to_be_visible()
+    assert pixel(drawn) == [200, 30, 60]
+    expect(row).not_to_contain_text("pasted-")
+    expect(row).not_to_contain_text("sha256")
+    expect(page.locator("#held")).to_be_hidden()
+    expect(page.locator("#input")).to_have_value("")
+    expect(page.locator("#send")).to_be_disabled()
+    assert len(uploads) == 1
+
+    row.locator(".picture-open").click()
+    view = page.locator(".picture-view")
+    name = view.locator(".picture-name")
+    expect(name).to_have_text(re.compile(r"^pasted-\d{4}-\d\d-\d\d-\d{6}\.png$"))
+    expect(view.locator("canvas")).to_be_visible()
+    assert pixel(view.locator("canvas")) == [200, 30, 60]
+    href = view.locator("a.md-file").get_attribute("href")
+    assert href and page.request.get(b.state.web_origin.origin + href).body() == shot
+    page.keyboard.press("Escape")
+    expect(view).to_have_count(0)
+    expect(row.locator(".picture-open")).to_be_focused()
+
+
+def test_a_waiting_file_can_be_taken_out(ui: UI, hosted: tuple[InProcBroker, str]) -> None:
+    """Each waiting file has its own Remove, the last one turns Send off again, and a removed file never goes
+    up. A file needs no words. Fails if Remove takes the wrong one, or Send stays dead with only a file."""
+    page = open_room(ui, hosted)
+    uploads = _uploads(page)
+    expect(page.locator("#send")).to_be_disabled()
+    assert paste(page, "red.png", "image/png", png(40, 40))
+    assert paste(page, "blue.png", "image/png", png(40, 40, (10, 20, 220)))
+    items = page.locator("#held .held-item")
+    expect(items.locator("canvas")).to_have_count(2)
+    page.get_by_role("button", name="Remove red.png").click()
+    expect(items).to_have_count(1)
+    assert pixel(items.locator("canvas")) == [10, 20, 220]
+    expect(page.locator("#input")).to_be_focused()
+    expect(page.locator("#send")).to_be_enabled()
+    page.get_by_role("button", name="Remove blue.png").click()
+    expect(page.locator("#held")).to_be_hidden()
+    expect(page.locator("#send")).to_be_disabled()
+
+    assert paste(page, "green.png", "image/png", png(40, 40, (20, 160, 40)))
+    drawn = _send(page).locator(".picture.drawn canvas")
+    expect(drawn).to_be_visible()
+    assert pixel(drawn) == [20, 160, 40]
+    assert len(uploads) == 1
+
+
+def test_a_send_that_fails_gives_back_the_words_and_the_files(
+    ui: UI, hosted: tuple[InProcBroker, str]
+) -> None:
+    """The broker refuses the message after the picture went up: both are back in the box, and Send again uses
+    the same upload. Fails if the picture is lost, or is uploaded twice."""
+    page = open_room(ui, hosted)
+    uploads = _uploads(page)
+    # in the page, not on the wire: the browser logs a failed request, and the page is watched for errors
+    page.evaluate(
+        """() => {
+          const real = window.fetch;
+          window.fetch = function (url, init) {
+            if (!String(url).endsWith('/say')) return real.call(window, url, init);
+            window.fetch = real;
+            return Promise.reject(new TypeError('the network went away'));
+          };
+        }"""
+    )
+    page.fill("#input", "try this")
+    assert paste(page, "shot.png", "image/png", png(40, 40))
+    page.press("#input", "Enter")
+    expect(page.locator("#input")).to_have_value("try this")
+    expect(page.locator("#held .held-item:not(.sending)")).to_have_count(1)
+    row = _send(page)
+    expect(row).to_contain_text("try this")
+    expect(row.locator(".picture.drawn")).to_be_visible()
+    expect(page.locator("#held")).to_be_hidden()
+    assert len(uploads) == 1
+
+
+# The page's next answers to a message, in order: 'lost' sends it and loses the reply, 'gone' is the broker's
+# refusal of an upload, 'held' fails once window.fail() is called. In the page, not on the wire: the browser
+# logs a failed request, and the page is watched for errors.
+ANSWERS = """answers => {
+  const real = window.fetch;
+  window.fetch = async function (url, init) {
+    const how = String(url).endsWith('/say') && answers.shift();
+    if (how === 'gone') return new Response(
+      JSON.stringify({ error: 'conflict', message: 'already sent, as message #7' }), { status: 409 });
+    if (how === 'held') await new Promise((_, fail) => {
+      window.fail = () => fail(new TypeError('no network'));
+    });
+    const answer = await real.call(window, url, init);
+    if (how === 'lost') throw new TypeError('the network went away');
+    return answer;
+  };
+}"""
+
+
+def test_a_file_that_was_sent_or_is_gone_can_be_sent_again(ui: UI, hosted: tuple[InProcBroker, str]) -> None:
+    """The message went out and its reply was lost, so the words and the picture are back. Send is refused:
+    the upload is in a message. Nothing goes out twice by itself, and the person is told; the next Send
+    uploads the picture anew. Fails if the page keeps offering the dead upload: every Send would be
+    refused until the file is taken out and picked again."""
+    page = open_room(ui, hosted)
+    uploads = _uploads(page)
+    page.evaluate(ANSWERS, ["lost", "gone"])
+    page.fill("#input", "did this go")
+    assert paste(page, "shot.png", "image/png", png(40, 40))
+    sent = page.locator("#log .line.k-chat", has_text="did this go")
+    page.press("#input", "Enter")
+    expect(page.locator("#input")).to_have_value("did this go")
+    expect(sent).to_have_count(1)
+    page.press("#input", "Enter")
+    expect(page.locator("#log")).to_contain_text("already sent, as message #7")
+    expect(page.locator("#input")).to_have_value("did this go")
+    expect(page.locator("#held .held-item:not(.sending)")).to_have_count(1)
+    expect(sent).to_have_count(1)
+    assert len(uploads) == 1
+    page.press("#input", "Enter")
+    expect(sent).to_have_count(2)
+    expect(sent.last.locator(".picture.drawn")).to_be_visible()
+    assert len(uploads) == 2
+
+
+def test_a_failed_files_words_come_back_above_the_next_draft(
+    ui: UI, hosted: tuple[InProcBroker, str]
+) -> None:
+    """The next message is half written when the picture's send fails. The picture's own words come back with
+    it, above the draft, and typing goes on where it was. Fails if they are dropped: the picture would go
+    out with the next message's words."""
+    page = open_room(ui, hosted)
+    page.evaluate(ANSWERS, ["held"])
+    page.fill("#input", "the old one")
+    assert paste(page, "shot.png", "image/png", png(40, 40))
+    page.press("#input", "Enter")
+    expect(page.locator("#input")).to_have_value("")
+    page.locator("#input").press_sequentially("and now")
+    for _ in "now":
+        page.press("#input", "ArrowLeft")
+    wait_js(page, "() => typeof window.fail === 'function'")
+    page.evaluate("() => window.fail()")
+    expect(page.locator("#input")).to_have_value("the old one\nand now")
+    page.locator("#input").press_sequentially("then ")
+    row = _send(page)
+    expect(row).to_contain_text("and then now")
+    expect(row).to_contain_text("the old one")
+    expect(row.locator(".picture.drawn")).to_be_visible()
+
+
+def _room(hosted: tuple[InProcBroker, str], name: str, *lines: str) -> None:
+    """A room of its own, with these messages in it."""
+    b, cookie = hosted
+    origin = b.state.web_origin.origin
+    headers = {"Origin": origin, "X-Switchboard": "1", "Cookie": f"switchboard_session={cookie}"}
+    with httpx.Client(base_url=origin, headers=headers) as c:
+        assert c.post("/api/rooms", json={"name": "#" + name}).status_code == 200
+        for text in lines:
+            assert c.post(f"/api/rooms/{name}/say", json={"text": text}).status_code == 200
+
+
+def _go(page: Page, name: str) -> None:
+    page.locator(f'#tabs .room[data-room="#{name}"]').click()
+    expect(page.locator("#room-title")).to_have_text(name)
+
+
+def test_a_slow_upload_goes_to_the_room_it_was_sent_in(ui: UI, hosted: tuple[InProcBroker, str]) -> None:
+    """While a picture goes up, the person sends words after it, opens another room and writes there. Each
+    message lands where it was sent, in order. Fails if the room is read when a send's turn comes, which put
+    the words that waited behind the picture in the room on screen."""
+    _room(hosted, "side")
+    page = open_room(ui, hosted)
+    held: list[Any] = []
+    page.route(re.compile(r"/files$"), lambda route: held.append(route))
+    page.fill("#input", "slow one, with a picture")
+    assert paste(page, "shot.png", "image/png", png(40, 40))
+    with page.expect_request(re.compile(r"/files$")):
+        page.press("#input", "Enter")
+    expect(page.locator("#held .held-item.sending .held-drop")).to_be_disabled()
+    page.fill("#input", "right behind it")
+    page.press("#input", "Enter")
+    _go(page, "side")
+    page.fill("#input", "for side")
+    page.press("#input", "Enter")
+    held[0].continue_()
+    expect(page.locator("#log")).to_contain_text("for side")
+    expect(page.locator("#log")).not_to_contain_text("right behind it")
+    expect(page.locator("#held")).to_be_hidden()
+    _go(page, "files")
+    slow = page.locator("#log .line.k-chat", has_text="slow one, with a picture")
+    expect(slow.locator(".picture.drawn")).to_be_visible()
+    expect(page.locator("#log .line.k-chat").last).to_contain_text("right behind it")
+    expect(page.locator("#log")).not_to_contain_text("for side")
+
+
+def test_a_command_leaves_the_waiting_file_for_the_next_message(
+    ui: UI, hosted: tuple[InProcBroker, str]
+) -> None:
+    """A slash command takes no file, so the picture stays in the box. Fails if it is dropped or sent."""
+    page = open_room(ui, hosted)
+    uploads = _uploads(page)
+    assert paste(page, "shot.png", "image/png", png(40, 40))
+    page.fill("#input", "/status")
+    page.press("#input", "Escape")
+    page.press("#input", "Enter")
+    expect(page.locator("#log .line").last).to_contain_text("/status")
+    expect(page.locator("#held .held-item")).to_have_count(1)
+    assert uploads == []
+
+
+def test_ten_files_go_with_one_message(ui: UI, hosted: tuple[InProcBroker, str]) -> None:
+    """Several files can be picked at once, up to the ten the broker takes; the eleventh is refused in words,
+    before anything is sent. Fails if only the first is taken, or the limit is met only at Send."""
+    page = open_room(ui, hosted)
+    page.locator("#attach-file").set_input_files(
+        [{"name": f"{n}.txt", "mimeType": "text/plain", "buffer": b"x"} for n in range(11)]
+    )
+    expect(page.locator("#held .held-item")).to_have_count(10)
+    expect(page.locator("#log")).to_contain_text("A message takes at most 10 files.")
+    expect(_send(page).locator(".md-artifact")).to_have_count(10)
+
+
+def test_jpeg_webp_and_gif_are_drawn_too(ui: UI, hosted: tuple[InProcBroker, str]) -> None:
+    """Real files from the browser's own encoders (and the smallest GIF there is), sent and drawn. Fails if a
+    header is read wrong: the picture would be the card."""
+    page = open_room(ui, hosted)
+    for kind in ("jpeg", "webp"):
+        made = page.evaluate(
+            """async kind => {
+              const c = document.createElement('canvas');
+              c.width = 320; c.height = 160;
+              const ctx = c.getContext('2d');
+              ctx.fillStyle = '#0a6'; ctx.fillRect(0, 0, 320, 160);
+              const blob = await new Promise(done => c.toBlob(done, 'image/' + kind));
+              return [...new Uint8Array(await blob.arrayBuffer())];
+            }""",
+            kind,
+        )
+        assert paste(page, f"shot.{kind}", f"image/{kind}", bytes(made))
+    gif = base64.b64decode("R0lGODlhAQABAPAAAP8AAAAAACH5BAAAAAAALAAAAAABAAEAAAICRAEAOw==")
+    assert paste(page, "dot.gif", "image/gif", gif)
+    expect(page.locator("#held canvas")).to_have_count(3)
+    drawn = _send(page).locator(".picture.drawn canvas")
+    expect(drawn).to_have_count(3)
+    for n in range(2):
+        expect(drawn.nth(n)).to_have_js_property("width", 320)
+        expect(drawn.nth(n)).to_have_js_property("height", 160)
+    assert pixel(drawn.nth(2)) == [255, 0, 0]
+
+
+def test_a_large_picture_is_shrunk_and_its_button_is_no_wider(
+    ui: UI, hosted: tuple[InProcBroker, str]
+) -> None:
+    """A big landscape and a big portrait keep their shape inside 360 by 300 px, and the button that opens
+    each is as wide as the picture. Fails if the button takes the canvas's own width: a grey strip. Two
+    pictures, and a picture and a card, are apart."""
+    page = open_room(ui, hosted)
+    assert paste(page, "wide.png", "image/png", png(1600, 1000))
+    assert paste(page, "tall.png", "image/png", png(500, 1500))
+    page.locator("#attach-file").set_input_files(
+        {"name": "notes.txt", "mimeType": "text/plain", "buffer": b"notes"}
+    )
+    expect(page.locator("#held canvas")).to_have_count(2)
+    expect(page.locator("#held .held-item")).to_have_count(3)
+    row = _send(page)
+    expect(row.locator(".picture.drawn")).to_have_count(2)
+    message_id = row.get_attribute("data-id")
+    shown = wait_js(
+        page,
+        """id => {
+          const all = [...document.querySelectorAll(`#log .line[data-id="${id}"] .picture-open`)];
+          const boxes = all.map(b => [b, b.firstChild].map(e => e.getBoundingClientRect()));
+          return boxes.length === 2 && boxes.map(([b, c]) => [
+            Math.round(c.width), Math.round(c.height), Math.round(b.width - c.width)]);
+        }""",
+        message_id,
+    )
+    assert shown == [[360, 225, 2], [100, 300, 2]]  # 2: the button's own border
+    gaps = wait_js(
+        page,
+        """id => {
+          const parts = document.querySelectorAll(
+            `#log .line[data-id="${id}"] :is(.picture, .md-artifact)`);
+          const at = [...parts].map(e => e.getBoundingClientRect());
+          return at.length === 3 && at.slice(1).map((r, n) => Math.round(r.top - at[n].bottom));
+        }""",
+        message_id,
+    )
+    assert gaps == [6, 6]
+
+
+def test_what_only_claims_to_be_a_picture_is_a_card(ui: UI, hosted: tuple[InProcBroker, str]) -> None:
+    """A page, an SVG and a tiny file that says it is 60,000 pixels a side, each named .png: none is drawn,
+    each is the card with its Download, and no script runs. The browser's decoder is given none of them.
+    Fails if the name or the claimed type is believed, or if the size in the header is not looked at."""
+    page = open_room(ui, hosted)
+    page.evaluate(
+        """() => {
+          const real = window.createImageBitmap;
+          window.decoded = [];
+          window.createImageBitmap = blob => { window.decoded.push(blob.size); return real(blob); };
+        }"""
+    )
+    huge = bytearray(png(1, 1))
+    huge[16:24] = struct.pack(">II", 60000, 60000)
+    markup = b"<script>window.pwned = 1</script>" + b" " * 40
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9">' + markup + b"</svg>"
+    for name, body in (("page.png", markup), ("vector.png", svg), ("huge.png", bytes(huge))):
+        assert paste(page, name, "image/png", body)
+    expect(page.locator("#held .held-name")).to_have_text(["page.png", "vector.png", "huge.png"])
+    row = _send(page)
+    cards = row.locator(".md-artifact")
+    expect(cards.locator(".md-artifact-name")).to_have_text(["page.png", "vector.png", "huge.png"])
+    expect(cards.locator("a.md-file")).to_have_count(3)
+    expect(row.locator(".picture")).to_have_count(0)
+    # by size: the pictures other tests sent to this room are decoded in the same page
+    assert not {len(markup), len(svg), len(huge)} & set(page.evaluate("window.decoded"))
+    assert page.evaluate("window.pwned") is None
+
+
+def test_a_decoded_picture_is_measured_and_let_go(ui: UI, hosted: tuple[InProcBroker, str]) -> None:
+    """The header is a claim. What the decoder made is measured again before it is drawn, and its memory is
+    given back whether it was drawn, was too large or could not be drawn. Fails if a picture that decodes
+    past the limit is drawn, or one that failed is left in memory."""
+    page = open_room(ui, hosted)
+    # by the picture's own width: the room behind may still be drawing others
+    page.evaluate(
+        """() => {
+          window.freed = [];
+          const real = window.createImageBitmap;
+          window.createImageBitmap = async function (blob) {
+            const pic = await real.call(window, blob);
+            const width = pic.width;
+            const close = pic.close.bind(pic);
+            const made = width === 42 ? { width: 10, height: 10 } : pic;  // no bitmap: drawing it throws
+            made.close = function () { window.freed.push(width); close(); };
+            if (width === 41) {  // drawable, and larger than its header said
+              Object.defineProperty(pic, 'width', { value: 10000 });
+              Object.defineProperty(pic, 'height', { value: 5001 });
+            }
+            return made;
+          };
+        }"""
+    )
+    for width in (41, 42, 43):
+        assert paste(page, f"{width}.png", "image/png", png(width, 40))
+    wait_js(page, "() => window.freed.filter(n => n > 40 && n < 44).join() === '41,42,43'")
+    expect(page.locator("#held .held-item")).to_have_count(3)
+    expect(page.locator("#held canvas")).to_have_count(1)
+    expect(page.locator("#held canvas")).to_have_js_property("width", 43)
+
+
+class Later:
+    """Holds the page's downloads until ``go``, so a test acts while a picture is still on its way."""
+
+    def __init__(self, page: Page) -> None:
+        self.held: list[Any] = []
+        self.free = False
+        page.route(re.compile(r"/api/files/"), self.take)
+
+    def take(self, route: Any) -> None:
+        if self.free:
+            route.continue_()
+        else:
+            self.held.append(route)
+
+    def go(self) -> None:
+        self.free = True
+        for route in self.held:
+            route.continue_()
+
+
+def test_the_room_stays_at_its_end_when_its_last_picture_is_drawn(
+    ui: UI, hosted: tuple[InProcBroker, str]
+) -> None:
+    """A picture gets its height only once it is drawn. The newest message is one: opening the room, its foot
+    is in view when it has. Fails if the log is left where it was before the picture grew."""
+    _room(hosted, "tall", *(f"line {n}" for n in range(30)))
+    page = open_room(ui, hosted)
+    _go(page, "tall")
+    assert paste(page, "tall.png", "image/png", png(300, 900))
+    expect(_send(page).locator(".picture.drawn")).to_be_visible()
+
+    later = Later(page)
+    with page.expect_request(re.compile(r"/api/files/")):
+        page.reload()
+    later.go()
+    expect(page.locator("#log .line.k-chat").last.locator(".picture.drawn")).to_be_visible()
+    wait_js(
+        page,
+        """() => {
+          const log = document.getElementById('log');
+          const below = log.scrollHeight - log.scrollTop - log.clientHeight;
+          return log.scrollHeight > log.clientHeight && below < 2;
+        }""",
+    )
+
+
+def test_what_the_person_reads_does_not_move_in_safari_when_a_picture_above_is_drawn(
+    ui: UI, hosted: tuple[InProcBroker, str]
+) -> None:
+    """Safari has no scroll anchoring, so Chromium's is turned off here and the page is told so. A picture
+    just above the screen is drawn while the person reads under it: the line they read stays where it is.
+    Fails if the log is not moved by what the picture added (an iPhone's room jumped by its height)."""
+    _room(hosted, "safari", *(f"before {n}" for n in range(10)))
+    page = open_room(ui, hosted)
+    _go(page, "safari")
+    assert paste(page, "above.png", "image/png", png(300, 900))
+    expect(_send(page).locator(".picture.drawn")).to_be_visible()
+    for n in range(40):
+        _send_marker(page, f"after {n}.")
+
+    later = Later(page)
+    top = """id => {
+      const log = document.getElementById('log');
+      return document.querySelector(`#log .line[data-id="${id}"]`).getBoundingClientRect().top
+        - log.getBoundingClientRect().top;
+    }"""
+    # from the reload on: the history comes in pieces, so the picture can be near the screen, and asked for,
+    # before the lines under it are in
+    with page.expect_request(re.compile(r"/api/files/")):
+        page.reload()
+        expect(page.locator("#log .line.k-chat", has_text="after 39.")).to_be_attached()
+        message_id = page.locator("#log .line.k-chat", has_text="after 2.").get_attribute("data-id")
+        page.evaluate(
+            """id => {
+              const real = CSS.supports.bind(CSS);
+              CSS.supports = (...a) => a[0] !== 'overflow-anchor' && real(...a);
+              const log = document.getElementById('log');
+              log.style.overflowAnchor = 'none';
+              document.querySelector(`#log .line[data-id="${id}"]`).scrollIntoView({block: 'start'});
+            }""",
+            message_id,
+        )
+    before = page.evaluate(top, message_id)
+    later.go()
+    expect(page.locator("#log .picture.drawn")).to_be_attached()
+    assert abs(page.evaluate(top, message_id) - before) < 2
+
+
+def test_waiting_pictures_and_sent_ones_fit_a_phone(ui: UI, hosted: tuple[InProcBroker, str]) -> None:
+    """On a phone, in the dark, at the Larger text size: a wide picture and a long file name fit the box and
+    the room, and Remove is big enough for a finger. Fails if either pushes the page sideways."""
+    page = open_room(ui, hosted, color_scheme="dark", **PHONE)
+    page.evaluate("document.documentElement.dataset.textSize = 'larger'")
+    assert paste(page, "wide.png", "image/png", png(1600, 300))
+    page.locator("#attach-file").set_input_files(
+        {"name": "a-very-long-report-name-" * 5 + ".txt", "mimeType": "text/plain", "buffer": b"x"}
+    )
+    expect(page.locator("#held canvas")).to_be_visible()
+    expect(page.locator("#held .held-item")).to_have_count(2)
+    no_horizontal_scroll(page)
+    wait_js(
+        page,
+        """() => [...document.querySelectorAll('#held .held-drop')].every(b => {
+          const r = b.getBoundingClientRect();
+          return r.width >= 44 && r.height >= 44 && r.right <= document.documentElement.clientWidth;
+        })""",
+    )
+    row = _send(page)
+    expect(row.locator(".picture.drawn")).to_be_visible()
+    no_horizontal_scroll(page)
+    row.locator(".picture-open").click()
+    expect(page.locator(".picture-view canvas")).to_be_visible()
+    wait_js(
+        page,
+        """() => {
+          const r = document.querySelector('.picture-view').getBoundingClientRect();
+          return r.width > 0 && r.left >= 0 && r.right <= document.documentElement.clientWidth;
+        }""",
+    )
+    page.locator(".picture-view").get_by_role("button", name="Close").click()
+    expect(page.locator(".picture-view")).to_have_count(0)
 
 
 def test_a_pasted_picture_file_keeps_its_own_name(ui: UI, hosted: tuple[InProcBroker, str]) -> None:
-    """A picture file copied from a folder uploads under its own name, also when the clipboard
+    """A picture file copied from a folder keeps its own name, also when the clipboard
     holds that name as text, as a file manager may put it there. Fails if every pasted picture
     is renamed, or if the name alone counts as text and the picture is left out."""
     page = open_room(ui, hosted)
-    before = page.locator("#log .md-artifact").count()
-    assert page.evaluate(PASTE, [[["diagram.png", "image/png", "pic"]], "diagram.png"]) is True
-    cards = page.locator("#log .md-artifact")
-    expect(cards).to_have_count(before + 1)
-    expect(cards.nth(before).locator(".md-artifact-name")).to_have_text("diagram.png")
+    assert paste(page, "diagram.png", "image/png", png(40, 40), "diagram.png") is True
+    expect(page.locator("#held .picture-open")).to_have_attribute("aria-label", "Open picture: diagram.png")
 
 
 def test_paste_with_text_leaves_the_event_to_the_browser(ui: UI, hosted: tuple[InProcBroker, str]) -> None:
@@ -230,7 +749,7 @@ def test_paste_with_text_leaves_the_event_to_the_browser(ui: UI, hosted: tuple[I
     text by itself, so this checks that the page left the event alone. Fails if the picture wins."""
     page = open_room(ui, hosted)
     uploads = _uploads(page)
-    assert page.evaluate(PASTE, [[["image.png", "image/png", "pic"]], "a1\tb1"]) is False
+    assert paste(page, "image.png", "image/png", png(40, 40), "a1\tb1") is False
     _send_marker(page, "after the text paste")
     assert uploads == []
 
@@ -240,7 +759,7 @@ def test_pasted_file_that_is_not_a_picture_is_left_alone(ui: UI, hosted: tuple[I
     Fails if every pasted file is uploaded."""
     page = open_room(ui, hosted)
     uploads = _uploads(page)
-    assert page.evaluate(PASTE, [[["notes.txt", "text/plain", "hi"]], ""]) is False
+    assert paste(page, "notes.txt", "text/plain", b"hi") is False
     _send_marker(page, "after the file paste")
     assert uploads == []
 
@@ -251,14 +770,12 @@ def test_a_file_with_a_bar_in_its_name_shows_its_card(ui: UI, hosted: tuple[InPr
     message is then plain text with no link."""
     b, _cookie = hosted
     page = open_room(ui, hosted)
-    cards = page.locator("#log .md-artifact")
-    before = cards.count()
     page.locator("#attach-file").set_input_files(
         {"name": "before | after.txt", "mimeType": "text/plain", "buffer": b"both"}
     )
-    expect(cards).to_have_count(before + 1)
-    expect(cards.nth(before).locator(".md-artifact-name")).to_have_text("before - after.txt")
-    href = cards.nth(before).locator("a.md-file").get_attribute("href")
+    card = _send(page).locator(".md-artifact")
+    expect(card.locator(".md-artifact-name")).to_have_text("before - after.txt")
+    href = card.locator("a.md-file").get_attribute("href")
     assert href
     assert page.request.get(b.state.web_origin.origin + href).body() == b"both"
 

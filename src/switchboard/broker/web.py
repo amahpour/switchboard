@@ -2535,6 +2535,7 @@ def install(app: FastAPI, state: "BrokerState") -> None:
                 person=(w.name, w.person_id),
                 reply_to=body.get("reply_to"),
                 redacted=removed,
+                files=body.get("files"),
             )
             return _ok(
                 {"id": msg.id, **({"redacted": removed, "note": redact_notice(removed)} if removed else {})}

@@ -1615,8 +1615,49 @@ button.nick:hover { text-decoration: underline; text-underline-offset: 2px; }
   border-radius: 8px;
   background: var(--pre-bg);
 }
-/* two cards in a row: apart, not one block */
-.md-artifact + .md-artifact { margin-top: 6px; }
+/* two cards or pictures in a row: apart, not one block */
+:is(.md-artifact, .picture) + :is(.md-artifact, .picture) { margin-top: 6px; }
+/* A stored picture, drawn (§53, pictures.js). The canvas holds twice these sizes, for a sharp screen. */
+.picture-open {
+  display: flex;
+  width: fit-content;
+  max-width: 100%;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--code-border);
+  border-radius: var(--r-md);
+  background: var(--pre-bg);
+  cursor: zoom-in;
+}
+/* no percentage here: the button would be as wide as the canvas is before the limit, with a strip beside it */
+.picture-open canvas { flex: 0 1 auto; align-self: flex-start; min-width: 0; max-width: 360px; height: auto; max-height: 300px; }
+/* a call's snapshot starts beside the name, not with its foot on the name's line */
+.call-row .msg-text:has(> .picture:first-child) { align-self: flex-start; }
+.picture-view {
+  max-width: calc(100vw - 2 * var(--sp-4));
+  max-height: calc(100dvh - 2 * var(--sp-4));
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-lg);
+  background: var(--bg);
+  color: var(--fg);
+}
+.picture-view[open] { display: flex; flex-direction: column; }
+.picture-view::backdrop { background: rgba(0, 0, 0, .7); }
+.picture-head { display: flex; align-items: center; gap: var(--sp-3); padding: var(--sp-2) var(--sp-3); }
+.picture-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--fs-md);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.picture-stage { display: flex; align-items: flex-start; justify-content: center; min-height: 0; }
+.picture-stage canvas { flex: 0 1 auto; min-width: 0; height: auto; max-height: calc(100dvh - 100px); }  /* the head and the margins off */
+.picture-say { margin: 0; color: var(--muted); font-size: var(--fs-md); }
+.picture-say:not(:empty) { padding: var(--sp-5); }
 .md-artifact-name {
   color: var(--fg);
   font-weight: 600;
@@ -1730,6 +1771,25 @@ button.nick:hover { text-decoration: underline; text-underline-offset: 2px; }
 #input.composing { color: var(--fg); }
 #input::placeholder { color: var(--muted); }
 #input:disabled { cursor: not-allowed; }
+/* Files waiting to be sent (§53, #1266): a picture as itself, anything else by its name and size. Past two
+   rows they scroll, so ten of them never push the words off a phone. */
+.held { display: flex; flex-wrap: wrap; gap: var(--sp-2); max-height: 40dvh; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
+.held.hidden { display: none; }
+.held-item { display: flex; align-items: flex-start; max-width: 100%; }
+.held-item.sending { opacity: .5; }
+.held .picture-open canvas { max-width: 200px; max-height: 120px; }
+.held-file {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  max-width: 240px;
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--code-border);
+  border-radius: var(--r-md);
+  background: var(--pre-bg);
+}
+.held-name { overflow: hidden; font-size: var(--fs-md); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.held-size { color: var(--muted); font-size: var(--fs-sm); }
 .composer-bar { display: flex; align-items: center; gap: 4px; }
 /* Talk (§65): the microphone is on (filled, and it says so above the box), or a reply is being read */
 #talk-btn[aria-pressed="true"] { background: var(--danger); color: var(--bg); }
@@ -2864,6 +2924,7 @@ body.login {
      here, and an 8th scrolled the box and hid the top of the first. */
   #input { max-height: calc(160px * var(--text-scale) + 12px); }
   .composer-bar { padding: 0 var(--sp-1) var(--sp-1); }
+  .held { padding: var(--sp-2) var(--sp-3) var(--sp-1); }
   .composer-bar .icon-btn .ic { width: 18px; height: 18px; }
   #talk-btn { border-radius: 50%; }
   .composer-hint { display: none; }

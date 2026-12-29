@@ -42,6 +42,7 @@ def test_wheel_contents(tmp_path: Path) -> None:
         "login.html",
         "app.js",
         "md.js",
+        "pictures.js",
         "style.css",
         "favicon.svg",
         "favicon-32.png",

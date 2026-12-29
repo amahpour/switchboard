@@ -34,6 +34,7 @@ WHEEL_NEEDS = (
     "switchboard/web/static/index.html",
     "switchboard/web/static/app.js",
     "switchboard/web/static/md.js",
+    "switchboard/web/static/pictures.js",
     "switchboard/web/static/style.css",
 )
 SDIST_MAY = (
