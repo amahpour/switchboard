@@ -464,7 +464,8 @@ def test_a_command_leaves_the_waiting_file_for_the_next_message(
     page.fill("#input", "/status")
     page.press("#input", "Escape")
     page.press("#input", "Enter")
-    expect(page.locator("#log .line").last).to_contain_text("/status")
+    # by its kind, not as the last line: the room's older messages can still arrive, and land below it
+    expect(page.locator("#log .line.local")).to_contain_text("/status")
     expect(page.locator("#held .held-item")).to_have_count(1)
     assert uploads == []
 
