@@ -1199,6 +1199,7 @@ GRANT_INSERT = text(
 GRANT_GET = text("SELECT * FROM file_grants WHERE token_hash=:token_hash")
 GRANT_USE = text("UPDATE file_grants SET used_at=:used_at WHERE token_hash=:token_hash AND used_at IS NULL")
 FILE_BIND = text("UPDATE files SET message_id=:message WHERE id=:id AND room_id=:room AND message_id IS NULL")
+FILE_RENAME = text("UPDATE files SET name=:name WHERE id=:id")
 FILE_MARK_STORED = text(
     "UPDATE files SET state='stored', size=:size, sha256=:sha256, content_type=:content_type,"
     " stored_at=:stored_at WHERE id=:id AND state='pending'"
@@ -5564,6 +5565,9 @@ class Store:
     def file_get(self, file_id: str) -> StoredFile | None:
         row = self.sql.one(FILE_GET, {"id": file_id})
         return None if row is None else StoredFile.from_row(row)
+
+    def file_rename(self, file_id: str, name: str) -> None:
+        self.sql.run(FILE_RENAME, {"id": file_id, "name": name})
 
     def stored_file_named(self, room_id: int, name: str) -> StoredFile | None:
         """The newest stored file of this room with exactly this name (``/meeting share <name>``, §52.9)."""

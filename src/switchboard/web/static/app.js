@@ -8109,7 +8109,7 @@
     const path = '/api/rooms/' + encodeURIComponent(r.slug);
     try {
       if (text.startsWith('//')) {
-        noteRedacted(await api('POST', path + '/say', await withFiles(path, { text: text.slice(1) }, opts)));
+        noteRedacted(await postSay(path, { text: text.slice(1) }, opts));
       } else if (text.startsWith('/')) {
         const verb = text.split(/\s+/)[0];
         const res = await api('POST', path + '/command', { text: text });
@@ -8128,7 +8128,7 @@
       } else {
         const body = { text: text };
         if (opts && opts.reply_to !== undefined) body.reply_to = opts.reply_to;
-        noteRedacted(await api('POST', path + '/say', await withFiles(path, body, opts)));
+        noteRedacted(await postSay(path, body, opts));
         // "/catchup" or "/review" inside a sentence is only text to the agents: say how to run it
         const inline = /(^|\s)\/(catchup|review)\b/i.exec(text);
         if (inline && inline[2].toLowerCase() === 'review') renderLocal('/review', false, REVIEW_HINT);
@@ -10378,8 +10378,9 @@
   }
 
   // The files go up when their message's turn comes. One that is up already is not sent twice: a message
-  // the broker refused is tried again with the same upload.
-  async function withFiles(path, body, opts) {
+  // that failed is tried again with the same upload. A conflict is an upload that is gone, or that was sent
+  // (the reply was lost, and the error names the message): the next Send, if there is one, uploads it anew.
+  async function postSay(path, body, opts) {
     const items = opts && opts.files || [];
     for (const h of items) {
       if (h.up && h.path === path) continue;
@@ -10387,7 +10388,12 @@
       h.path = path;
     }
     if (items.length) body.files = items.map(function (h) { return h.up.id; });
-    return body;
+    try {
+      return await api('POST', path + '/say', body);
+    } catch (e) {
+      if (e.status === 409) for (const h of items) h.up = null;
+      throw e;
+    }
   }
 
   // A browser names a screenshot or a copied picture image.png: those get a name that tells them
@@ -10428,9 +10434,14 @@
       submitText(text, { files: files, room: activeRoom() }).then(function (ok) {
         if (ok) dropHeld(files);
         else markSending(files, false);  // a failed message gives its files back too
-        if (!ok && !input.value) {
-          input.value = text;  // give a failed message back
-          state.spoken = spoken;
+        // Give a failed message back. The next one may be half written by now: the words of files go above it,
+        // or the files would go out with words that aren't theirs.
+        const next = input.value;
+        if (!ok && (!next || files.length)) {
+          const after = next.length - input.selectionEnd;
+          input.value = text && next ? text + '\n' + next : text || next;
+          if (next) input.setSelectionRange(input.value.length - after, input.value.length - after);
+          else state.spoken = spoken;
           autoGrow();
           renderComposerMentions();
           if (draft && !state.draft) state.draft = draft;  // and keep the draft for the retry

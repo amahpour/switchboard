@@ -339,6 +339,76 @@ def test_a_send_that_fails_gives_back_the_words_and_the_files(
     assert len(uploads) == 1
 
 
+# The page's next answers to a message, in order: 'lost' sends it and loses the reply, 'gone' is the broker's
+# refusal of an upload, 'held' fails once window.fail() is called. In the page, not on the wire: the browser
+# logs a failed request, and the page is watched for errors.
+ANSWERS = """answers => {
+  const real = window.fetch;
+  window.fetch = async function (url, init) {
+    const how = String(url).endsWith('/say') && answers.shift();
+    if (how === 'gone') return new Response(
+      JSON.stringify({ error: 'conflict', message: 'already sent, as message #7' }), { status: 409 });
+    if (how === 'held') await new Promise((_, fail) => {
+      window.fail = () => fail(new TypeError('no network'));
+    });
+    const answer = await real.call(window, url, init);
+    if (how === 'lost') throw new TypeError('the network went away');
+    return answer;
+  };
+}"""
+
+
+def test_a_file_that_was_sent_or_is_gone_can_be_sent_again(ui: UI, hosted: tuple[InProcBroker, str]) -> None:
+    """The message went out and its reply was lost, so the words and the picture are back. Send is refused:
+    the upload is in a message. Nothing goes out twice by itself, and the person is told; the next Send
+    uploads the picture anew. Fails if the page keeps offering the dead upload: every Send would be
+    refused until the file is taken out and picked again."""
+    page = open_room(ui, hosted)
+    uploads = _uploads(page)
+    page.evaluate(ANSWERS, ["lost", "gone"])
+    page.fill("#input", "did this go")
+    assert paste(page, "shot.png", "image/png", png(40, 40))
+    sent = page.locator("#log .line.k-chat", has_text="did this go")
+    page.press("#input", "Enter")
+    expect(page.locator("#input")).to_have_value("did this go")
+    expect(sent).to_have_count(1)
+    page.press("#input", "Enter")
+    expect(page.locator("#log")).to_contain_text("already sent, as message #7")
+    expect(page.locator("#input")).to_have_value("did this go")
+    expect(page.locator("#held .held-item:not(.sending)")).to_have_count(1)
+    expect(sent).to_have_count(1)
+    assert len(uploads) == 1
+    page.press("#input", "Enter")
+    expect(sent).to_have_count(2)
+    expect(sent.last.locator(".picture.drawn")).to_be_visible()
+    assert len(uploads) == 2
+
+
+def test_a_failed_files_words_come_back_above_the_next_draft(
+    ui: UI, hosted: tuple[InProcBroker, str]
+) -> None:
+    """The next message is half written when the picture's send fails. The picture's own words come back with
+    it, above the draft, and typing goes on where it was. Fails if they are dropped: the picture would go
+    out with the next message's words."""
+    page = open_room(ui, hosted)
+    page.evaluate(ANSWERS, ["held"])
+    page.fill("#input", "the old one")
+    assert paste(page, "shot.png", "image/png", png(40, 40))
+    page.press("#input", "Enter")
+    expect(page.locator("#input")).to_have_value("")
+    page.locator("#input").press_sequentially("and now")
+    for _ in "now":
+        page.press("#input", "ArrowLeft")
+    page.wait_for_function("() => typeof window.fail === 'function'")
+    page.evaluate("() => window.fail()")
+    expect(page.locator("#input")).to_have_value("the old one\nand now")
+    page.locator("#input").press_sequentially("then ")
+    row = _send(page)
+    expect(row).to_contain_text("and then now")
+    expect(row).to_contain_text("the old one")
+    expect(row.locator(".picture.drawn")).to_be_visible()
+
+
 def _room(hosted: tuple[InProcBroker, str], name: str, *lines: str) -> None:
     """A room of its own, with these messages in it."""
     b, cookie = hosted
@@ -507,6 +577,38 @@ def test_what_only_claims_to_be_a_picture_is_a_card(ui: UI, hosted: tuple[InProc
     # by size: the pictures other tests sent to this room are decoded in the same page
     assert not {len(markup), len(svg), len(huge)} & set(page.evaluate("window.decoded"))
     assert page.evaluate("window.pwned") is None
+
+
+def test_a_decoded_picture_is_measured_and_let_go(ui: UI, hosted: tuple[InProcBroker, str]) -> None:
+    """The header is a claim. What the decoder made is measured again before it is drawn, and its memory is
+    given back whether it was drawn, was too large or could not be drawn. Fails if a picture that decodes
+    past the limit is drawn, or one that failed is left in memory."""
+    page = open_room(ui, hosted)
+    # by the picture's own width: the room behind may still be drawing others
+    page.evaluate(
+        """() => {
+          window.freed = [];
+          const real = window.createImageBitmap;
+          window.createImageBitmap = async function (blob) {
+            const pic = await real.call(window, blob);
+            const width = pic.width;
+            const close = pic.close.bind(pic);
+            const made = width === 42 ? { width: 10, height: 10 } : pic;  // no bitmap: drawing it throws
+            made.close = function () { window.freed.push(width); close(); };
+            if (width === 41) {  // drawable, and larger than its header said
+              Object.defineProperty(pic, 'width', { value: 10000 });
+              Object.defineProperty(pic, 'height', { value: 5001 });
+            }
+            return made;
+          };
+        }"""
+    )
+    for width in (41, 42, 43):
+        assert paste(page, f"{width}.png", "image/png", png(width, 40))
+    page.wait_for_function("() => window.freed.filter(n => n > 40 && n < 44).join() === '41,42,43'")
+    expect(page.locator("#held .held-item")).to_have_count(3)
+    expect(page.locator("#held canvas")).to_have_count(1)
+    expect(page.locator("#held canvas")).to_have_js_property("width", 43)
 
 
 class Later:

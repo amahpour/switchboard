@@ -55,6 +55,20 @@
     return null;
   }
 
+  // A GIF's first picture can be larger than the screen its header states: a decoder makes room for it.
+  function gifSize(b) {
+    const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
+    let i = 13 + (b[10] & 0x80 ? 3 << ((b[10] & 7) + 1) : 0);  // past the colours every picture shares
+    while (b[i] === 0x21) {  // an extension: its label, then blocks, each with its length, up to an empty one
+      i += 2;
+      while (i < b.length && b[i]) i += b[i] + 1;
+      i++;
+    }
+    if (b[i] !== 0x2c || i + 9 > b.length) return null;
+    const n = function (at) { return v.getUint16(at, true); };
+    return [Math.max(n(6), n(i + 1) + n(i + 5)), Math.max(n(8), n(i + 3) + n(i + 7))];
+  }
+
   // {type, width, height} of a picture this page draws, or null for any other bytes
   function read(b) {
     if (b.length < 30) return null;
@@ -72,7 +86,7 @@
       size = webpSize(b);
     } else if (ascii(b, 0, 'GIF87a') || ascii(b, 0, 'GIF89a')) {
       type = 'image/gif';
-      size = [v.getUint16(6, true), v.getUint16(8, true)];
+      size = gifSize(b);
     }
     return size && size[0] > 0 && size[1] > 0 ? { type: type, width: size[0], height: size[1] } : null;
   }
@@ -97,15 +111,19 @@
       const is = read(bytes);
       if (!is || is.width * is.height > MAX_PIXELS) throw new Error('not a picture this page draws');
       const pic = await createImageBitmap(new Blob([bytes], { type: is.type }));
-      const size = fit(pic.width, pic.height, box);  // the bitmap's own: a photo taken upright is turned
-      around(function () {
-        canvas.width = size[0];
-        canvas.height = size[1];
-        const ctx = canvas.getContext('2d');
-        ctx.imageSmoothingQuality = 'high';
-        ctx.drawImage(pic, 0, 0, size[0], size[1]);
-      });
-      pic.close();
+      try {
+        if (pic.width * pic.height > MAX_PIXELS) throw new Error('larger than its header says');
+        const size = fit(pic.width, pic.height, box);  // the bitmap's own: a photo taken upright is turned
+        around(function () {
+          canvas.width = size[0];
+          canvas.height = size[1];
+          const ctx = canvas.getContext('2d');
+          ctx.imageSmoothingQuality = 'high';
+          ctx.drawImage(pic, 0, 0, size[0], size[1]);
+        });
+      } finally {
+        pic.close();  // up to 200 MB: not left to the garbage collector
+      }
     });
     turn = job.catch(function () {});
     return job;

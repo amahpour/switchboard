@@ -1469,9 +1469,10 @@ class RoomService:
             self.talker.on_message(room, msg)  # a call's talker hears the room (§52.11)
         return msg
 
-    def _uploads(self, room: Room, ids: Any) -> list[StoredFile]:
-        """The person's uploads a message is to carry: each stored in this room and in no message yet. One
-        answer for every miss, so an id says nothing about a file elsewhere."""
+    def _uploads(self, room: Room, ids: Any, who: str) -> list[StoredFile]:
+        """The uploads a message from ``who`` is to carry: each their own, stored in this room and in no
+        message yet. One answer for every file that isn't, so an id says nothing about somebody else's. A
+        file of their own that was sent is named with its message: that send's reply may have been lost."""
         if ids is None:
             return []
         if not isinstance(ids, list) or len(ids) > MESSAGE_FILES_MAX or len(set(map(str, ids))) != len(ids):
@@ -1484,10 +1485,13 @@ class RoomService:
                 row is None
                 or row.room_id != room.id
                 or row.uploader_kind != "human"
+                or row.uploader_name != who[:100]
                 or row.state != "stored"
-                or row.message_id is not None
             ):
-                raise ServiceError("bad_request", "a file was sent already or is gone: attach it again")
+                raise ServiceError("conflict", "a file is not on this switchboard any more: send it again")
+            if row.message_id is not None:
+                sent = f"already sent, as message #{row.message_id}"
+                raise ServiceError("conflict", f"{sent}: Send again only to post it twice")
             out.append(row)
         return out
 
@@ -1529,7 +1533,7 @@ class RoomService:
         if not isinstance(text, str):
             raise ServiceError("bad_request", "text must be a string")
         text = text.rstrip()
-        uploads = self._uploads(room, files)
+        uploads = self._uploads(room, files, person[0] if person is not None else self.cfg.human_name)
         if not clean(text).strip():
             # e.g. only control or zero-width characters: it would show as an empty line
             if not uploads:
@@ -1547,7 +1551,10 @@ class RoomService:
         for row in uploads:
             name, more = redact(row.name)
             kinds += [k for k in more if k not in kinds]
-            text = with_card(text, dataclasses.replace(row, name=clean_name(name)))
+            if more:  # the row too: its name goes out with the message, and names the download
+                row = dataclasses.replace(row, name=clean_name(name))
+                self.store.file_rename(row.id, row.name)
+            text = with_card(text, row)
         if kinds:
             log.info("redacted %s from a message in %s", ", ".join(kinds), room.name)
             if redacted is not None:

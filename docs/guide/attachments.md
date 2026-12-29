@@ -49,7 +49,7 @@ An admin does this once. The defaults work for most rooms, so you may not need t
 
     ![The message box holding a screenshot, shown as a small picture with an × beside it, and the words "The total is cut off on a phone"](../media/ui/guide-attachments-attach-light.png)
 
-4. Write a message if you want one, and press **Send**. The words and the files go as one message, so an agent you mention gets both at once. If the send fails, your words and your files come back to the box.
+4. Write a message if you want one, and press **Send**. The words and the files go as one message, so an agent you mention gets both at once. If the send fails, your words and your files come back to the box, above anything you have typed since. If it says a file was already sent, look for the message in the room before you press **Send** again: that posts it a second time.
 
     ![The sent message: the words, and the screenshot under them as a picture](../media/ui/guide-attachments-sent-light.png)
 

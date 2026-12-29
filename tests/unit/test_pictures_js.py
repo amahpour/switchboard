@@ -37,7 +37,18 @@ def run(call: str, *args: object) -> object:
 
 
 PNG = b"\x89PNG\r\n\x1a\n" + struct.pack(">I4sII", 13, b"IHDR", 640, 480) + bytes(9)
-GIF = b"GIF89a" + struct.pack("<HH", 640, 480) + bytes(30)
+
+
+def gif(screen: tuple[int, int], frame: tuple[int, int, int, int], colors: int = 0) -> bytes:
+    """A GIF's first bytes: its screen, ``2 ** (colors + 1)`` shared colours, a comment and a timing block,
+    then the first picture's place and size."""
+    table = bytes(3 << (colors + 1)) if colors else b""
+    head = b"GIF89a" + struct.pack("<HHBBB", *screen, 0x80 | colors if colors else 0, 0, 0) + table
+    notes = b"\x21\xfe\x03\x2c\x2c\x2c\x02\x2c\x2c\x00" + b"\x21\xf9\x04\x00\x00\x00\x00\x00"
+    return head + notes + b"\x2c" + struct.pack("<HHHHB", *frame, 0) + bytes(8)
+
+
+GIF = gif((640, 480), (0, 0, 640, 480), colors=7)
 # an APP0, a fill byte, a Huffman table (0xc4 is no frame), then the frame: height before width
 JPEG = (
     b"\xff\xd8\xff\xe0\x00\x10JFIF\x00" + bytes(9)
@@ -93,6 +104,18 @@ def test_anything_else_is_not_a_picture(data: bytes) -> None:
     """SVG is markup, not pixels, and a damaged header has no size to trust: neither is given to the decoder.
     Fails if a kind is taken from less than the header, or the scan of a JPEG never ends."""
     assert run("read", data) is None
+
+
+@pytest.mark.parametrize("colors", [0, 1, 7])
+def test_a_gif_is_as_large_as_its_first_picture(colors: int) -> None:
+    """A GIF states a screen, then its first picture's own place and size, and a decoder makes room for the
+    larger. Fails if only the screen is read: 1 by 1 px could be 65535 by 65535 once decoded, past the
+    limit. A GIF cut off before its first picture has no size to trust."""
+    big = gif((1, 1), (5, 6, 60000, 50000), colors)
+    assert run("read", big) == {"type": "image/gif", "width": 60005, "height": 50006}
+    small = gif((640, 480), (10, 10, 20, 20), colors)
+    assert run("read", small) == {"type": "image/gif", "width": 640, "height": 480}
+    assert run("read", big[: -(8 + 10)] + b"\x3b" + bytes(20)) is None
 
 
 def test_a_picture_is_shrunk_to_fit_and_never_stretched() -> None:
