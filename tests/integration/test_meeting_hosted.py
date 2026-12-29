@@ -1216,7 +1216,7 @@ def hosted_world() -> tuple[InProcBroker, Browser, Browser, int]:
     bob = join_as_bob(b, admin)
     assert admin.post("/api/rooms", {"name": "#build"}).status_code == 200
     assert admin.post("/api/rooms", {"name": "#uploads"}).status_code == 200
-    return b, admin, bob, b.state.store.person_named("bob").id
+    return b, admin, bob, b.on_loop(b.state.store.person_named, "bob").id
 
 
 async def test_only_the_person_whose_call_it_is_or_an_admin_can_end_it(
@@ -1235,7 +1235,16 @@ async def test_only_the_person_whose_call_it_is_or_an_admin_can_end_it(
         ours, theirs = "sbc_" + secrets.token_hex(32), "sbc_" + secrets.token_hex(32)
         assert (await host(mine, "#build", keys.key_hash(ours)))["ok"]
         assert (await host(his, "#uploads", keys.key_hash(theirs)))["ok"]  # one per person, not one overall
-        rows = {r[0]: r[1] for r in raw(b.state.store).execute("SELECT host, owner_person_id FROM meetings")}
+
+        # Every read of the store is on the broker's loop, where its one connection is used. From the test's
+        # own thread it can meet a read of the broker's, and a room that is there comes back as None.
+        def meetings(columns: str) -> dict:
+            return {r[0]: r[1] for r in raw(b.state.store).execute(f"SELECT {columns} FROM meetings")}
+
+        def open_call(name: str) -> object:
+            return b.state.store.open_meeting(b.state.store.get_room(name).id)
+
+        rows = b.on_loop(meetings, "host, owner_person_id")
         assert sorted(v for v in rows.values() if v is not None) == [bob_id]
 
         # each key reaches its own call and room, and the lines carry the machine of the person who hosts
@@ -1250,10 +1259,7 @@ async def test_only_the_person_whose_call_it_is_or_an_admin_can_end_it(
             ]
             for room in ("build", "uploads")
         }
-        hosts = {
-            r[0]: r[1]
-            for r in raw(b.state.store).execute("SELECT owner_person_id IS NULL, host FROM meetings")
-        }
+        hosts = b.on_loop(meetings, "owner_person_id IS NULL, host")
         assert in_room == {"build": [("alice's call", hosts[1])], "uploads": [("bob's call", hosts[0])]}
         assert hosts[0] != hosts[1]
 
@@ -1262,10 +1268,6 @@ async def test_only_the_person_whose_call_it_is_or_an_admin_can_end_it(
             refused.status_code == 403
             and "Only alice, who hosts it, or an admin" in refused.json()["message"]
         )
-
-        # on the broker's loop, where its store's one connection is used (not a second thread, on Postgres)
-        def open_call(name: str) -> object:
-            return b.state.store.open_meeting(b.state.store.get_room(name).id)
 
         assert b.on_loop(open_call, "#build") is not None
         for who, room in ((bob, "uploads"),):
@@ -1277,11 +1279,11 @@ async def test_only_the_person_whose_call_it_is_or_an_admin_can_end_it(
         assert (await host(his, "#uploads", keys.key_hash("sbc_" + secrets.token_hex(32))))["ok"] is True
         ended = admin.post("/api/rooms/uploads/command", {"text": "/meeting leave"})  # the owner is an admin
         assert ended.status_code == 200, ended.text
-        assert b.state.store.open_meeting(b.state.store.get_room("#uploads").id) is None
+        assert b.on_loop(open_call, "#uploads") is None
         assert (
             admin.post("/api/rooms/build/command", {"text": "/meeting leave"}).status_code == 200
         )  # her own
-        assert b.state.store.open_meeting(b.state.store.get_room("#build").id) is None
+        assert b.on_loop(open_call, "#build") is None
     finally:
         await mine.close()
         await his.close()
