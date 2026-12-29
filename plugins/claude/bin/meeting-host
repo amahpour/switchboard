@@ -27,6 +27,12 @@
 # a script run by hand. From Codex: that token, which is Codex's own, else its key (codex-listener-key-<pid>). Codex
 # also sends its CODEX_THREAD_ID so a subagent cannot borrow its parent's key to register for another thread.
 #
+# A credential goes only to the server it was made for, and --server is checked against that before anything is sent
+# (docs/DESIGN.md section 54): a Claude Code key is for the address bin/headers wrote beside it (listener-server-<pid>,
+# one for each of the plugin's three switchboards); a token is for the address in its own variable (SWITCHBOARD_URL
+# with SWITCHBOARD_AGENT_TOKEN, SWITCHBOARD_URL_2 with SWITCHBOARD_AGENT_TOKEN_2, and _3); Codex's key is for
+# SWITCHBOARD_URL. Any other address is refused.
+#
 # Exit codes: 0 done, 1 something is wrong (it says what), 2 a bad command line.
 # Git for Windows' sh (Git Bash) hands over to windows/meeting-host.ps1 (the PowerShell version).
 case $(uname -s) in
@@ -183,18 +189,55 @@ read_key() { # the listener key in the file $1, or nothing
   is_hex "${k#sbl_}" 64 || return
   printf '%s' "$k"
 }
-accepted_key() { # the last key the server accepted for this Claude Code, which bin/listen keeps, or nothing
-  [ ! -d "$plugin/.codex-plugin" ] || return
-  pid=$(claude_pid)
-  case $pid in '' | *[!0-9]*) return ;; esac
-  read_key "$data/listener-keyok-$pid"
+origin() { # a server's address as it is compared and called: with no slash at its end, and no /mcp (settings may have it)
+  o=${1%/}
+  o=${o%/mcp}
+  printf '%s' "${o%/}"
 }
-credential() { # prints the credential, or nothing: this Claude Code's listener key, else the agent token
+find_slot() { # which of the plugin's switchboards $server is, by what bin/headers wrote beside this Claude Code's keys
+  # sets slot ('', 2 or 3; `none` when it is not one of them), keyed when this Claude Code has a key at all, and known,
+  # the addresses its keys are for
+  slot=none keyed='' known=''
+  [ ! -d "$plugin/.codex-plugin" ] || return 0
+  pid=$(claude_pid)
+  case $pid in '' | *[!0-9]*) return 0 ;; esac
+  for n in '' 2 3; do
+    [ -f "$data/listener-key$n-$pid" ] || continue
+    keyed=1
+    at=$(head -n 1 "$data/listener-server$n-$pid" 2>/dev/null)
+    [ -n "$at" ] || continue
+    case ", $known, " in *", $at, "*) continue ;; esac # an unset second or third entry is the first switchboard again
+    known=$known${known:+, }$at
+    [ "$at" != "$server" ] || slot=$n
+  done
+}
+slot_key() { # the key in $server's slot (`key`, or `keyok`: the last one the server accepted, which bin/listen keeps), or nothing
+  # A reconnect may be giving the slot to another switchboard meanwhile, or back. While an address is there, the keys
+  # beside it are its own (bin/headers), and every connection makes a new key, never one twice: so with the newest key
+  # the same before and after, $server's address was there all along, and a key the same around it is $server's. (The
+  # accepted key alone doesn't tell: a listener still running at the other server can put the same one there again)
+  [ "$slot" != none ] || return
+  f=$data/listener-$1$slot-$(claude_pid)
+  newest=$data/listener-key$slot-$(claude_pid)
+  for _ in 1 2 3; do # a reconnect to $server itself changes the key too: read again
+    was=$(read_key "$newest")
+    k=$(read_key "$f")
+    [ "$(head -n 1 "$data/listener-server$slot-$(claude_pid)" 2>/dev/null)" = "$server" ] || return
+    [ "$(read_key "$f")" = "$k" ] && [ "$(read_key "$newest")" = "$was" ] || continue
+    printf '%s' "$k"
+    return
+  done
+}
+env_token() { # the agent token the environment has for $server, or nothing: each address has its own token
+  for_server() { [ -n "$2" ] && [ "$(origin "$1")" = "$server" ] && printf '%s' "$2"; }
+  for_server "${SWITCHBOARD_URL:-}" "${SWITCHBOARD_AGENT_TOKEN:-}" ||
+    for_server "${SWITCHBOARD_URL_2:-}" "${SWITCHBOARD_AGENT_TOKEN_2:-}" ||
+    for_server "${SWITCHBOARD_URL_3:-}" "${SWITCHBOARD_AGENT_TOKEN_3:-}"
+}
+credential() { # prints the credential for $server, or nothing: this Claude Code's listener key, else the agent token
   if [ -d "$plugin/.codex-plugin" ]; then
-    if [ -n "${SWITCHBOARD_AGENT_TOKEN:-}" ]; then
-      printf '%s' "$SWITCHBOARD_AGENT_TOKEN"
-      return
-    fi
+    env_token && return
+    [ "$(origin "${SWITCHBOARD_URL:-}")" = "$server" ] || return
     # The helper names this process's key. Shell tools may have several wrappers between them and
     # Codex; walk only our own ancestors, never another process's files or a credential store.
     thread=${CODEX_THREAD_ID:-}
@@ -219,16 +262,25 @@ credential() { # prints the credential, or nothing: this Claude Code's listener 
   fi
   # This Claude Code's own key comes first: a token in the environment can be Codex's, whose device the call would
   # then be registered as (docs/DESIGN.md section 49.18). A shell a person opened has no such key, only the token.
-  pid=$(claude_pid)
-  case $pid in
-    '' | *[!0-9]*) ;;
-    *)
-      if [ -f "$data/listener-key-$pid" ]; then
-        read_key "$data/listener-key-$pid"
-        return
-      fi ;;
-  esac
-  printf '%s' "${CLAUDE_PLUGIN_OPTION_TOKEN:-${SWITCHBOARD_AGENT_TOKEN:-}}"
+  if [ -n "$keyed" ]; then
+    slot_key key
+    return
+  fi
+  env_token
+}
+no_credential() { # says why there is nothing to send to $server, and exits 1
+  if [ -n "$keyed" ] && [ "$slot" = none ]; then
+    [ -n "$known" ] || die "nothing was sent: this Claude Code's key does not say which server it is for. In Claude Code, /mcp, choose switchboard, then Reconnect, and ask again; if it says this again, update Claude Code"
+    die "nothing was sent: this Claude Code is not connected to $server. It is connected to $known: pass the one the room is on as --server"
+  fi
+  url=$(origin "${SWITCHBOARD_URL:-}")
+  if [ -z "$keyed" ] && [ -n "${SWITCHBOARD_AGENT_TOKEN:-}" ] && [ "$url" != "$server" ]; then
+    die "nothing was sent: SWITCHBOARD_AGENT_TOKEN is for the server in SWITCHBOARD_URL (${url:-not set}), and this call is for $server. Set SWITCHBOARD_URL to the server the token was made on"
+  fi
+  if [ -d "$plugin/.codex-plugin" ]; then
+    die "no credential: hosting from Codex needs SWITCHBOARD_URL, and SWITCHBOARD_AGENT_TOKEN or browser sign-in with http_headers_helper configured and a current thread; see the Codex hosting guide"
+  fi
+  die "no credential: this Claude Code has no agent token in its environment and no listener key in $data (listener-key-<its pid>); sign in to switchboard from Claude Code (/mcp, then Authenticate) or set the plugin's token, then ask again"
 }
 
 # ------------------------------------------------------------------------------------------------ the fixes
@@ -487,7 +539,7 @@ cmd_start() {
   room=${room#\#}
   case $room in '' | *[!A-Za-z0-9._-]*) usage "start: a room is letters, digits, . _ - (as in #uploads)" ;; esac
   [ "${#room}" -le 64 ] || usage "start: that room name is too long"
-  server=${server%/}
+  server=$(origin "$server")
   [ -n "$server" ] || die "which server? pass --server URL (the plugin's server_url)"
   case $server in
     https://*) ;;
@@ -515,11 +567,9 @@ cmd_start() {
   [ -f "$compose" ] || die "the plugin has no meeting/compose.yaml: reinstall the plugin"
   set_data_dir
   mkdir -p "$data" 2>/dev/null || die "cannot make $data"
+  find_slot
   cred=$(credential)
-  if [ -z "$cred" ] && [ -d "$plugin/.codex-plugin" ]; then
-    die "no credential: hosting from Codex needs SWITCHBOARD_AGENT_TOKEN or browser sign-in with http_headers_helper configured and a current thread; see the Codex hosting guide"
-  fi
-  [ -n "$cred" ] || die "no credential: this Claude Code has no agent token in its environment and no listener key in $data (listener-key-<its pid>); sign in to switchboard from Claude Code (/mcp, then Authenticate) or set the plugin's token, then ask again"
+  [ -n "$cred" ] || no_credential
   choose_device "$force"
   choose_model "$model_arg"
   ensure_fixes
@@ -569,7 +619,20 @@ cmd_start() {
   is_hex "$hash" 64 || die "no sha256 tool (sha256sum, shasum or openssl)"
   fp8=$(printf '%s' "$hash" | cut -c1-8)
   project=$PROJECT_PREFIX$fp8
-  [ -z "$missing" ] || { printf 'Pulling:%s (this can take a few minutes)\n' "$missing" >&2; SB_CALL_DIR=/unused SB_SERVER=https://unused SB_FIXES_DIR=/unused SB_RELAY_USER=0:0 SB_RELAY_IMAGE=${SWITCHBOARD_RELAY_IMAGE:-} docker compose -f "$compose" --profile "$device" pull >&2 || die "could not pull the images"; }
+  resp=$(mktemp) || die "no temporary file"
+  trap 'rm -f "$resp"' EXIT
+  if [ -n "$missing" ]; then
+    # ask the server first, with no credential: one that has hosted calls off, or is not there, says so before gigabytes
+    # are pulled for a call it will not take. One that takes them says 401 unauthorized, as every 1.x server does;
+    # anything else (a sign-in page, a proxy's error) is not a switchboard that can host this call now
+    code=$(curl -sS --max-time 15 -X POST -H 'Content-Type: application/json' --data-binary '{}' \
+      -o "$resp" -w '%{http_code}' "$server/mcp/meeting/host" 2>/dev/null) || die "could not reach the server at $server"
+    said=$(field error "$resp")
+    [ "$said" != hosted_calls_off ] || die "hosted calls are off on $server (hosted_calls_off), so nothing was downloaded. Whoever runs that server turns them on"
+    [ "$code $said" = "401 unauthorized" ] || die "$server did not answer as a switchboard does ($code), so nothing was downloaded. Check that it is running and that the address is right, then ask again"
+    printf 'Pulling:%s (this can take a few minutes)\n' "$missing" >&2
+    SB_CALL_DIR=/unused SB_SERVER=https://unused SB_FIXES_DIR=/unused SB_RELAY_USER=0:0 SB_RELAY_IMAGE=${SWITCHBOARD_RELAY_IMAGE:-} docker compose -f "$compose" --profile "$device" pull >&2 || die "could not pull the images"
+  fi
   cdir=$data/calls/$fp8
   mkdir -p "$data/calls" "$cdir" 2>/dev/null || die "cannot make $cdir"
   chmod 700 "$data/calls" "$cdir" 2>/dev/null
@@ -591,8 +654,6 @@ cmd_start() {
   handoff=''
   [ -z "$from_room" ] || handoff=', "from_room": true'
   body=$(printf '{"room": "#%s", "key_hash": "%s", "platform": "%s", "model": "%s"%s}' "$room" "$hash" "$platform" "$model" "$handoff$host_session")
-  resp=$(mktemp) || die "no temporary file"
-  trap 'rm -f "$resp"' EXIT
   register() { # with the credential $1: the status, and the answer in $resp
     printf 'header = "Authorization: Bearer %s"\n' "$1" |
       curl -sS --max-time 30 -K - -X POST -H 'Content-Type: application/json' --data-binary "$body" \
@@ -602,7 +663,7 @@ cmd_start() {
   # A reconnect the server never heard of (it was restarting) leaves a key it doesn't know: the last one it accepted
   # is tried once, as bin/session does (docs/DESIGN.md section 49.11)
   if [ "$code" = 401 ] && [ "$(field error "$resp")" = unknown_key ]; then
-    ok=$(accepted_key)
+    ok=$(slot_key keyok)
     [ -z "$ok" ] || [ "$ok" = "$cred" ] || code=$(register "$ok")
     ok=
   fi

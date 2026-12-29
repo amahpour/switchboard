@@ -25,7 +25,7 @@ import subprocess
 import sys
 import tempfile
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -146,6 +146,9 @@ class Stub:
         self.requests: list[dict[str, Any]] = []
         self.answer: tuple[int, dict[str, Any] | None] | None = None  # None: the real answer for the hash
         self.unknown: set[str] = set()  # the Authorization values of keys it never learned
+        self.calls_off = False  # a server whose host turned hosted calls off (#1051)
+        self.stranger: tuple[int, bytes] | None = None  # what something that is no switchboard answers
+        self.on_unknown: Callable[[], None] | None = None  # done while an unknown key is being refused
         self.handoff: str | None = None  # encoded link returned only to a requesting host script
         self.fetches: list[str] = []
         self.files: dict[str, bytes] = {}
@@ -172,7 +175,15 @@ class Stub:
                     # stop reports the end with the call key. 200, as a broker whose call is still open.
                     self._send(200, b'{"ended": true}')
                     return
+                if outer.stranger is not None:
+                    return self._send(*outer.stranger)
+                if outer.calls_off:
+                    return self._send(403, b'{"error": "hosted_calls_off", "message": "Off here."}')
+                if self.headers.get("authorization") is None:
+                    return self._send(401, b'{"error": "unauthorized", "message": "a key is needed"}')
                 if self.headers.get("authorization") in outer.unknown:
+                    if outer.on_unknown is not None:
+                        outer.on_unknown()
                     return self._send(401, b'{"error": "unknown_key", "message": "no such key"}')
                 if outer.answer is not None:
                     status, payload = outer.answer
@@ -297,6 +308,12 @@ class Machine:
         (self.fix_dir / "zoom.py").write_bytes(FIX_ZOOM)
         (self.fix_dir / "transcription.py").write_bytes(FIX_TRANSCRIPTION)
 
+    def sign_in(self, key: str = LISTENER, *, slot: str = "", server: str | None = None) -> None:
+        """This Claude Code's connection to a server in the plugin's first, second (``"2"``) or third slot:
+        the key ``bin/headers`` made for it and, beside it, the server it is for (default: the stub)."""
+        (self.data / f"listener-key{slot}-{CLAUDE_PID}").write_text(key + "\n")
+        (self.data / f"listener-server{slot}-{CLAUDE_PID}").write_text((server or self.stub.url) + "\n")
+
     def env(self, **extra: str) -> dict[str, str]:
         env = {
             "PATH": f"{self.bin}:{REAL_PATH}",
@@ -307,6 +324,7 @@ class Machine:
             "FAKE_CURL_LOG": str(self.clog),
             "FAKE_CHMOD_LOG": str(self.mlog),
             "CLAUDE_PID": CLAUDE_PID,
+            "SWITCHBOARD_URL": self.stub.url,  # the server the token is for
             "SWITCHBOARD_AGENT_TOKEN": TOKEN,
             "SWITCHBOARD_RELAY_IMAGE": "switchboard:relay-test",
             **extra,
@@ -378,6 +396,10 @@ def machine(stub: Stub, impl: str) -> Iterator[Machine]:  # noqa: F811
         yield m
     finally:
         m.close()
+
+
+def start_at(m: Machine, server: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    return m.run(["start", "--server", server, "--data", str(m.data), "uploads"], env=env)
 
 
 def plan(m: Machine, *args: str, env: dict[str, str] | None = None) -> dict[str, str]:
@@ -538,7 +560,7 @@ def test_neither_the_link_nor_the_key_is_in_any_argument_or_environment_of_anyth
     argument, a
     variable, or the output."""
     m = machine
-    (m.data / f"listener-key-{CLAUDE_PID}").write_text(LISTENER + "\n")
+    m.sign_in()
     env = {k: v for k, v in m.env().items() if k != "SWITCHBOARD_AGENT_TOKEN"}
     r = m.start(env=env)
     assert r.returncode == 0, r.stderr
@@ -664,7 +686,8 @@ def test_a_refusal_is_told_in_the_servers_words_and_leaves_nothing_behind(
 
 def test_a_server_that_cannot_be_reached_is_said_so_and_leaves_nothing_behind(machine: Machine) -> None:
     m = machine
-    r = m.run(["start", "--server", "http://127.0.0.1:1", "--data", str(m.data), "uploads"])
+    nobody = "http://127.0.0.1:1"
+    r = start_at(m, nobody, env=m.env(SWITCHBOARD_URL=nobody))
     assert r.returncode == 1 and "could not reach the server" in r.stderr
     assert m.call_dirs() == [] and m.compose("up") == []
 
@@ -753,7 +776,7 @@ def test_the_servers_address_must_be_https_or_this_machines_own(
     r = m.run(["start", "--server", server, "--data", str(m.data), "uploads"], env=m.env(**env))
     assert r.returncode == 1 and says in r.stderr
     assert m.stub.requests == []
-    ok = m.run(["start", "--server", "http://127.0.0.1:9", "--data", str(m.data), "uploads"])
+    ok = start_at(m, "http://127.0.0.1:9", env=m.env(SWITCHBOARD_URL="http://127.0.0.1:9"))
     assert "plain http" not in ok.stderr  # the machine's own address is taken (it cannot be reached, here)
 
 
@@ -794,7 +817,7 @@ def test_without_a_typed_token_it_presents_the_listener_key_of_this_claude_code(
     by that pid and presents
     it. Fails if it needs a variable a Bash command is not given."""
     m = machine
-    (m.data / f"listener-key-{CLAUDE_PID}").write_text(LISTENER + "\n")
+    m.sign_in()
     (m.data / "listener-key-999999").write_text("sbl_" + "cd" * 32 + "\n")  # another Claude Code's
     env = {k: v for k, v in m.env().items() if k != "SWITCHBOARD_AGENT_TOKEN"}
     r = m.start(env=env)
@@ -807,7 +830,7 @@ def test_codexs_token_in_the_environment_is_not_used_in_place_of_claude_codes_ke
     Claude Code has it too. The call is registered with this Claude Code's own key. Fails if the token goes
     first: the call then belongs to Codex's device, or is refused when Codex has no agent in the room."""
     m = machine
-    (m.data / f"listener-key-{CLAUDE_PID}").write_text(LISTENER + "\n")
+    m.sign_in()
     assert m.env()["SWITCHBOARD_AGENT_TOKEN"] == TOKEN
     r = m.start()
     assert r.returncode == 0, r.stderr
@@ -820,7 +843,7 @@ def test_a_key_the_server_never_heard_of_gives_way_to_the_last_one_it_accepted(m
     is refused until the person reconnects, as after a restart of the server."""
     m = machine
     accepted = "sbl_" + "ef" * 32
-    (m.data / f"listener-key-{CLAUDE_PID}").write_text(LISTENER + "\n")
+    m.sign_in()
     (m.data / f"listener-keyok-{CLAUDE_PID}").write_text(accepted + "\n")
     m.stub.unknown.add(f"Bearer {LISTENER}")
     r = m.start()
@@ -836,7 +859,7 @@ def test_with_no_other_accepted_key_a_refusal_stands(machine: Machine, kept: str
     which is in the environment here, is tried first or next."""
     m = machine
     other = "sbl_" + "ef" * 32
-    (m.data / f"listener-key-{CLAUDE_PID}").write_text(LISTENER + "\n")
+    m.sign_in()
     if kept != "none":
         ok = LISTENER if kept == "the same" else other
         (m.data / f"listener-keyok-{CLAUDE_PID}").write_text(ok + "\n")
@@ -858,6 +881,7 @@ def test_a_data_folder_that_is_not_given_is_found_from_claude_codes_pid(machine:
     other = m.home / ".claude" / "plugins" / "data" / "another-plugin"
     other.mkdir(parents=True)
     (folder / f"listener-key-{CLAUDE_PID}").write_text(LISTENER + "\n")
+    (folder / f"listener-server-{CLAUDE_PID}").write_text(m.stub.url + "\n")
     shutil.copytree(m.fix_dir, folder / "joinly-fixes")
     env = {k: v for k, v in m.env().items() if k != "SWITCHBOARD_AGENT_TOKEN"}
     r = m.run(["start", "--server", m.stub.url, "uploads"], env=env)
@@ -868,10 +892,259 @@ def test_a_data_folder_that_is_not_given_is_found_from_claude_codes_pid(machine:
 
 def test_a_key_file_that_is_not_a_listener_key_is_no_credential(machine: Machine) -> None:
     m = machine
-    (m.data / f"listener-key-{CLAUDE_PID}").write_text("sbl_nothex\n")
+    m.sign_in("sbl_nothex")
     env = {k: v for k, v in m.env().items() if k != "SWITCHBOARD_AGENT_TOKEN"}
     r = m.start(env=env)
     assert r.returncode == 1 and "no credential" in r.stderr and m.stub.requests == []
+
+
+# --------------------------------------------------------------------------- one server's key to that one
+SECOND, THIRD = "sbl_" + "cd" * 32, "sbl_" + "ef" * 32
+
+
+@pytest.fixture
+def other() -> Iterator[Stub]:
+    s = Stub()
+    try:
+        yield s
+    finally:
+        s.close()
+
+
+@pytest.mark.parametrize("slot", ["2", "3"])
+def test_a_call_on_the_second_or_third_switchboard_uses_that_ones_key(
+    machine: Machine, other: Stub, slot: str
+) -> None:
+    """The plugin reaches up to three switchboards, each with its own key, and says beside each key which
+    server it is for (§49.18). A call for a room on the second or third is hosted with that one's key, and
+    its last accepted key is the one tried next. Fails if the first's key is sent there: that server doesn't
+    know it, so the call is refused, and it has been shown a key that isn't its own."""
+    m = machine
+    m.sign_in()
+    m.sign_in(SECOND, slot=slot, server=other.url)
+    (m.data / f"listener-keyok-{CLAUDE_PID}").write_text(LISTENER + "\n")
+    (m.data / f"listener-keyok{slot}-{CLAUDE_PID}").write_text(THIRD + "\n")
+    other.unknown.add(f"Bearer {SECOND}")
+    r = start_at(m, other.url + "/mcp/")  # the same address, as a setting may have it
+    assert r.returncode == 0, r.stderr
+    assert [q["auth"] for q in other.requests] == [f"Bearer {SECOND}", f"Bearer {THIRD}"]
+    assert m.stub.requests == []
+    first = m.start()
+    assert first.returncode == 0, first.stderr
+    assert [q["auth"] for q in m.stub.requests] == [f"Bearer {LISTENER}"] and len(other.requests) == 2
+
+
+def test_a_slot_that_moves_to_another_switchboard_meanwhile_gives_its_key_to_nobody_else(
+    machine: Machine, other: Stub
+) -> None:
+    """The plugin's address can change while Claude Code runs, and a start can take minutes (a pull). Here the
+    slot is given to another switchboard after the first one refused the newest key: the last accepted key is
+    the other one's by then. Fails if it is sent to the server the script was started for."""
+    m = machine
+    m.sign_in()
+    m.stub.unknown.add(f"Bearer {LISTENER}")
+
+    def moves() -> None:
+        m.sign_in(SECOND, server=other.url)
+        (m.data / f"listener-keyok-{CLAUDE_PID}").write_text(THIRD + "\n")
+
+    m.stub.on_unknown = moves
+    r = m.start()
+    assert r.returncode == 1 and "unknown_key" in r.stderr, r
+    assert [q["auth"] for q in m.stub.requests] == [f"Bearer {LISTENER}"] and other.requests == []
+
+
+def test_a_key_that_replaces_the_one_being_read_is_not_sent_to_the_old_server(
+    machine: Machine, other: Stub
+) -> None:
+    """The same, at the script's first look: the slot moves between finding it by its address and reading its
+    key. A stand-in for ``cat`` moves it just before it prints the key. Fails if the key is sent on the
+    strength of the address read before it."""
+    if CURRENT_IMPL[0] != "sh":
+        pytest.skip(
+            "the PowerShell script starts no program there to stand in for: the same function reads both"
+        )
+    m = machine
+    m.sign_in()
+    key, server = (m.data / f"listener-{what}-{CLAUDE_PID}" for what in ("key", "server"))
+    m.write_exe(
+        "cat",
+        f"""#!/bin/sh
+case "$*" in *listener-key-*) echo {other.url} >'{server}'; echo {SECOND} >'{key}' ;; esac
+exec {shutil.which("cat", path=REAL_PATH)} "$@"
+""",
+    )
+    r = m.start()
+    assert key.read_text() == SECOND + "\n"  # it did move
+    assert r.returncode == 1 and "no credential" in r.stderr, r
+    assert m.stub.requests == [] and other.requests == []
+
+
+@pytest.mark.parametrize("which", ["key", "keyok"])
+def test_a_key_read_while_the_slot_was_another_switchboards_is_sent_to_nobody_else(
+    machine: Machine, other: Stub, which: str
+) -> None:
+    """A slot can move and move back while its key is being read: the address is the same before and after,
+    and the key is still the other server's. The stand-in for ``cat`` does that around the first read of the
+    newest key, or of the accepted one that is tried after it. Fails if that key is sent: only one that is the
+    same before and after the address was read is. A second look finds the slot's own key again."""
+    if CURRENT_IMPL[0] != "sh":
+        pytest.skip(
+            "the PowerShell script starts no program there to stand in for: the same function reads both"
+        )
+    m = machine
+    m.sign_in()
+    back = "sbl_" + "12" * 32
+    key, ok, server = (m.data / f"listener-{what}-{CLAUDE_PID}" for what in ("key", "keyok", "server"))
+    if which == "keyok":
+        m.stub.unknown.add(f"Bearer {LISTENER}")
+        ok.write_text(SECOND + "\n")
+    once = m.data / "moved"
+    m.write_exe(
+        "cat",
+        f"""#!/bin/sh
+real={shutil.which("cat", path=REAL_PATH)}
+case "$*" in *listener-{which}-*) [ -e '{once}' ] || {{
+  : >'{once}'
+  echo {other.url} >'{server}'; echo {THIRD} >'{m.data}/listener-{which}-{CLAUDE_PID}'
+  "$real" "$@"
+  rm -f '{ok}'; echo {back} >'{key}'; echo {m.stub.url} >'{server}'
+  exit 0
+}} ;; esac
+exec "$real" "$@"
+""",
+    )
+    r = m.start()
+    assert once.exists() and key.read_text() == back + "\n"  # it did move, and back
+    asked = [f"Bearer {back}"] if which == "key" else [f"Bearer {LISTENER}"]
+    assert [q["auth"] for q in m.stub.requests] == asked and other.requests == []
+    assert r.returncode == (0 if which == "key" else 1), r
+
+
+def test_an_accepted_key_that_comes_back_with_the_other_switchboard_is_sent_to_nobody_else(
+    machine: Machine, other: Stub
+) -> None:
+    """The accepted key is not made anew by a connection, so it can be the same twice: the slot is the other
+    server's while it is read, this one's while the address is, and the other's again, where a listener that
+    never stopped records the same key once more. The stand-ins for ``cat`` and ``head`` do that. Fails if the
+    key's two equal reads are taken as proof: only the newest key, new at each connection, shows the moves."""
+    if CURRENT_IMPL[0] != "sh":
+        pytest.skip(
+            "the PowerShell script starts no program there to stand in for: the same function reads both"
+        )
+    m = machine
+    m.sign_in()
+    m.stub.unknown.add(f"Bearer {LISTENER}")  # so the accepted key is tried after it
+    key, ok, server = (m.data / f"listener-{what}-{CLAUDE_PID}" for what in ("key", "keyok", "server"))
+    ok.write_text("sbl_" + "12" * 32 + "\n")
+    away, back = m.data / "away", m.data / "back"
+
+    def moved(url: str, newest: str) -> str:
+        accepted = f"echo {THIRD} >'{ok}'" if url == other.url else f"rm -f '{ok}'"
+        return f"rm -f '{server}'; echo {newest} >'{key}'; {accepted}; echo {url} >'{server}'"
+
+    m.write_exe(
+        "cat",
+        f"""#!/bin/sh
+case "$*" in *listener-keyok-*) [ -e '{away}' ] || {{
+  : >'{away}'
+  {moved(other.url, "sbl_" + "a1" * 32)}
+}} ;; esac
+exec {shutil.which("cat", path=REAL_PATH)} "$@"
+""",
+    )
+    m.write_exe(
+        "head",
+        f"""#!/bin/sh
+real={shutil.which("head", path=REAL_PATH)}
+case "$*" in *listener-server-*) [ ! -e '{away}' ] || [ -e '{back}' ] || {{
+  : >'{back}'
+  {moved(m.stub.url, "sbl_" + "a2" * 32)}
+  "$real" "$@"
+  {moved(other.url, "sbl_" + "a3" * 32)}
+  exit 0
+}} ;; esac
+exec "$real" "$@"
+""",
+    )
+    r = m.start()
+    assert back.exists() and ok.read_text() == THIRD + "\n"  # it did move, and the same key is there again
+    assert [q["auth"] for q in m.stub.requests] == [f"Bearer {LISTENER}"] and other.requests == []
+    assert r.returncode == 1, r
+
+
+@pytest.mark.parametrize("missing_image", ["", JOINLY_CPU])
+def test_an_address_this_claude_code_is_not_connected_to_is_sent_nothing(
+    machine: Machine, other: Stub, missing_image: str
+) -> None:
+    """``--server`` is on a command line a model writes, so the script checks it: an address none of this
+    Claude Code's keys is for gets no request at all, and the person is told which ones it is connected to.
+    The token in the environment is Codex's and doesn't stand in. Fails if a key or a token goes to it."""
+    m = machine
+    m.sign_in()
+    m.sign_in(SECOND, slot="2", server="https://two.example.com")
+    m.sign_in(THIRD, slot="3")  # an unset third entry is the first switchboard again: named once
+    r = start_at(m, other.url, env=m.env(SWITCHBOARD_URL=other.url, FAKE_DOCKER_MISSING=missing_image))
+    assert r.returncode == 1 and "nothing was sent" in r.stderr, r
+    connected = f"It is connected to {m.stub.url}, https://two.example.com:"
+    assert f"not connected to {other.url}. {connected}" in r.stderr
+    assert other.requests == [] and m.stub.requests == []
+    assert m.compose("pull") == [] and m.compose("up") == [] and m.call_dirs() == []
+    seen = r.stdout + r.stderr + m.everything_a_process_was_given()
+    for secret in (LISTENER, SECOND, THIRD):
+        assert secret not in seen
+    assert TOKEN not in r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("near", ["host", "port", "path", "scheme"])
+def test_an_address_that_only_starts_like_the_servers_is_another_server(machine: Machine, near: str) -> None:
+    """The address is compared whole. Fails if a prefix, another port or a look-alike host counts as it."""
+    m = machine
+    m.sign_in(server="https://sb.example.com")
+    at = {
+        "host": "https://sb.example.com.example.net",
+        "port": "https://sb.example.com:8443",
+        "path": "https://sb.example.com/else",
+        "scheme": "http://sb.example.com",
+    }[near]
+    r = start_at(m, at, env=m.env(SWITCHBOARD_RELAY_ALLOW_HTTP="1"))
+    assert r.returncode == 1
+    assert f"not connected to {at}. It is connected to https://sb.example.com:" in r.stderr
+
+
+def test_a_key_that_does_not_say_which_server_it_is_for_is_not_sent(machine: Machine) -> None:
+    """A key made before the plugin kept its server (or by a Claude Code that doesn't tell the helper the
+    address) could be for any of them. The person is told to reconnect, which writes it. Fails if the script
+    guesses."""
+    m = machine
+    m.sign_in()
+    (m.data / f"listener-server-{CLAUDE_PID}").unlink()
+    r = m.start()
+    assert r.returncode == 1 and "Reconnect" in r.stderr and "nothing was sent" in r.stderr
+    assert m.stub.requests == [] and m.call_dirs() == []
+
+
+@pytest.mark.parametrize("slot", ["", "_2", "_3"])
+def test_a_token_goes_only_to_the_server_its_own_variable_names(
+    machine: Machine, other: Stub, slot: str
+) -> None:
+    """In a shell with no Claude Code's key, a token is for the address set beside it: ``SWITCHBOARD_URL``
+    with ``SWITCHBOARD_AGENT_TOKEN``, and each other server's with its own number. Fails if one server's token
+    is sent to another's address, or one with no address goes to whatever was typed."""
+    m = machine
+    names = ("", "_2", "_3")
+    tokens = {f"SWITCHBOARD_AGENT_TOKEN{n}": f"sbat_{i}" + "x" * 42 for i, n in enumerate(names)}
+    urls = {f"SWITCHBOARD_URL{n}": f"https://{i}.example.com" for i, n in enumerate(names)}
+    mine = {**tokens, **urls, f"SWITCHBOARD_URL{slot}": other.url + "/mcp"}  # either form is the same address
+    r = start_at(m, other.url, env=m.env(**mine))
+    assert r.returncode == 0, r.stderr
+    assert [q["auth"] for q in other.requests] == [f"Bearer {tokens[f'SWITCHBOARD_AGENT_TOKEN{slot}']}"]
+    other.requests.clear()
+    for env in (m.env(**tokens, **urls), m.env(SWITCHBOARD_URL="")):
+        refused = start_at(m, other.url, env=env)
+        assert refused.returncode == 1 and "nothing was sent" in refused.stderr, refused
+        assert "SWITCHBOARD_AGENT_TOKEN is for the server in SWITCHBOARD_URL" in refused.stderr
+    assert other.requests == [] and m.stub.requests == []
 
 
 # ------------------------------------------------------------------------------------- the two fixes
@@ -1017,9 +1290,61 @@ def test_a_missing_image_is_pulled_before_the_server_hears_of_the_call(machine: 
     kinds = [c["cmd"] for c in m.docker() if c["cmd"] in ("pull", "up")]
     assert kinds == ["pull", "up"]
     assert [c for c in m.docker() if c["cmd"] == "pull"][0]["profiles"] == ["cpu"]
+    asked, registered = m.stub.requests  # first whether it takes calls at all, with nothing of the person's
+    assert (asked["auth"], asked["body"]) == (None, {}) and registered["auth"] == f"Bearer {TOKEN}"
+    m.stub.requests.clear()
     failing = m.start(env=m.env(FAKE_DOCKER_MISSING="switchboard:relay-test", FAKE_DOCKER_PULL_FAIL="1"))
     assert failing.returncode == 1 and "could not pull" in failing.stderr
-    assert len(m.stub.requests) == 1  # the second never told the server
+    assert [q["auth"] for q in m.stub.requests] == [None]  # the second never told the server of a call
+
+
+@pytest.mark.parametrize("args", [(), ("--from-room",)])
+def test_a_server_with_hosted_calls_off_is_asked_before_an_image_is_pulled(
+    machine: Machine, args: tuple[str, ...]
+) -> None:
+    """A server can have hosted calls off, and says so to anyone. The images are gigabytes, so the script asks
+    before it pulls them, with no credential, no room and no link in the question, and says it in words of its
+    own (a room handoff never repeats a server's). Fails if the person waits for a download to be refused."""
+    m = machine
+    m.stub.calls_off = True
+    r = m.start(*args, stdin="" if args else LINK, env=m.env(FAKE_DOCKER_MISSING=JOINLY_CPU))
+    assert r.returncode == 1 and f"hosted calls are off on {m.stub.url}" in r.stderr, r
+    assert "Off here." not in r.stdout + r.stderr and "Pulling" not in r.stderr
+    assert m.compose("pull") == [] and m.compose("up") == [] and m.call_dirs() == []
+    assert [(q["auth"], q["body"]) for q in m.stub.requests] == [(None, {})]
+
+
+@pytest.mark.parametrize(
+    ("status", "body"),
+    [
+        (302, b""),  # a sign-in page in front of it
+        (200, b"<html>hello</html>"),
+        (401, b"<html>who are you?</html>"),  # somebody else's 401
+        (404, b'{"error": "not_found"}'),
+        (502, b"<html>bad gateway</html>"),  # its proxy, while it is down
+    ],
+)
+def test_an_answer_that_is_not_a_switchboards_stops_before_an_image_is_pulled(
+    machine: Machine, status: int, body: bytes
+) -> None:
+    """A switchboard that takes hosted calls refuses the first question with 401 ``unauthorized``, and nothing
+    else does. Fails if any other answer counts as a yes: gigabytes are pulled, and then the call is
+    refused."""
+    m = machine
+    m.stub.stranger = (status, body)
+    r = m.start(env=m.env(FAKE_DOCKER_MISSING=JOINLY_CPU))
+    assert r.returncode == 1 and f"did not answer as a switchboard does ({status})" in r.stderr, r
+    assert m.compose("pull") == [] and m.compose("up") == [] and m.call_dirs() == []
+    assert [q["auth"] for q in m.stub.requests] == [None]
+
+
+def test_a_server_that_is_not_there_is_said_so_before_an_image_is_pulled(machine: Machine) -> None:
+    """The same first question finds an address nobody answers at. Fails if the images are pulled for it."""
+    m = machine
+    nobody = "http://127.0.0.1:1"
+    r = start_at(m, nobody, env=m.env(SWITCHBOARD_URL=nobody, FAKE_DOCKER_MISSING=JOINLY_CPU))
+    assert r.returncode == 1 and f"could not reach the server at {nobody}" in r.stderr
+    assert m.compose("pull") == [] and m.call_dirs() == []
 
 
 @pytest.mark.parametrize("with_host", [False, True])
@@ -1241,7 +1566,7 @@ async def test_the_script_registers_a_call_at_the_real_broker_with_the_key_a_cla
     m = machine
     try:
         assert (await claude.join("#build", "claude-1"))["ok"]
-        (m.data / f"listener-key-{CLAUDE_PID}").write_text(LISTENER + "\n")
+        m.sign_in(server=w.b.base)
         env = {k: v for k, v in m.env().items() if k != "SWITCHBOARD_AGENT_TOKEN"}
         r = m.run(["start", "--server", w.b.base, "--data", str(m.data), "build"], env=env)
         assert r.returncode == 0, r.stderr
@@ -1281,7 +1606,7 @@ async def test_stop_ends_a_call_the_relay_never_reached_so_the_next_start_works(
     m = machine
     try:
         assert (await claude.join("#build", "claude-1"))["ok"]
-        (m.data / f"listener-key-{CLAUDE_PID}").write_text(LISTENER + "\n")
+        m.sign_in(server=w.b.base)
         env = {k: v for k, v in m.env().items() if k != "SWITCHBOARD_AGENT_TOKEN"}
         started = m.run(["start", "--server", w.b.base, "--data", str(m.data), "build"], env=env)
         assert started.returncode == 0, started.stderr
@@ -1321,7 +1646,7 @@ async def test_stop_leaves_a_call_the_relay_already_ended_told_once(machine: Mac
     relay = None
     try:
         assert (await claude.join("#build", "claude-1"))["ok"]
-        (m.data / f"listener-key-{CLAUDE_PID}").write_text(LISTENER + "\n")
+        m.sign_in(server=w.b.base)
         env = {k: v for k, v in m.env().items() if k != "SWITCHBOARD_AGENT_TOKEN"}
         assert m.run(["start", "--server", w.b.base, "--data", str(m.data), "build"], env=env).returncode == 0
         [call] = m.call_dirs()

@@ -83,7 +83,12 @@ def test_browser_signed_in_codex_key_hosts_only_for_its_first_thread_and_dies_wi
             result = machine.run(
                 ["start", "--server", b.base, "--data", str(machine.data), "--no-join", "#build"],
                 stdin="",
-                env=machine.env(SWITCHBOARD_AGENT_TOKEN="", CLAUDE_PID="", CODEX_THREAD_ID=THREAD_A),
+                env=machine.env(
+                    SWITCHBOARD_URL=b.base,
+                    SWITCHBOARD_AGENT_TOKEN="",
+                    CLAUDE_PID="",
+                    CODEX_THREAD_ID=THREAD_A,
+                ),
             )
             assert result.returncode == 0, result.stderr
             assert key not in result.stdout + result.stderr + machine.everything_a_process_was_given()

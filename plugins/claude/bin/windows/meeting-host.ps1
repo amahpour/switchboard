@@ -162,15 +162,54 @@ function Read-Key([string]$path) { # the listener key in a file, or ''
     $k = Read-Text $path
     if ($k -cmatch '^sbl_[0-9a-f]{64}\z') { $k } else { '' }
 }
-function Accepted-Key([string]$data) { # the last key the server accepted for this Claude Code, which bin/listen keeps, or ''
-    if (Test-Path -LiteralPath (Join-Path $plugin '.codex-plugin')) { return '' }
-    $id = Claude-Pid
-    if ($id -le 0) { return '' }
-    Read-Key (Join-Path $data "listener-keyok-$id")
+# A credential goes only to the server it was made for, as in bin/meeting-host: a key to the address headers.ps1 wrote
+# beside it, a token to the address in its own variable. Any other --server is refused before anything is sent.
+function Origin([string]$url) { # a server's address as it is compared and called: with no slash at its end, and no /mcp (settings may have it)
+    ($url.TrimEnd('/') -creplace '/mcp\z', '').TrimEnd('/')
 }
-function Credential([string]$data) { # this Claude Code's listener key, else the agent token; '' when there is neither
+function Find-Slot([string]$data, [string]$server) { # which of the plugin's switchboards $server is, by the files beside this Claude Code's keys
+    $found = @{ Slot = 'none'; Keyed = $false; Known = @() }
+    if (Test-Path -LiteralPath (Join-Path $plugin '.codex-plugin')) { return $found }
+    $id = Claude-Pid
+    if ($id -le 0) { return $found }
+    foreach ($n in '', '2', '3') {
+        if (-not (Test-Path -LiteralPath (Join-Path $data "listener-key$n-$id"))) { continue }
+        $found.Keyed = $true
+        $at = Read-Text (Join-Path $data "listener-server$n-$id")
+        if (-not $at -or $found.Known -ccontains $at) { continue } # an unset second or third entry is the first switchboard again
+        $found.Known += $at
+        if ($at -ceq $server) { $found.Slot = $n }
+    }
+    $found
+}
+function Slot-Key([string]$data, [string]$server, $found, [string]$which) { # the key in $server's slot (`key`, or `keyok`: the last one the server accepted, which listen.ps1 keeps), or ''
+    # A reconnect may be giving the slot to another switchboard meanwhile, or back. While an address is there, the keys
+    # beside it are its own (headers.ps1), and every connection makes a new key, never one twice: so with the newest key
+    # the same before and after, $server's address was there all along, and a key the same around it is $server's. (The
+    # accepted key alone doesn't tell: a listener still running at the other server can put the same one there again)
+    if ($found.Slot -ceq 'none') { return '' }
+    $file = Join-Path $data "listener-$which$($found.Slot)-$(Claude-Pid)"
+    $newest = Join-Path $data "listener-key$($found.Slot)-$(Claude-Pid)"
+    for ($try = 0; $try -lt 3; $try++) { # a reconnect to $server itself changes the key too: read again
+        $was = Read-Key $newest
+        $k = Read-Key $file
+        if ((Read-Text (Join-Path $data "listener-server$($found.Slot)-$(Claude-Pid)")) -cne $server) { return '' }
+        if ((Read-Key $file) -ceq $k -and (Read-Key $newest) -ceq $was) { return $k }
+    }
+    ''
+}
+function Env-Token([string]$server) { # the agent token the environment has for $server, or '': each address has its own token
+    foreach ($n in '', '_2', '_3') {
+        $token = [string][Environment]::GetEnvironmentVariable("SWITCHBOARD_AGENT_TOKEN$n")
+        if ($token -and (Origin ([Environment]::GetEnvironmentVariable("SWITCHBOARD_URL$n"))) -ceq $server) { return $token }
+    }
+    ''
+}
+function Credential([string]$data, [string]$server, $found) { # for $server: this Claude Code's listener key, else the agent token; or ''
     if (Test-Path -LiteralPath (Join-Path $plugin '.codex-plugin')) {
-        if ($env:SWITCHBOARD_AGENT_TOKEN) { return [string]$env:SWITCHBOARD_AGENT_TOKEN }
+        $token = Env-Token $server
+        if ($token) { return $token }
+        if ((Origin $env:SWITCHBOARD_URL) -cne $server) { return '' }
         if ($env:CODEX_THREAD_ID -cnotmatch '^[A-Za-z0-9_-]{1,128}\z') { return '' }
         $id = $PID
         for ($hops = 0; $hops -lt 32; $hops++) {
@@ -187,12 +226,24 @@ function Credential([string]$data) { # this Claude Code's listener key, else the
     }
     # This Claude Code's own key comes first: a token in the environment can be Codex's, whose device the call would
     # then be registered as (docs/DESIGN.md section 49.18). A shell a person opened has no such key, only the token.
-    $id = Claude-Pid
-    if ($id -gt 0) {
-        $file = Join-Path $data "listener-key-$id"
-        if (Test-Path -LiteralPath $file) { return (Read-Key $file) }
+    if ($found.Keyed) {
+        return (Slot-Key $data $server $found 'key')
     }
-    First $env:CLAUDE_PLUGIN_OPTION_TOKEN $env:SWITCHBOARD_AGENT_TOKEN
+    Env-Token $server
+}
+function No-Credential([string]$data, [string]$server, $found) { # says why there is nothing to send to $server, and exits 1
+    if ($found.Keyed -and $found.Slot -ceq 'none') {
+        if ($found.Known.Count -eq 0) { Die 'nothing was sent: this Claude Code''s key does not say which server it is for. In Claude Code, /mcp, choose switchboard, then Reconnect, and ask again; if it says this again, update Claude Code' }
+        Die "nothing was sent: this Claude Code is not connected to $server. It is connected to $($found.Known -join ', '): pass the one the room is on as --server"
+    }
+    $url = Origin $env:SWITCHBOARD_URL
+    if (-not $found.Keyed -and $env:SWITCHBOARD_AGENT_TOKEN -and $url -cne $server) {
+        Die "nothing was sent: SWITCHBOARD_AGENT_TOKEN is for the server in SWITCHBOARD_URL ($(First $url 'not set')), and this call is for $server. Set SWITCHBOARD_URL to the server the token was made on"
+    }
+    if (Test-Path -LiteralPath (Join-Path $plugin '.codex-plugin')) {
+        Die 'no credential: hosting from Codex needs SWITCHBOARD_URL, and SWITCHBOARD_AGENT_TOKEN or browser sign-in with http_headers_helper configured and a current thread; see the Codex hosting guide'
+    }
+    Die "no credential: this Claude Code has no agent token in its environment and no listener key in $data (listener-key-<its pid>); sign in to switchboard from Claude Code (/mcp, then Authenticate) or set the plugin's token, then ask again"
 }
 function Make-Private([string]$path) { # readable by the user only: 0600, or on Windows an access list of the user alone
     if (-not $windows) {
@@ -440,7 +491,7 @@ function Cmd-Start([string[]]$rest) {
     if ($room -cnotmatch '^[A-Za-z0-9._-]{1,64}\z') { Usage 'start: a room is letters, digits, . _ - (as in #uploads)' }
     $server = First $o['--server'] (First $env:SWITCHBOARD_URL $env:CLAUDE_PLUGIN_OPTION_SERVER_URL)
     if (-not $server) { Die 'which server? pass --server URL (the plugin''s server_url)' }
-    $server = $server.TrimEnd('/')
+    $server = Origin $server
     $allowHttp = $env:SWITCHBOARD_RELAY_ALLOW_HTTP -ceq '1'
     if ($server -cmatch '^https://') { }
     elseif ($server -cmatch '^http://(localhost|[^/:]+\.localhost|127\.0\.0\.1)(:[0-9]+)?(/|\z)') { }
@@ -467,11 +518,9 @@ function Cmd-Start([string[]]$rest) {
     if (-not (Test-Path -LiteralPath $compose)) { Die 'the plugin has no meeting/compose.yaml: reinstall the plugin' }
     $data = Data-Dir $o['--data']
     [void][IO.Directory]::CreateDirectory($data)
-    $cred = Credential $data
-    if (-not $cred -and (Test-Path -LiteralPath (Join-Path $plugin '.codex-plugin'))) {
-        Die 'no credential: hosting from Codex needs SWITCHBOARD_AGENT_TOKEN or browser sign-in with http_headers_helper configured and a current thread; see the Codex hosting guide'
-    }
-    if (-not $cred) { Die "no credential: this Claude Code has no agent token in its environment and no listener key in $data (listener-key-<its pid>); sign in to switchboard from Claude Code (/mcp, then Authenticate) or set the plugin's token, then ask again" }
+    $found = Find-Slot $data $server
+    $cred = Credential $data $server $found
+    if (-not $cred) { No-Credential $data $server $found }
     $forced = if ($o['--cpu']) { 'cpu' } elseif ($o['--gpu']) { 'gpu' } else { '' }
     $d = Choose-Device $forced
     $device = $d.Device
@@ -510,7 +559,34 @@ function Cmd-Start([string[]]$rest) {
     $hash = Sha256Hex ([Text.Encoding]::ASCII.GetBytes($key))
     $fp8 = $hash.Substring(0, 8)
     $project = "$ProjectPrefix$fp8"
+    Add-Type -AssemblyName System.Net.Http
+    try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
+    $handler = New-Object Net.Http.HttpClientHandler
+    $handler.AllowAutoRedirect = $false # a redirect would carry the credential to wherever it points
+    $client = New-Object Net.Http.HttpClient $handler
+    $client.Timeout = [TimeSpan]::FromSeconds(30)
+    function JsonField([string]$name) { $mm = [regex]::Match($text, '"' + $name + '":\s*"([^"]*)"'); if ($mm.Success) { $mm.Groups[1].Value } else { '' } }
+    function Register([string]$with, [string]$body) { # with a credential, or none: the status and the answer
+        $req = New-Object Net.Http.HttpRequestMessage ([Net.Http.HttpMethod]::Post), "$server/mcp/meeting/host"
+        if ($with) { [void]$req.Headers.TryAddWithoutValidation('Authorization', "Bearer $with") }
+        [void]$req.Headers.TryAddWithoutValidation('User-Agent', 'switchboard-meeting-host')
+        $req.Headers.ExpectContinue = $false
+        $req.Content = New-Object Net.Http.StringContent $body, (New-Object Text.UTF8Encoding $false), 'application/json'
+        try {
+            $res = $client.SendAsync($req).Result
+            [int]$res.StatusCode
+            [Text.Encoding]::UTF8.GetString($res.Content.ReadAsByteArrayAsync().Result)
+        } catch { 0; '' }
+    }
     if ($missing.Count -gt 0) {
+        # ask the server first, with no credential: one that has hosted calls off, or is not there, says so before
+        # gigabytes are pulled for a call it will not take
+        $status, $text = Register '' '{}'
+        if ($status -eq 0) { Die "could not reach the server at $server" }
+        if ((JsonField 'error') -ceq 'hosted_calls_off') { Die "hosted calls are off on $server (hosted_calls_off), so nothing was downloaded. Whoever runs that server turns them on" }
+        # one that takes them says 401 unauthorized, as every 1.x server does; anything else (a sign-in page, a proxy's
+        # error) is not a switchboard that can host this call now
+        if ($status -ne 401 -or (JsonField 'error') -cne 'unauthorized') { Die "$server did not answer as a switchboard does ($status), so nothing was downloaded. Check that it is running and that the address is right, then ask again" }
         Err ('Pulling: ' + ($missing -join ' ') + ' (this can take a few minutes)')
         $code = Compose $imgVars @('-f', $compose, '--profile', $device, 'pull')
         if ($code -ne 0) { Die 'could not pull the images' }
@@ -530,31 +606,12 @@ function Cmd-Start([string[]]$rest) {
     if ((Test-Path -LiteralPath (Join-Path $plugin '.codex-plugin')) -and $cred.StartsWith('sbl_')) {
         $body = $body.Substring(0, $body.Length - 1) + ', "session": "' + $env:CODEX_THREAD_ID + '"}'
     }
-    Add-Type -AssemblyName System.Net.Http
-    try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
-    $handler = New-Object Net.Http.HttpClientHandler
-    $handler.AllowAutoRedirect = $false # a redirect would carry the credential to wherever it points
-    $client = New-Object Net.Http.HttpClient $handler
-    $client.Timeout = [TimeSpan]::FromSeconds(30)
-    function JsonField([string]$name) { $mm = [regex]::Match($text, '"' + $name + '":\s*"([^"]*)"'); if ($mm.Success) { $mm.Groups[1].Value } else { '' } }
-    function Register([string]$with) { # with a credential: the status and the answer
-        $req = New-Object Net.Http.HttpRequestMessage ([Net.Http.HttpMethod]::Post), "$server/mcp/meeting/host"
-        [void]$req.Headers.TryAddWithoutValidation('Authorization', "Bearer $with")
-        [void]$req.Headers.TryAddWithoutValidation('User-Agent', 'switchboard-meeting-host')
-        $req.Headers.ExpectContinue = $false
-        $req.Content = New-Object Net.Http.StringContent $body, (New-Object Text.UTF8Encoding $false), 'application/json'
-        try {
-            $res = $client.SendAsync($req).Result
-            [int]$res.StatusCode
-            [Text.Encoding]::UTF8.GetString($res.Content.ReadAsByteArrayAsync().Result)
-        } catch { 0; '' }
-    }
-    $status, $text = Register $cred
+    $status, $text = Register $cred $body
     # A reconnect the server never heard of (it was restarting) leaves a key it doesn't know: the last one it accepted
     # is tried once, as session.ps1 does (docs/DESIGN.md section 49.11)
     if ($status -eq 401 -and (JsonField 'error') -ceq 'unknown_key') {
-        $ok = Accepted-Key $data
-        if ($ok -and $ok -cne $cred) { $status, $text = Register $ok }
+        $ok = Slot-Key $data $server $found 'keyok'
+        if ($ok -and $ok -cne $cred) { $status, $text = Register $ok $body }
         $ok = ''
     }
     $cred = ''

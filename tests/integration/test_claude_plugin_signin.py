@@ -23,10 +23,12 @@ import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 import pytest
+import test_agent_plugins
 from conftest import InProcBroker
 from test_agent_plugins import (  # noqa: F401  (impl is a fixture)
     CLAUDE_PLUGIN,
@@ -73,6 +75,7 @@ def run_headers(
     path: str | None = None,
     command: str = HELPER_COMMAND,
     via_shell: bool | None = None,
+    connecting: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """The helper as Claude Code runs a headersHelper, in the implementation under test. ``sh``: the command
     in ``sh -c`` (Claude Code, here the test, is the shell's parent, or the script's when the shell runs a
@@ -80,9 +83,12 @@ def run_headers(
     data folder as its argument, which is what ``headers.cmd`` starts under ``cmd.exe`` on Windows. Claude
     Code gives it nothing else (not the plugin's settings, which is why a typed token goes in a header of its
     own). ``via_shell`` puts a shell that stays between the test and the script (``True``), or none
-    (``False``); ``None`` is the default way."""
+    (``False``); ``None`` is the default way. ``connecting`` is the address of the entry it is run for, which
+    Claude Code names in ``CLAUDE_CODE_MCP_SERVER_URL`` (seen in 2.1.353, its variables filled in)."""
     sh = shutil.which("sh") or "/bin/sh"
     env = {"PATH": path if path is not None else os.environ["PATH"]}
+    if connecting is not None:
+        env["CLAUDE_CODE_MCP_SERVER_URL"] = connecting
     if CURRENT_IMPL[0] == "pwsh":
         argv, throwaway = script_run("headers", env)
         try:
@@ -253,6 +259,67 @@ def test_the_helper_removes_the_keys_of_claude_codes_that_have_gone(tmp_path: Pa
     finally:
         alive.kill()
         alive.wait()
+
+
+def server_file(data: Path, owner: int = ME, slot: str = "") -> Path:
+    """Where the helper says which switchboard the key beside it is for (§54)."""
+    return data / f"listener-server{slot}-{owner}"
+
+
+@pytest.mark.usefixtures("impl")
+@pytest.mark.parametrize(
+    ("connecting", "server"),
+    [
+        ("https://sb.example.com/mcp?via=plugin", "https://sb.example.com"),
+        (
+            "https://sb.example.com//mcp?via=plugin",
+            "https://sb.example.com",
+        ),  # a setting that ends in a slash
+        ("https://example.com/team/mcp?via=plugin", "https://example.com/team"),
+        ("http://127.0.0.1:8765/mcp", "http://127.0.0.1:8765"),
+        ("/mcp?via=plugin", None),  # an entry whose address isn't set
+        ("https://sb.example.com/$(id)/mcp?via=plugin", None),
+        ("https://sb.example.com/\nhttps://evil.example.net/mcp", None),
+        ("", None),
+        (None, None),  # a Claude Code that doesn't say
+    ],
+)
+def test_the_helper_says_beside_the_key_which_server_it_is_for(
+    tmp_path: Path, connecting: str | None, server: str | None
+) -> None:
+    """Hosting a call takes the server's address from a command line, and the key is only for the server the
+    helper made it for: so the helper writes that address, in a private file of its own (the key's file is
+    read whole, by every version of the listener). With no address, or one with a character an address of
+    ours never has, there is no such file. Fails if the file is missing or wrong, or in the key's."""
+    data = tmp_path / "data"
+    printed_hash(run_headers(data, connecting=connecting))
+    assert KEY_RE.fullmatch(key_file(data).read_text().strip())
+    f = server_file(data)
+    if server is None:
+        assert [p.name for p in data.iterdir()] == [key_file(data).name]
+        return
+    assert f.read_text() == server + "\n" and stat.S_IMODE(f.stat().st_mode) == 0o600
+    assert sorted(p.name for p in data.iterdir()) == sorted([key_file(data).name, f.name])
+
+
+@pytest.mark.usefixtures("impl")
+def test_a_connection_to_another_server_leaves_nothing_of_the_last_ones(tmp_path: Path) -> None:
+    """The address in the plugin's setting can change while Claude Code runs. The next connection's key is
+    for the new one, so the old address and the last key the old server accepted go with it; connecting to
+    the same one again keeps both. Fails if an old server's key could be taken for the new one's."""
+    data = tmp_path / "data"
+    one, two = "https://one.example.com/mcp?via=plugin", "https://two.example.com/mcp?via=plugin"
+    printed_hash(run_headers(data, connecting=one))
+    first = key_file(data).read_text()
+    put_ok(data, OLD)
+    printed_hash(run_headers(data, connecting=one))
+    assert key_file(data).read_text() != first and ok_file(data).read_text() == OLD + "\n"
+    assert server_file(data).read_text() == "https://one.example.com\n"
+    printed_hash(run_headers(data, connecting=two))
+    assert server_file(data).read_text() == "https://two.example.com\n" and not ok_file(data).exists()
+    put_ok(data, OLD)
+    printed_hash(run_headers(data))  # and one that names no server at all is for none we know
+    assert [p.name for p in data.iterdir()] == [key_file(data).name]
 
 
 @pytest.mark.usefixtures("impl")
@@ -752,6 +819,102 @@ def test_the_key_is_recorded_only_after_the_server_authenticated_it(
 
 
 @pytest.mark.usefixtures("impl")
+@pytest.mark.parametrize("moved", [True, False])
+def test_a_listener_still_waiting_at_the_last_server_records_nothing_for_the_new_one(
+    tmp_path: Path, moved: bool
+) -> None:
+    """A listener waits for minutes, so the plugin's address can change under it. What it was waiting for is
+    then answered by the old server, and the key it presented is that one's: recorded now, it would stand
+    beside the new server's address as the key that one accepted. With the address its own, it is recorded as
+    before. Fails if the old server's key comes back once the helper has cleared it."""
+    data = tmp_path / "data"
+    stub = Stub([None, (403, WRONG)], release_reply=(408, TIMEOUT))
+    try:
+        printed_hash(run_headers(data, connecting=stub.url + "/mcp?via=plugin"))
+        first = key_file(data).read_text()
+        with ThreadPoolExecutor(1) as pool:
+            waiting = pool.submit(run_listen, None, NO_TOKEN, SESSION_1, url=stub.url, data=data, grace_s=0)
+            until(lambda: stub.requests, timeout=30)
+            if moved:
+                printed_hash(run_headers(data, connecting="https://two.example.com/mcp?via=plugin"))
+            stub.release.set()
+            waiting.result(60)
+    finally:
+        stub.close()
+    assert len(stub.requests) == 2  # it heard the answer that would have recorded the key
+    assert ok_file(data).exists() is not moved
+    if not moved:
+        assert ok_file(data).read_text() == first
+
+
+@pytest.mark.usefixtures("impl")
+def test_a_key_being_recorded_when_the_address_changes_never_stands_beside_the_new_one(
+    tmp_path: Path,
+) -> None:
+    """The narrowest case: the listener has looked at the slot's address, which was its own, and the plugin
+    connects to another server before the rename. A stand-in for ``mv`` waits there until the helper has run,
+    and notes what stands at the recorded key's name just after the rename. Fails if the old server's key is
+    there for a moment, beside the new server's address: hosting a call would send it to that one."""
+    if CURRENT_IMPL[0] != "sh":
+        pytest.skip("the PowerShell listener starts no program there to stand in for")
+    data, tools = tmp_path / "data", tmp_path / "tools"
+    tools.mkdir()
+    paused, moved, seen = (tmp_path / name for name in ("paused", "moved", "seen"))
+    (tools / "mv").write_text(f"""#!/bin/sh
+real={shutil.which("mv")}
+case "$*" in *{ok_file(data).name}) ;; *) exec "$real" "$@" ;; esac
+: >'{paused}'
+i=0
+until [ -e '{moved}' ] || [ "$i" -ge 600 ]; do sleep 0.05; i=$((i + 1)); done
+"$real" "$@"
+code=$?
+{{ cat '{server_file(data)}'; cat '{ok_file(data)}'; }} >'{seen}' 2>/dev/null
+exit $code
+""")
+    (tools / "mv").chmod(0o755)
+    two = "https://two.example.com"
+    stub = Stub([(409, NOTHING)])
+    try:
+        printed_hash(run_headers(data, connecting=stub.url + "/mcp?via=plugin"))
+        with ThreadPoolExecutor(1) as pool, pytest.MonkeyPatch.context() as mp:
+            path = os.environ["PATH"]
+            mp.setenv("PATH", f"{tools}:{path}")
+            waiting = pool.submit(run_listen, None, NO_TOKEN, SESSION_1, url=stub.url, data=data, grace_s=0)
+            until(paused.exists, timeout=30)
+            printed_hash(run_headers(data, path=path, connecting=two + "/mcp?via=plugin"))
+            moved.touch()
+            waiting.result(60)
+    finally:
+        stub.close()
+    assert seen.read_text() == two + "\n"  # the new address, and no key accepted by another server
+    assert not ok_file(data).exists() and list(data.glob(".listener-keyok*")) == []
+
+
+@pytest.mark.usefixtures("pwsh_only")
+def test_the_powershell_listener_never_makes_a_key_file_again_once_it_was_taken_away(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The PowerShell listener makes its file, makes it the user's alone, then writes the key in it, and the
+    helper takes such a file away when the address changes. A copy of the script loses it just before the key
+    is written. Fails if the key is written all the same: into a new file, with the folder's permissions."""
+    plugin, data = tmp_path / "plugin", tmp_path / "data"
+    shutil.copytree(CLAUDE_PLUGIN, plugin)
+    script = plugin / "bin" / "windows" / "listen.ps1"
+    private = "            MakePrivate $tmp\n"
+    assert script.read_text().count(private) == 1
+    script.write_text(script.read_text().replace(private, private + "            [IO.File]::Delete($tmp)\n"))
+    monkeypatch.setattr(test_agent_plugins, "script_run", partial(script_run, plugin=plugin))
+    put_key(data)
+    stub = Stub([(409, NOTHING)])
+    try:
+        run_listen(None, NO_TOKEN, SESSION_1, url=stub.url, data=data, grace_s=0)
+    finally:
+        stub.close()
+    assert len(stub.requests) == 1  # it heard the answer that has the key recorded
+    assert not ok_file(data).exists() and list(data.glob(".listener-keyok*")) == []
+
+
+@pytest.mark.usefixtures("impl")
 def test_a_revoked_sign_in_wakes_the_session_once_and_says_to_sign_in_again(tmp_path: Path) -> None:
     """The server says ``revoked`` when the sign-in the key belongs to was revoked. That is the person's
     doing and the session should hear it, once, as it does for a refused token: the status and the error
@@ -924,8 +1087,9 @@ def test_the_session_script_falls_back_to_the_recorded_key_when_the_newest_is_un
 
 @pytest.mark.usefixtures("impl")
 def test_the_helper_removes_a_gone_claude_codes_recorded_key_and_keeps_a_live_ones(tmp_path: Path) -> None:
-    """The recorded key goes with its Claude Code's key: the helper removes ``listener-keyok-<pid>`` of a
-    process that no longer exists, keeps a live one's, and leaves other slots' recorded keys and anything
+    """The recorded key goes with its Claude Code's key, and so does the server it is for: the helper removes
+    ``listener-keyok-<pid>`` and ``listener-server-<pid>`` of a process that no longer exists, keeps a live
+    one's, and leaves other slots' recorded keys and anything
     else alone. Fails if recorded keys pile up in the folder, or a live session's fallback is removed."""
     data = tmp_path / "data"
     data.mkdir()
@@ -937,6 +1101,8 @@ def test_the_helper_removes_a_gone_claude_codes_recorded_key_and_keeps_a_live_on
             put_key(data, owner=pid)
             put_ok(data, OLD, owner=pid)
             put_ok(data, OLD, owner=pid, slot="2")  # another slot's: not this helper's to remove
+            for slot in ("", "2"):
+                server_file(data, pid, slot).write_text("https://sb.example.com\n")
         put_ok(data, OLD, owner=ME)
         (data / "listener-keyok-notapid").write_text("x")
         printed_hash(run_headers(data))
@@ -948,6 +1114,9 @@ def test_the_helper_removes_a_gone_claude_codes_recorded_key_and_keeps_a_live_on
                 f"listener-keyok-{ME}",
                 f"listener-keyok2-{alive.pid}",
                 f"listener-keyok2-{gone.pid}",
+                f"listener-server-{alive.pid}",
+                f"listener-server2-{alive.pid}",
+                f"listener-server2-{gone.pid}",
                 "listener-keyok-notapid",
             ]
         )

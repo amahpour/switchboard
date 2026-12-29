@@ -124,6 +124,7 @@ class Machine:
             "PATH": REAL_PATH,
             "HOME": relay.REAL_HOME,  # docker finds its config there
             "LANG": "C.UTF-8",
+            "SWITCHBOARD_URL": self.broker.base,  # the server the token is for
             "SWITCHBOARD_AGENT_TOKEN": self.token,
             "SWITCHBOARD_RELAY_IMAGE": self.image,
             "SWITCHBOARD_RELAY_ADD_HOST": "switchboard.localhost:host-gateway",
@@ -337,7 +338,8 @@ class HostedWorld(base.World):
             " through host-gateway.\n"
             f"     ssh -N -R 127.0.0.1:{port}:127.0.0.1:{port} <that machine>\n"
             f"  2. Copy {self.token_file} there (mode 0600). Then, in plugins/claude/bin:\n"
-            "     SWITCHBOARD_AGENT_TOKEN=$(cat <the copy>) \\\n"
+            f"     SWITCHBOARD_URL=http://switchboard.localhost:{port} \\\n"
+            "       SWITCHBOARD_AGENT_TOKEN=$(cat <the copy>) \\\n"
             "       SWITCHBOARD_RELAY_ADD_HOST=switchboard.localhost:host-gateway \\\n"
             "       SWITCHBOARD_RELAY_IMAGE=<switchboard's image there> \\\n"
             f"       sh ./meeting-host start --server http://switchboard.localhost:{port} --data <a folder>"

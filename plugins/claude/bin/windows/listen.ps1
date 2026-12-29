@@ -218,11 +218,20 @@ function MakePrivate([string]$path) { # readable by the user only: 0600, or on W
 function RecordKey([string]$key) { # a key the server just accepted, kept apart from the newest: a rename, the user's alone
     try {
         if ((ReadKey $okfile) -ceq $key) { return }
-        $tmp = Join-Path $dir ('.listener-keyok.' + [Guid]::NewGuid().ToString('N').Substring(0, 12))
+        $tmp = Join-Path $dir (".listener-keyok$n-$owner." + [Guid]::NewGuid().ToString('N').Substring(0, 12))
         try {
             [IO.File]::WriteAllBytes($tmp, [byte[]]@()) # empty until only the user can read it
             MakePrivate $tmp
-            [IO.File]::WriteAllBytes($tmp, [Text.Encoding]::ASCII.GetBytes($key + "`n"))
+            $bytes = [Text.Encoding]::ASCII.GetBytes($key + "`n")
+            # opened, never made again: headers.ps1 may just have taken the file away, and a new one is not the user's alone
+            $file = [IO.File]::Open($tmp, [IO.FileMode]::Open, [IO.FileAccess]::Write)
+            try { $file.Write($bytes, 0, $bytes.Length) } finally { $file.Dispose() }
+            # Only while the slot is still this switchboard's: a listener can be waiting at the address it had before,
+            # whose key must not stand beside the new one. Its address says so, or, with none written, that the newest key
+            # is still this one. Looked at once the file is written: when the slot moves after this, headers.ps1 takes the
+            # file away before it writes the new address, and the rename puts nothing there
+            try { $at = [IO.File]::ReadAllText((Join-Path $dir "listener-server$n-$owner")).Trim() } catch { $at = '' }
+            if ($at) { if ($at -cne $url) { return } } elseif ((ReadKey) -cne $key) { return }
             # a link planted at the name is replaced, never followed
             Move-Item -LiteralPath $tmp -Destination $okfile -Force
             $tmp = ''

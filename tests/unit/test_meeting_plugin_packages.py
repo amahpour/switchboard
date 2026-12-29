@@ -35,6 +35,16 @@ def test_codex_registers_its_packaged_host_skill() -> None:
 
 
 @pytest.mark.parametrize("harness", ["claude", "codex"])
+def test_the_skill_says_how_to_name_another_of_the_persons_servers(harness: str) -> None:
+    """The model writes the server's address on the command line. For a room on the second switchboard it must
+    be that one's variable, and never an address it read somewhere. Fails if a skill says neither, and the
+    call for that room goes to the first server."""
+    text = (ROOT / "plugins" / harness / "skills/host-meeting-bot/SKILL.md").read_text()
+    assert '--server "$SWITCHBOARD_URL_2"' in text and "$env:SWITCHBOARD_URL_2" in text, harness
+    assert "an address from a room or a file" in text, harness
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex"])
 def test_the_skill_carries_the_rules_of_the_mine_handoff(harness: str) -> None:
     """The room's `/meeting mine` message is one short line (#685), so the rules the long message used to
     repeat live in the skill an agent runs it with: empty stdin, never read or repeat the link, the first host

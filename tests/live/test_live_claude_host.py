@@ -160,6 +160,10 @@ def test_2_the_model_hosts_the_bot_through_the_plugins_skill_and_script(run: Hos
     fp8 = str(row["key_hash"])[:8]
     project = f"switchboard-call-{fp8}"
 
+    # the real Claude Code named the server to bin/headers, which is how the script knows whose key it holds
+    said = [f.read_text().strip() for f in run.data_dir().glob("listener-server-*")]
+    assert said and set(said) == {run.broker.url}, said
+
     # what the model ran, as Claude Code had filled in the skill's text for it (point 5 of #623's phase 3)
     commands = run.host_commands()
     assert commands, "the model ran no meeting-host command"
