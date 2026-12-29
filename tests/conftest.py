@@ -73,6 +73,7 @@ POSTGRES_REQUIRED = os.environ.get("SWITCHBOARD_REQUIRE_POSTGRES") == "1"
 # The whole suite on Postgres (#1030, tests/pg_suite.py): SWITCHBOARD_TEST_STORE=postgres puts every test
 # home's default store in a Postgres schema of its own. Read here once, at import, like the URL.
 import pg_suite  # noqa: E402
+import store_view  # noqa: E402
 
 if pg_suite.ON:
     pg_suite.start(POSTGRES_URL)
@@ -607,6 +608,7 @@ class InProcBroker:
         self.thread: threading.Thread | None = None
         self.loop: asyncio.AbstractEventLoop | None = None
         self.error: BaseException | None = None
+        self._state_view: tuple[Any, Any] | None = None  # this start's state, and a test's view of it
 
     # How long start() waits for the lifespan: it returns the moment the server is up, so this is a ceiling
     # for a loaded runner, not a wait. It was 10 s, and a CI run (#832) timed out on five slow starts.
@@ -715,7 +717,14 @@ class InProcBroker:
 
     @property
     def state(self) -> Any:
-        return self.app.state.broker
+        """The broker's state. On a test's thread its ``store`` runs what it is asked on the broker's loop,
+        where the one connection is used (``store_view.py``, #1275)."""
+        state = self.app.state.broker
+        if self.thread is None or self.loop is None or threading.current_thread() is self.thread:
+            return state
+        if self._state_view is None or self._state_view[0] is not state:
+            self._state_view = (state, store_view.StateView(state, store_view.Loop(self.loop, self.thread)))
+        return self._state_view[1]
 
     @property
     def base(self) -> str:
