@@ -29,7 +29,9 @@ here, so an older copy would stamp an older set. It:
   `.agents/plugins/marketplace.json`) to the new tag, so a plugin reaches the people who
   installed it with a release, never with a merge to main (#462). The tag is made by release.yml
   a minute after the merge; until then an update finds no such tag and keeps the old plugin
-  (DESIGN.md §49.5 says when each harness tries again);
+  (DESIGN.md §49.5 says when each harness tries again). Codex's stays on its tag when the release
+  holds nothing new for a Codex user (`codex_plugin_is_new`), because Codex asks the person to approve
+  the hooks again whenever any byte of the plugin changes, and runs none until they do (#1268);
 - sets the `version` of every plugin manifest (`PLUGIN_MANIFESTS`: Claude Code's, Codex's, Cursor's, Devin's,
   OpenCode's, Grok Build's and Antigravity's) to the release's own, changed or not, so the plugin of
   switchboard X.Y.Z is always X.Y.Z (#841). Claude Code and Codex keep an installed plugin by that `version`
@@ -67,9 +69,10 @@ IMAGE_PIN_RE = re.compile(r"(ghcr\.io/amahpour/switchboard:)\d+\.\d+\.\d+(?![\w.
 # the joinly voice patch's files in this repository, downloaded from a release's tag (#713)
 RAW_PIN_RE = re.compile(r"(raw\.githubusercontent\.com/amahpour/switchboard/)v\d+\.\d+\.\d+(/deploy/joinly/)")
 # a plugin pinned to a release tag (#462)
-MARKETPLACE_REF_RE = re.compile(r'("ref"\s*:\s*")v\d+\.\d+\.\d+(")')
+MARKETPLACE_REF_RE = re.compile(r'("ref"\s*:\s*")v(\d+\.\d+\.\d+)(")')
 VERSION_FILES = ("pyproject.toml", "src/switchboard/__init__.py", "uv.lock")
-MARKETPLACE_FILES = (".claude-plugin/marketplace.json", ".agents/plugins/marketplace.json")
+CODEX_MARKETPLACE = ".agents/plugins/marketplace.json"
+MARKETPLACE_FILES = (".claude-plugin/marketplace.json", CODEX_MARKETPLACE)
 # the Helm chart's `appVersion` (#608): the image tag its `image.tag` defaults to. The chart's own
 # `version` is the chart's, and stays.
 CHART_FILE = "deploy/helm/switchboard/Chart.yaml"
@@ -97,6 +100,8 @@ PLUGIN_MANIFESTS = {
     "plugins/antigravity": "plugins/antigravity/plugin.json",
 }
 PLUGIN_VERSION_RE = re.compile(r'("version"\s*:\s*")(\d+)\.(\d+)\.(\d+)(")')
+# what a Codex user gets from the plugin: its files, and the meeting code its relay's image runs (§54)
+CODEX_PLUGIN_PARTS = ("plugins/codex", "src/switchboard/meeting")
 # with the notes files, all a release PR changes
 RELEASE_FILES = (
     *VERSION_FILES,
@@ -263,7 +268,7 @@ def pin_marketplace(text: str, version: str, where: str = "a marketplace") -> st
     vX.Y.Z in these files is a plugin of this repository and moves. A file with none (its plugins a
     path in the checkout, or a branch) would serve main to everyone who updates, which is the bug this
     pin is for, so it stops the release instead of passing."""
-    pinned, n = MARKETPLACE_REF_RE.subn(rf"\g<1>v{version}\g<2>", text)
+    pinned, n = MARKETPLACE_REF_RE.subn(rf"\g<1>v{version}\g<3>", text)
     if n == 0:
         raise SystemExit(f"{where} has no plugin pinned to a release tag (a `ref` of vX.Y.Z)")
     return pinned
@@ -352,6 +357,33 @@ def own_copy_is_mains(main: str, root: Path = ROOT, script: Path = Path(__file__
     return mains == script.read_bytes()
 
 
+def codex_plugin_is_new(root: Path, pinned: str, version: str) -> bool:
+    """Whether release `version` has something for a Codex user that the plugin at the tag v`pinned` hasn't
+    (#1268). Codex keeps one hash of the whole plugin with the person's approval of its hooks, so moving the
+    marketplace for a new version number alone stops every hook until they approve again. True for another
+    major version (a plugin works with servers of its own major only, #850), and for any change to
+    CODEX_PLUGIN_PARTS since that tag other than what a release itself writes."""
+    if version.split(".")[0] != pinned.split(".")[0]:
+        return True
+    tag = f"v{pinned}"
+    if not git("tag", "--list", tag, root=root).strip():
+        raise SystemExit(f"{CODEX_MARKETPLACE} names {tag}, which is not a tag here: git fetch --tags")
+    # the two files of the plugin that a release writes, each with how it does
+    stamps = {
+        PLUGIN_MANIFESTS["plugins/codex"]: stamp_plugin,
+        "plugins/codex/meeting/compose.yaml": update_pins,
+    }
+    changed = git("diff", "--name-status", "--no-renames", tag, "HEAD", "--", *CODEX_PLUGIN_PARTS, root=root)
+    for line in changed.splitlines():
+        status, path = line.split("\t", 1)
+        if status != "M" or path not in stamps:
+            return True
+        old, new = (stamps[path](git("show", f"{at}:{path}", root=root), version) for at in (tag, "HEAD"))
+        if old != new:
+            return True
+    return False
+
+
 def output(**kv: str) -> None:
     path = os.environ.get("GITHUB_OUTPUT")
     lines = "".join(f"{k}={v}\n" for k, v in kv.items())
@@ -395,8 +427,16 @@ def release(root: Path, notes_path: Path, today: str, *, major: bool = False) ->
             p.write_text(stamp_plugin(p.read_text(), version, manifest))
     for rel in MARKETPLACE_FILES:
         p = root / rel
-        if p.exists():
-            p.write_text(pin_marketplace(p.read_text(), version, rel))
+        if not p.exists():
+            continue
+        text = p.read_text()
+        moved = pin_marketplace(text, version, rel)  # stops the release if no plugin is pinned
+        if rel == CODEX_MARKETPLACE:
+            pinned = MARKETPLACE_REF_RE.findall(text)[0][1]
+            if not codex_plugin_is_new(root, pinned, version):
+                print(f"{rel} stays at v{pinned}: nothing new for Codex, so its hooks stay approved")
+                continue
+        p.write_text(moved)
     chart = root / CHART_FILE
     if chart.exists():
         chart.write_text(pin_chart(chart.read_text(), version))

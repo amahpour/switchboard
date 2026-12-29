@@ -214,7 +214,7 @@ REPO_URL = "https://github.com/amahpour/switchboard.git"
 
 def release_tag() -> str:
     """The tag of the release this checkout is at: its version in pyproject.toml, which only a release
-    sets. Each marketplace names this tag (``release.py`` moves it), so it holds between releases."""
+    sets. Claude Code's marketplace names this tag (``release.py`` moves it), so it holds between releases."""
     version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
     return f"v{version}"
 
@@ -277,36 +277,64 @@ def test_the_marketplace_lists_the_plugin_where_it_is() -> None:
 def test_the_marketplaces_serve_the_release_and_not_main() -> None:
     """A plugin merged to main must not reach anyone who has the plugin installed until a release ships
     it with the server it needs (#462: 0.7.0 sent a field the released server refused, and `claude
-    plugin update` would have installed it the hour it merged). Both marketplaces therefore name this
+    plugin update` would have installed it the hour it merged). Both marketplaces therefore name a
     release's tag, which `release.py` moves in the release PR, and not a path in main's checkout, which
-    every update would follow. Fails if either marketplace's plugin is a path again, a branch, or the
-    tag of another release."""
-    for marketplace, folder in (
-        (ROOT / ".claude-plugin" / "marketplace.json", "plugins/claude"),
-        (ROOT / ".agents" / "plugins" / "marketplace.json", "plugins/codex"),
-    ):
-        assert pinned_source(marketplace, folder)["ref"] == release_tag(), marketplace.name
+    every update would follow. Claude Code's is this release's. Codex's is the last release that had
+    something new for Codex (#1268), so it may be an older one, of the same major version (#850). Fails if
+    either marketplace's plugin is a path again or a branch, Claude Code's is the tag of another release, or
+    Codex's is ahead of this one or of another major."""
+    claude = pinned_source(ROOT / ".claude-plugin" / "marketplace.json", "plugins/claude")["ref"]
+    assert claude == release_tag()
+    codex = pinned_source(ROOT / ".agents" / "plugins" / "marketplace.json", "plugins/codex")["ref"]
+    assert re.fullmatch(r"v\d+\.\d+\.\d+", codex), codex
+    pinned, now = ([int(n) for n in tag[1:].split(".")] for tag in (codex, release_tag()))
+    assert pinned <= now and pinned[0] == now[0], (codex, release_tag())
 
 
-def test_the_pinned_tag_holds_the_plugin_when_this_checkout_knows_it() -> None:
-    """Where the tag is in this checkout's history (a developer's; CI's shallow clone has no tags),
-    the plugin at that tag has the name the marketplace gives it, or an install would fail. Fails
-    if a marketplace pins a tag from before the plugin existed there."""
-    if vcs(ROOT, "rev-parse", "-q", "--verify", f"refs/tags/{release_tag()}") is None:
-        pytest.skip(f"{release_tag()} is not in this checkout (the release PR makes it)")
-    for marketplace, folder, manifest in (
-        (ROOT / ".claude-plugin" / "marketplace.json", "plugins/claude", ".claude-plugin/plugin.json"),
-        (ROOT / ".agents" / "plugins" / "marketplace.json", "plugins/codex", ".codex-plugin/plugin.json"),
-    ):
-        source = pinned_source(marketplace, folder)
-        shown = vcs(ROOT, "show", f"{source['ref']}:{folder}/{manifest}")
-        assert shown is not None, f"{source['ref']} has no {folder}/{manifest}"
-        name = next(
-            e["name"]
-            for e in load(marketplace)["plugins"]
-            if e["source"]["path"].removeprefix("./") == folder
-        )
-        assert json.loads(shown)["name"] == name
+def need_tag(tag: str) -> None:
+    """Skip where ``tag`` is not in this checkout: CI's shallow clone has no tags, and a release's own is made
+    when its pull request merges."""
+    if vcs(ROOT, "rev-parse", "-q", "--verify", f"refs/tags/{tag}") is None:
+        pytest.skip(f"{tag} is not in this checkout")
+
+
+@pytest.mark.parametrize(
+    ("marketplace", "folder", "manifest"),
+    [
+        (".claude-plugin/marketplace.json", "plugins/claude", ".claude-plugin/plugin.json"),
+        (".agents/plugins/marketplace.json", "plugins/codex", ".codex-plugin/plugin.json"),
+    ],
+)
+def test_the_pinned_tag_holds_the_plugin_when_this_checkout_knows_it(
+    marketplace: str, folder: str, manifest: str
+) -> None:
+    """The plugin at the tag a marketplace names has the name the marketplace gives it, or an install would
+    fail. One case each, because Codex's tag can be here while Claude Code's isn't yet (#1268). Fails if a
+    marketplace pins a tag from before the plugin existed there."""
+    source = pinned_source(ROOT / marketplace, folder)
+    need_tag(source["ref"])
+    shown = vcs(ROOT, "show", f"{source['ref']}:{folder}/{manifest}")
+    assert shown is not None, f"{source['ref']} has no {folder}/{manifest}"
+    name = next(
+        e["name"]
+        for e in load(ROOT / marketplace)["plugins"]
+        if e["source"]["path"].removeprefix("./") == folder
+    )
+    assert json.loads(shown)["name"] == name
+
+
+def test_codexs_tag_holds_the_plugin_this_release_shipped() -> None:
+    """Codex's marketplace may name an older release only while nothing in the plugin is new since (#1268), so
+    between that tag and this release's only the two files a release writes may differ. Fails if the ref is
+    left behind after a real change, by hand or by ``release.py``."""
+    ref = pinned_source(ROOT / ".agents" / "plugins" / "marketplace.json", "plugins/codex")["ref"]
+    need_tag(ref)
+    need_tag(release_tag())
+    parts = ("plugins/codex", "src/switchboard/meeting")
+    changed = vcs(ROOT, "diff", "--name-only", ref, release_tag(), "--", *parts)
+    assert changed is not None
+    stamped = {"plugins/codex/.codex-plugin/plugin.json", "plugins/codex/meeting/compose.yaml"}
+    assert set(changed.splitlines()) <= stamped
 
 
 # how .mcp.json starts the helper that makes the listener key (§49.11): a quoted path and a quoted argument
