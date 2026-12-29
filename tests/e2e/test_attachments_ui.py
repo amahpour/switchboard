@@ -399,7 +399,7 @@ def test_a_failed_files_words_come_back_above_the_next_draft(
     page.locator("#input").press_sequentially("and now")
     for _ in "now":
         page.press("#input", "ArrowLeft")
-    page.wait_for_function("() => typeof window.fail === 'function'")
+    wait_js(page, "() => typeof window.fail === 'function'")
     page.evaluate("() => window.fail()")
     expect(page.locator("#input")).to_have_value("the old one\nand now")
     page.locator("#input").press_sequentially("then ")
@@ -605,7 +605,7 @@ def test_a_decoded_picture_is_measured_and_let_go(ui: UI, hosted: tuple[InProcBr
     )
     for width in (41, 42, 43):
         assert paste(page, f"{width}.png", "image/png", png(width, 40))
-    page.wait_for_function("() => window.freed.filter(n => n > 40 && n < 44).join() === '41,42,43'")
+    wait_js(page, "() => window.freed.filter(n => n > 40 && n < 44).join() === '41,42,43'")
     expect(page.locator("#held .held-item")).to_have_count(3)
     expect(page.locator("#held canvas")).to_have_count(1)
     expect(page.locator("#held canvas")).to_have_js_property("width", 43)
@@ -672,16 +672,17 @@ def test_what_the_person_reads_does_not_move_in_safari_when_a_picture_above_is_d
         _send_marker(page, f"after {n}.")
 
     later = Later(page)
-    page.reload()
-    read = page.locator("#log .line.k-chat", has_text="after 2.")
-    expect(read).to_be_attached()
     top = """id => {
       const log = document.getElementById('log');
       return document.querySelector(`#log .line[data-id="${id}"]`).getBoundingClientRect().top
         - log.getBoundingClientRect().top;
     }"""
-    message_id = read.get_attribute("data-id")
+    # from the reload on: the history comes in pieces, so the picture can be near the screen, and asked for,
+    # before the lines under it are in
     with page.expect_request(re.compile(r"/api/files/")):
+        page.reload()
+        expect(page.locator("#log .line.k-chat", has_text="after 39.")).to_be_attached()
+        message_id = page.locator("#log .line.k-chat", has_text="after 2.").get_attribute("data-id")
         page.evaluate(
             """id => {
               const real = CSS.supports.bind(CSS);
