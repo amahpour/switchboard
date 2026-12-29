@@ -81,20 +81,25 @@ at=${at%%\?*}
 at=${at%/mcp}
 at=${at%/}
 case $at in *[!A-Za-z0-9._~:/@%+=-]*) at='' ;; esac
-# another one than before: what is written there goes first and the new address last, so at no moment does a key stand
-# beside a server it isn't for (a key with no server beside it is sent nowhere by bin/meeting-host)
+# Another one than before: the old address goes first and the new one is written last, with the new key in place and the
+# old server's accepted key gone in between, so at no moment does a key stand beside a server it isn't for (a key with no
+# server beside it is sent nowhere by bin/meeting-host)
 moved=
 [ "$at" = "$(cat "$dir/$atprefix$claude" 2>/dev/null)" ] || moved=1
-[ -z "$moved" ] || rm -f "${dir:?}/$atprefix$claude" "${dir:?}/$okprefix$claude"
+[ -z "$moved" ] || rm -f "${dir:?}/$atprefix$claude"
 printf '%s\n' "$key" >"$tmp" 2>/dev/null || none
 # a rename, so a reader never sees half a key, and a link planted at the name is replaced, never followed
 mv -f "$tmp" "$dir/$prefix$claude" 2>/dev/null || none
+# what a listener still waiting at the old address is just writing goes before the accepted key itself, in this order: its
+# rename (bin/listen, record_key) then either came first and is undone here, or finds nothing to put there
+if [ -n "$moved" ]; then
+  rm -f "${dir:?}/.$okprefix$claude."*
+  rm -f "${dir:?}/$okprefix$claude"
+fi
 if [ -n "$at" ] && [ ! -f "$dir/$atprefix$claude" ] && tmp=$(mktemp "$dir/.listener-key.XXXXXX" 2>/dev/null); then
   chmod 600 "$tmp" 2>/dev/null
   { printf '%s\n' "$at" >"$tmp" && mv -f "$tmp" "$dir/$atprefix$claude"; } 2>/dev/null
 fi
-# once more: a listener still waiting at the other address could have recorded its key again before the new one was written
-[ -z "$moved" ] || rm -f "${dir:?}/$okprefix$claude"
 # the keys of Claude Codes that have gone, so the folder holds only live ones
 for f in "$dir/$prefix"* "$dir/$okprefix"* "$dir/$atprefix"*; do
   [ -f "$f" ] || continue

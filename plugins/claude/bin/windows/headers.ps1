@@ -150,9 +150,10 @@ if ($at -cnotmatch '^[A-Za-z0-9._~:/@%+=-]+\z') { $at = '' }
 $atFile = Join-Path $dir "$atPrefix$claude"
 $was = ''
 try { $was = [IO.File]::ReadAllText($atFile).Trim() } catch { $was = '' }
-# another one than before: what is written there goes first and the new address last, so at no moment does a key stand
-# beside a server it isn't for (a key with no server beside it is sent nowhere by meeting-host.ps1)
-if ($at -cne $was) { foreach ($old in $atFile, (Join-Path $dir "$okPrefix$claude")) { [IO.File]::Delete($old) } }
+# Another one than before: the old address goes first and the new one is written last, with the new key in place and the
+# old server's accepted key gone in between, so at no moment does a key stand beside a server it isn't for (a key with no
+# server beside it is sent nowhere by meeting-host.ps1)
+if ($at -cne $was) { [IO.File]::Delete($atFile) }
 $tmp = Join-Path $dir ('.listener-key.' + [Guid]::NewGuid().ToString('N').Substring(0, 12))
 [IO.File]::WriteAllBytes($tmp, [byte[]]@()) # empty until only the user can read it
 MakePrivate $tmp
@@ -160,6 +161,12 @@ MakePrivate $tmp
 # a rename, so a reader never sees half a key, and a link planted at the name is replaced, never followed
 Move-Item -LiteralPath $tmp -Destination (Join-Path $dir "$prefix$claude") -Force
 $tmp = ''
+# what a listener still waiting at the old address is just writing goes before the accepted key itself, in this order: its
+# rename (listen.ps1, RecordKey) then either came first and is undone here, or finds nothing to put there
+if ($at -cne $was) {
+    foreach ($old in [IO.Directory]::GetFiles($dir, ".$okPrefix$claude.*")) { [IO.File]::Delete($old) }
+    [IO.File]::Delete((Join-Path $dir "$okPrefix$claude"))
+}
 if ($at -and -not (Test-Path -LiteralPath $atFile)) {
     $tmp = Join-Path $dir ('.listener-key.' + [Guid]::NewGuid().ToString('N').Substring(0, 12))
     [IO.File]::WriteAllBytes($tmp, [Text.Encoding]::ASCII.GetBytes($at + "`n"))
@@ -167,8 +174,6 @@ if ($at -and -not (Test-Path -LiteralPath $atFile)) {
     Move-Item -LiteralPath $tmp -Destination $atFile -Force
     $tmp = ''
 }
-# once more: a listener still waiting at the other address could have recorded its key again before the new one was written
-if ($at -cne $was) { [IO.File]::Delete((Join-Path $dir "$okPrefix$claude")) }
 # the keys of Claude Codes that have gone, so the folder holds only live ones
 foreach ($file in @([IO.Directory]::GetFiles($dir, "$prefix*")) + @([IO.Directory]::GetFiles($dir, "$okPrefix*")) + @([IO.Directory]::GetFiles($dir, "$atPrefix*"))) {
     $owner = [IO.Path]::GetFileName($file) -creplace '^.*-', ''

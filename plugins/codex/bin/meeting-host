@@ -212,12 +212,18 @@ find_slot() { # which of the plugin's switchboards $server is, by what bin/heade
   done
 }
 slot_key() { # the key in $server's slot (`key`, or `keyok`: the last one the server accepted, which bin/listen keeps), or nothing
-  # The server is read again after the key: a reconnect may be giving the slot to another switchboard, and bin/headers
-  # takes the old address away before it puts another key there. So a key that was read under $server's address is its own
+  # A reconnect may be giving the slot to another switchboard meanwhile, or back. While an address is there, the keys
+  # beside it are its own (bin/headers), and no key is made twice: so a key that is the same before and after $server's
+  # address was read is $server's
   [ "$slot" != none ] || return
-  k=$(read_key "$data/listener-$1$slot-$(claude_pid)")
-  [ "$(head -n 1 "$data/listener-server$slot-$(claude_pid)" 2>/dev/null)" = "$server" ] || return
-  printf '%s' "$k"
+  f=$data/listener-$1$slot-$(claude_pid)
+  for _ in 1 2 3; do # a reconnect to $server itself changes the key too: read again
+    k=$(read_key "$f")
+    [ "$(head -n 1 "$data/listener-server$slot-$(claude_pid)" 2>/dev/null)" = "$server" ] || return
+    [ "$(read_key "$f")" = "$k" ] || continue
+    printf '%s' "$k"
+    return
+  done
 }
 env_token() { # the agent token the environment has for $server, or nothing: each address has its own token
   for_server() { [ -n "$2" ] && [ "$(origin "$1")" = "$server" ] && printf '%s' "$2"; }

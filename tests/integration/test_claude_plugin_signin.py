@@ -846,6 +846,49 @@ def test_a_listener_still_waiting_at_the_last_server_records_nothing_for_the_new
 
 
 @pytest.mark.usefixtures("impl")
+def test_a_key_being_recorded_when_the_address_changes_never_stands_beside_the_new_one(
+    tmp_path: Path,
+) -> None:
+    """The narrowest case: the listener has looked at the slot's address, which was its own, and the plugin
+    connects to another server before the rename. A stand-in for ``mv`` waits there until the helper has run,
+    and notes what stands at the recorded key's name just after the rename. Fails if the old server's key is
+    there for a moment, beside the new server's address: hosting a call would send it to that one."""
+    if CURRENT_IMPL[0] != "sh":
+        pytest.skip("the PowerShell listener starts no program there to stand in for")
+    data, tools = tmp_path / "data", tmp_path / "tools"
+    tools.mkdir()
+    paused, moved, seen = (tmp_path / name for name in ("paused", "moved", "seen"))
+    (tools / "mv").write_text(f"""#!/bin/sh
+real={shutil.which("mv")}
+case "$*" in *{ok_file(data).name}) ;; *) exec "$real" "$@" ;; esac
+: >'{paused}'
+i=0
+until [ -e '{moved}' ] || [ "$i" -ge 600 ]; do sleep 0.05; i=$((i + 1)); done
+"$real" "$@"
+code=$?
+{{ cat '{server_file(data)}'; cat '{ok_file(data)}'; }} >'{seen}' 2>/dev/null
+exit $code
+""")
+    (tools / "mv").chmod(0o755)
+    two = "https://two.example.com"
+    stub = Stub([(409, NOTHING)])
+    try:
+        printed_hash(run_headers(data, connecting=stub.url + "/mcp?via=plugin"))
+        with ThreadPoolExecutor(1) as pool, pytest.MonkeyPatch.context() as mp:
+            path = os.environ["PATH"]
+            mp.setenv("PATH", f"{tools}:{path}")
+            waiting = pool.submit(run_listen, None, NO_TOKEN, SESSION_1, url=stub.url, data=data, grace_s=0)
+            until(paused.exists, timeout=30)
+            printed_hash(run_headers(data, path=path, connecting=two + "/mcp?via=plugin"))
+            moved.touch()
+            waiting.result(60)
+    finally:
+        stub.close()
+    assert seen.read_text() == two + "\n"  # the new address, and no key accepted by another server
+    assert not ok_file(data).exists() and list(data.glob(".listener-keyok*")) == []
+
+
+@pytest.mark.usefixtures("impl")
 def test_a_revoked_sign_in_wakes_the_session_once_and_says_to_sign_in_again(tmp_path: Path) -> None:
     """The server says ``revoked`` when the sign-in the key belongs to was revoked. That is the person's
     doing and the session should hear it, once, as it does for a refused token: the status and the error

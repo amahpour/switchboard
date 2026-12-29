@@ -980,6 +980,47 @@ exec {shutil.which("cat", path=REAL_PATH)} "$@"
     assert m.stub.requests == [] and other.requests == []
 
 
+@pytest.mark.parametrize("which", ["key", "keyok"])
+def test_a_key_read_while_the_slot_was_another_switchboards_is_sent_to_nobody_else(
+    machine: Machine, other: Stub, which: str
+) -> None:
+    """A slot can move and move back while its key is being read: the address is the same before and after,
+    and the key is still the other server's. The stand-in for ``cat`` does that around the first read of the
+    newest key, or of the accepted one that is tried after it. Fails if that key is sent: only one that is the
+    same before and after the address was read is. A second look finds the slot's own key again."""
+    if CURRENT_IMPL[0] != "sh":
+        pytest.skip(
+            "the PowerShell script starts no program there to stand in for: the same function reads both"
+        )
+    m = machine
+    m.sign_in()
+    back = "sbl_" + "12" * 32
+    key, ok, server = (m.data / f"listener-{what}-{CLAUDE_PID}" for what in ("key", "keyok", "server"))
+    if which == "keyok":
+        m.stub.unknown.add(f"Bearer {LISTENER}")
+        ok.write_text(SECOND + "\n")
+    once = m.data / "moved"
+    m.write_exe(
+        "cat",
+        f"""#!/bin/sh
+real={shutil.which("cat", path=REAL_PATH)}
+case "$*" in *listener-{which}-*) [ -e '{once}' ] || {{
+  : >'{once}'
+  echo {other.url} >'{server}'; echo {THIRD} >'{m.data}/listener-{which}-{CLAUDE_PID}'
+  "$real" "$@"
+  rm -f '{ok}'; echo {back} >'{key}'; echo {m.stub.url} >'{server}'
+  exit 0
+}} ;; esac
+exec "$real" "$@"
+""",
+    )
+    r = m.start()
+    assert once.exists() and key.read_text() == back + "\n"  # it did move, and back
+    asked = [f"Bearer {back}"] if which == "key" else [f"Bearer {LISTENER}"]
+    assert [q["auth"] for q in m.stub.requests] == asked and other.requests == []
+    assert r.returncode == (0 if which == "key" else 1), r
+
+
 @pytest.mark.parametrize("missing_image", ["", JOINLY_CPU])
 def test_an_address_this_claude_code_is_not_connected_to_is_sent_nothing(
     machine: Machine, other: Stub, missing_image: str

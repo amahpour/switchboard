@@ -183,12 +183,17 @@ function Find-Slot([string]$data, [string]$server) { # which of the plugin's swi
     $found
 }
 function Slot-Key([string]$data, [string]$server, $found, [string]$which) { # the key in $server's slot (`key`, or `keyok`: the last one the server accepted, which listen.ps1 keeps), or ''
-    # The server is read again after the key: a reconnect may be giving the slot to another switchboard, and headers.ps1
-    # takes the old address away before it puts another key there. So a key that was read under $server's address is its own
+    # A reconnect may be giving the slot to another switchboard meanwhile, or back. While an address is there, the keys
+    # beside it are its own (headers.ps1), and no key is made twice: so a key that is the same before and after $server's
+    # address was read is $server's
     if ($found.Slot -ceq 'none') { return '' }
-    $k = Read-Key (Join-Path $data "listener-$which$($found.Slot)-$(Claude-Pid)")
-    if ((Read-Text (Join-Path $data "listener-server$($found.Slot)-$(Claude-Pid)")) -cne $server) { return '' }
-    $k
+    $file = Join-Path $data "listener-$which$($found.Slot)-$(Claude-Pid)"
+    for ($try = 0; $try -lt 3; $try++) { # a reconnect to $server itself changes the key too: read again
+        $k = Read-Key $file
+        if ((Read-Text (Join-Path $data "listener-server$($found.Slot)-$(Claude-Pid)")) -cne $server) { return '' }
+        if ((Read-Key $file) -ceq $k) { return $k }
+    }
+    ''
 }
 function Env-Token([string]$server) { # the agent token the environment has for $server, or '': each address has its own token
     foreach ($n in '', '_2', '_3') {

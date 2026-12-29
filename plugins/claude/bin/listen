@@ -123,19 +123,21 @@ read_key() { # the key in a key file ($1, else the newest key's), if it holds on
   [ "${#k}" -eq 68 ] || return 1
   printf '%s' "$k"
 }
-moved() { # whether this Claude Code's slot is another switchboard's by now (bin/headers keeps its address beside the key)
-  at=$(head -n 1 "$dir/listener-server$n-$owner" 2>/dev/null)
-  [ -n "$at" ] && [ "$at" != "$url" ]
-}
 record_key() { # $1 is a key the server just accepted: keep it apart from the newest, by a rename (a planted link
   # at the name is replaced, never followed), readable by the user only
-  # A listener still waiting at the switchboard this slot had before keeps nothing: the key would stand as the new one's
-  moved && return 0
   [ "$(cat "$okfile" 2>/dev/null)" = "$1" ] && return 0
-  t=$(umask 077; mktemp "$dir/.listener-keyok.XXXXXX" 2>/dev/null) || return 0
+  t=$(umask 077; mktemp "$dir/.listener-keyok$n-$owner.XXXXXX" 2>/dev/null) || return 0
   chmod 600 "$t" 2>/dev/null
-  { printf '%s\n' "$1" >"$t" 2>/dev/null && mv -f "$t" "$okfile" 2>/dev/null; } || rm -f "$t"
-  moved && rm -f "$okfile" # it moved meanwhile
+  (umask 077; printf '%s\n' "$1" >"$t") 2>/dev/null
+  # Only while the slot is still this switchboard's: a listener can be waiting at the address it had before, whose key
+  # must not stand beside the new one. Its address says so, or, with none written, that the newest key is still this one.
+  # Looked at once the file is written: when the slot moves after this, bin/headers takes the file away before it writes
+  # the new address, and the rename puts nothing there
+  at=$(head -n 1 "$dir/listener-server$n-$owner" 2>/dev/null)
+  if [ "$at" = "$url" ] || { [ -z "$at" ] && [ "$(read_key)" = "$1" ]; }; then
+    mv -f "$t" "$okfile" 2>/dev/null
+  fi
+  rm -f "$t"
   return 0
 }
 flat() { # what the server said, on one line and cut short: $1 is the body's file
