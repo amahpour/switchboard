@@ -167,6 +167,8 @@ if ($at -and -not (Test-Path -LiteralPath $atFile)) {
     Move-Item -LiteralPath $tmp -Destination $atFile -Force
     $tmp = ''
 }
+# once more: a listener still waiting at the other address could have recorded its key again before the new one was written
+if ($at -cne $was) { [IO.File]::Delete((Join-Path $dir "$okPrefix$claude")) }
 # the keys of Claude Codes that have gone, so the folder holds only live ones
 foreach ($file in @([IO.Directory]::GetFiles($dir, "$prefix*")) + @([IO.Directory]::GetFiles($dir, "$okPrefix*")) + @([IO.Directory]::GetFiles($dir, "$atPrefix*"))) {
     $owner = [IO.Path]::GetFileName($file) -creplace '^.*-', ''

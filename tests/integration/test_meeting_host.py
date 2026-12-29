@@ -25,7 +25,7 @@ import subprocess
 import sys
 import tempfile
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -147,6 +147,8 @@ class Stub:
         self.answer: tuple[int, dict[str, Any] | None] | None = None  # None: the real answer for the hash
         self.unknown: set[str] = set()  # the Authorization values of keys it never learned
         self.calls_off = False  # a server whose host turned hosted calls off (#1051)
+        self.stranger: tuple[int, bytes] | None = None  # what something that is no switchboard answers
+        self.on_unknown: Callable[[], None] | None = None  # done while an unknown key is being refused
         self.handoff: str | None = None  # encoded link returned only to a requesting host script
         self.fetches: list[str] = []
         self.files: dict[str, bytes] = {}
@@ -173,11 +175,15 @@ class Stub:
                     # stop reports the end with the call key. 200, as a broker whose call is still open.
                     self._send(200, b'{"ended": true}')
                     return
+                if outer.stranger is not None:
+                    return self._send(*outer.stranger)
                 if outer.calls_off:
                     return self._send(403, b'{"error": "hosted_calls_off", "message": "Off here."}')
                 if self.headers.get("authorization") is None:
                     return self._send(401, b'{"error": "unauthorized", "message": "a key is needed"}')
                 if self.headers.get("authorization") in outer.unknown:
+                    if outer.on_unknown is not None:
+                        outer.on_unknown()
                     return self._send(401, b'{"error": "unknown_key", "message": "no such key"}')
                 if outer.answer is not None:
                     status, payload = outer.answer
@@ -928,6 +934,52 @@ def test_a_call_on_the_second_or_third_switchboard_uses_that_ones_key(
     assert [q["auth"] for q in m.stub.requests] == [f"Bearer {LISTENER}"] and len(other.requests) == 2
 
 
+def test_a_slot_that_moves_to_another_switchboard_meanwhile_gives_its_key_to_nobody_else(
+    machine: Machine, other: Stub
+) -> None:
+    """The plugin's address can change while Claude Code runs, and a start can take minutes (a pull). Here the
+    slot is given to another switchboard after the first one refused the newest key: the last accepted key is
+    the other one's by then. Fails if it is sent to the server the script was started for."""
+    m = machine
+    m.sign_in()
+    m.stub.unknown.add(f"Bearer {LISTENER}")
+
+    def moves() -> None:
+        m.sign_in(SECOND, server=other.url)
+        (m.data / f"listener-keyok-{CLAUDE_PID}").write_text(THIRD + "\n")
+
+    m.stub.on_unknown = moves
+    r = m.start()
+    assert r.returncode == 1 and "unknown_key" in r.stderr, r
+    assert [q["auth"] for q in m.stub.requests] == [f"Bearer {LISTENER}"] and other.requests == []
+
+
+def test_a_key_that_replaces_the_one_being_read_is_not_sent_to_the_old_server(
+    machine: Machine, other: Stub
+) -> None:
+    """The same, at the script's first look: the slot moves between finding it by its address and reading its
+    key. A stand-in for ``cat`` moves it just before it prints the key. Fails if the key is sent on the
+    strength of the address read before it."""
+    if CURRENT_IMPL[0] != "sh":
+        pytest.skip(
+            "the PowerShell script starts no program there to stand in for: the same function reads both"
+        )
+    m = machine
+    m.sign_in()
+    key, server = (m.data / f"listener-{what}-{CLAUDE_PID}" for what in ("key", "server"))
+    m.write_exe(
+        "cat",
+        f"""#!/bin/sh
+case "$*" in *listener-key-*) echo {other.url} >'{server}'; echo {SECOND} >'{key}' ;; esac
+exec {shutil.which("cat", path=REAL_PATH)} "$@"
+""",
+    )
+    r = m.start()
+    assert key.read_text() == SECOND + "\n"  # it did move
+    assert r.returncode == 1 and "no credential" in r.stderr, r
+    assert m.stub.requests == [] and other.requests == []
+
+
 @pytest.mark.parametrize("missing_image", ["", JOINLY_CPU])
 def test_an_address_this_claude_code_is_not_connected_to_is_sent_nothing(
     machine: Machine, other: Stub, missing_image: str
@@ -1167,6 +1219,30 @@ def test_a_server_with_hosted_calls_off_is_asked_before_an_image_is_pulled(
     assert "Off here." not in r.stdout + r.stderr and "Pulling" not in r.stderr
     assert m.compose("pull") == [] and m.compose("up") == [] and m.call_dirs() == []
     assert [(q["auth"], q["body"]) for q in m.stub.requests] == [(None, {})]
+
+
+@pytest.mark.parametrize(
+    ("status", "body"),
+    [
+        (302, b""),  # a sign-in page in front of it
+        (200, b"<html>hello</html>"),
+        (401, b"<html>who are you?</html>"),  # somebody else's 401
+        (404, b'{"error": "not_found"}'),
+        (502, b"<html>bad gateway</html>"),  # its proxy, while it is down
+    ],
+)
+def test_an_answer_that_is_not_a_switchboards_stops_before_an_image_is_pulled(
+    machine: Machine, status: int, body: bytes
+) -> None:
+    """A switchboard that takes hosted calls refuses the first question with 401 ``unauthorized``, and nothing
+    else does. Fails if any other answer counts as a yes: gigabytes are pulled, and then the call is
+    refused."""
+    m = machine
+    m.stub.stranger = (status, body)
+    r = m.start(env=m.env(FAKE_DOCKER_MISSING=JOINLY_CPU))
+    assert r.returncode == 1 and f"did not answer as a switchboard does ({status})" in r.stderr, r
+    assert m.compose("pull") == [] and m.compose("up") == [] and m.call_dirs() == []
+    assert [q["auth"] for q in m.stub.requests] == [None]
 
 
 def test_a_server_that_is_not_there_is_said_so_before_an_image_is_pulled(machine: Machine) -> None:

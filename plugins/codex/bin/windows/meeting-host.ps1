@@ -182,9 +182,13 @@ function Find-Slot([string]$data, [string]$server) { # which of the plugin's swi
     }
     $found
 }
-function Accepted-Key([string]$data, $found) { # the last key the server accepted for this Claude Code, which bin/listen keeps, or ''
+function Slot-Key([string]$data, [string]$server, $found, [string]$which) { # the key in $server's slot (`key`, or `keyok`: the last one the server accepted, which listen.ps1 keeps), or ''
+    # The server is read again after the key: a reconnect may be giving the slot to another switchboard, and headers.ps1
+    # takes the old address away before it puts another key there. So a key that was read under $server's address is its own
     if ($found.Slot -ceq 'none') { return '' }
-    Read-Key (Join-Path $data "listener-keyok$($found.Slot)-$(Claude-Pid)")
+    $k = Read-Key (Join-Path $data "listener-$which$($found.Slot)-$(Claude-Pid)")
+    if ((Read-Text (Join-Path $data "listener-server$($found.Slot)-$(Claude-Pid)")) -cne $server) { return '' }
+    $k
 }
 function Env-Token([string]$server) { # the agent token the environment has for $server, or '': each address has its own token
     foreach ($n in '', '_2', '_3') {
@@ -215,8 +219,7 @@ function Credential([string]$data, [string]$server, $found) { # for $server: thi
     # This Claude Code's own key comes first: a token in the environment can be Codex's, whose device the call would
     # then be registered as (docs/DESIGN.md section 49.18). A shell a person opened has no such key, only the token.
     if ($found.Keyed) {
-        if ($found.Slot -ceq 'none') { return '' }
-        return (Read-Key (Join-Path $data "listener-key$($found.Slot)-$(Claude-Pid)"))
+        return (Slot-Key $data $server $found 'key')
     }
     Env-Token $server
 }
@@ -573,6 +576,9 @@ function Cmd-Start([string[]]$rest) {
         $status, $text = Register '' '{}'
         if ($status -eq 0) { Die "could not reach the server at $server" }
         if ((JsonField 'error') -ceq 'hosted_calls_off') { Die "hosted calls are off on $server (hosted_calls_off), so nothing was downloaded. Whoever runs that server turns them on" }
+        # one that takes them says 401 unauthorized, as every 1.x server does; anything else (a sign-in page, a proxy's
+        # error) is not a switchboard that can host this call now
+        if ($status -ne 401 -or (JsonField 'error') -cne 'unauthorized') { Die "$server did not answer as a switchboard does ($status), so nothing was downloaded. Check that it is running and that the address is right, then ask again" }
         Err ('Pulling: ' + ($missing -join ' ') + ' (this can take a few minutes)')
         $code = Compose $imgVars @('-f', $compose, '--profile', $device, 'pull')
         if ($code -ne 0) { Die 'could not pull the images' }
@@ -596,7 +602,7 @@ function Cmd-Start([string[]]$rest) {
     # A reconnect the server never heard of (it was restarting) leaves a key it doesn't know: the last one it accepted
     # is tried once, as session.ps1 does (docs/DESIGN.md section 49.11)
     if ($status -eq 401 -and (JsonField 'error') -ceq 'unknown_key') {
-        $ok = Accepted-Key $data $found
+        $ok = Slot-Key $data $server $found 'keyok'
         if ($ok -and $ok -cne $cred) { $status, $text = Register $ok $body }
         $ok = ''
     }

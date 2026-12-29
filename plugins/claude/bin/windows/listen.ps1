@@ -215,7 +215,13 @@ function MakePrivate([string]$path) { # readable by the user only: 0600, or on W
     $rules.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule $me, $full, $allow))
     Set-Acl -LiteralPath $path -AclObject $rules
 }
+function Moved { # whether this Claude Code's slot is another switchboard's by now (headers.ps1 keeps its address beside the key)
+    try { $at = [IO.File]::ReadAllText((Join-Path $dir "listener-server$n-$owner")).Trim() } catch { $at = '' }
+    $at -and $at -cne $url
+}
 function RecordKey([string]$key) { # a key the server just accepted, kept apart from the newest: a rename, the user's alone
+    # A listener still waiting at the switchboard this slot had before keeps nothing: the key would stand as the new one's
+    if (Moved) { return }
     try {
         if ((ReadKey $okfile) -ceq $key) { return }
         $tmp = Join-Path $dir ('.listener-keyok.' + [Guid]::NewGuid().ToString('N').Substring(0, 12))
@@ -226,6 +232,7 @@ function RecordKey([string]$key) { # a key the server just accepted, kept apart 
             # a link planted at the name is replaced, never followed
             Move-Item -LiteralPath $tmp -Destination $okfile -Force
             $tmp = ''
+            if (Moved) { [IO.File]::Delete($okfile) } # it moved meanwhile
         } finally { if ($tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue } }
     } catch { }
 }

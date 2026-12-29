@@ -211,9 +211,13 @@ find_slot() { # which of the plugin's switchboards $server is, by what bin/heade
     [ "$at" != "$server" ] || slot=$n
   done
 }
-accepted_key() { # the last key the server accepted for this Claude Code, which bin/listen keeps, or nothing
+slot_key() { # the key in $server's slot (`key`, or `keyok`: the last one the server accepted, which bin/listen keeps), or nothing
+  # The server is read again after the key: a reconnect may be giving the slot to another switchboard, and bin/headers
+  # takes the old address away before it puts another key there. So a key that was read under $server's address is its own
   [ "$slot" != none ] || return
-  read_key "$data/listener-keyok$slot-$(claude_pid)"
+  k=$(read_key "$data/listener-$1$slot-$(claude_pid)")
+  [ "$(head -n 1 "$data/listener-server$slot-$(claude_pid)" 2>/dev/null)" = "$server" ] || return
+  printf '%s' "$k"
 }
 env_token() { # the agent token the environment has for $server, or nothing: each address has its own token
   for_server() { [ -n "$2" ] && [ "$(origin "$1")" = "$server" ] && printf '%s' "$2"; }
@@ -250,7 +254,7 @@ credential() { # prints the credential for $server, or nothing: this Claude Code
   # This Claude Code's own key comes first: a token in the environment can be Codex's, whose device the call would
   # then be registered as (docs/DESIGN.md section 49.18). A shell a person opened has no such key, only the token.
   if [ -n "$keyed" ]; then
-    [ "$slot" = none ] || read_key "$data/listener-key$slot-$(claude_pid)"
+    slot_key key
     return
   fi
   env_token
@@ -610,11 +614,13 @@ cmd_start() {
   trap 'rm -f "$resp"' EXIT
   if [ -n "$missing" ]; then
     # ask the server first, with no credential: one that has hosted calls off, or is not there, says so before gigabytes
-    # are pulled for a call it will not take
+    # are pulled for a call it will not take. One that takes them says 401 unauthorized, as every 1.x server does;
+    # anything else (a sign-in page, a proxy's error) is not a switchboard that can host this call now
     code=$(curl -sS --max-time 15 -X POST -H 'Content-Type: application/json' --data-binary '{}' \
-      -o "$resp" -w '%{http_code}' "$server/mcp/meeting/host" 2>/dev/null)
-    case $code in '' | 000) die "could not reach the server at $server" ;; esac
-    [ "$(field error "$resp")" != hosted_calls_off ] || die "hosted calls are off on $server (hosted_calls_off), so nothing was downloaded. Whoever runs that server turns them on"
+      -o "$resp" -w '%{http_code}' "$server/mcp/meeting/host" 2>/dev/null) || die "could not reach the server at $server"
+    said=$(field error "$resp")
+    [ "$said" != hosted_calls_off ] || die "hosted calls are off on $server (hosted_calls_off), so nothing was downloaded. Whoever runs that server turns them on"
+    [ "$code $said" = "401 unauthorized" ] || die "$server did not answer as a switchboard does ($code), so nothing was downloaded. Check that it is running and that the address is right, then ask again"
     printf 'Pulling:%s (this can take a few minutes)\n' "$missing" >&2
     SB_CALL_DIR=/unused SB_SERVER=https://unused SB_FIXES_DIR=/unused SB_RELAY_USER=0:0 SB_RELAY_IMAGE=${SWITCHBOARD_RELAY_IMAGE:-} docker compose -f "$compose" --profile "$device" pull >&2 || die "could not pull the images"
   fi
@@ -648,7 +654,7 @@ cmd_start() {
   # A reconnect the server never heard of (it was restarting) leaves a key it doesn't know: the last one it accepted
   # is tried once, as bin/session does (docs/DESIGN.md section 49.11)
   if [ "$code" = 401 ] && [ "$(field error "$resp")" = unknown_key ]; then
-    ok=$(accepted_key)
+    ok=$(slot_key keyok)
     [ -z "$ok" ] || [ "$ok" = "$cred" ] || code=$(register "$ok")
     ok=
   fi

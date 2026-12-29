@@ -817,6 +817,35 @@ def test_the_key_is_recorded_only_after_the_server_authenticated_it(
 
 
 @pytest.mark.usefixtures("impl")
+@pytest.mark.parametrize("moved", [True, False])
+def test_a_listener_still_waiting_at_the_last_server_records_nothing_for_the_new_one(
+    tmp_path: Path, moved: bool
+) -> None:
+    """A listener waits for minutes, so the plugin's address can change under it. What it was waiting for is
+    then answered by the old server, and the key it presented is that one's: recorded now, it would stand
+    beside the new server's address as the key that one accepted. With the address its own, it is recorded as
+    before. Fails if the old server's key comes back once the helper has cleared it."""
+    data = tmp_path / "data"
+    stub = Stub([None, (403, WRONG)], release_reply=(408, TIMEOUT))
+    try:
+        printed_hash(run_headers(data, connecting=stub.url + "/mcp?via=plugin"))
+        first = key_file(data).read_text()
+        with ThreadPoolExecutor(1) as pool:
+            waiting = pool.submit(run_listen, None, NO_TOKEN, SESSION_1, url=stub.url, data=data, grace_s=0)
+            until(lambda: stub.requests, timeout=30)
+            if moved:
+                printed_hash(run_headers(data, connecting="https://two.example.com/mcp?via=plugin"))
+            stub.release.set()
+            waiting.result(60)
+    finally:
+        stub.close()
+    assert len(stub.requests) == 2  # it heard the answer that would have recorded the key
+    assert ok_file(data).exists() is not moved
+    if not moved:
+        assert ok_file(data).read_text() == first
+
+
+@pytest.mark.usefixtures("impl")
 def test_a_revoked_sign_in_wakes_the_session_once_and_says_to_sign_in_again(tmp_path: Path) -> None:
     """The server says ``revoked`` when the sign-in the key belongs to was revoked. That is the person's
     doing and the session should hear it, once, as it does for a refused token: the status and the error
