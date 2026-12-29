@@ -362,9 +362,10 @@ def test_a_release_on_a_real_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     # the Helm chart's image tag (#608): appVersion moves, the chart's own version stays
     chart = (repo / "deploy/helm/switchboard/Chart.yaml").read_text()
     assert chart == CHART.replace('appVersion: "0.4.0"', 'appVersion: "0.5.0"')
-    for market in (".claude-plugin/marketplace.json", ".agents/plugins/marketplace.json"):  # #462
+    # Claude Code's plugin moves with every release (#462); Codex's only for something new (#1268, below)
+    for market, ref in ((".claude-plugin/marketplace.json", "v0.5.0"), (CODEX_MARKET, "v0.4.0")):
         pinned = json.loads((repo / market).read_text())["plugins"][0]["source"]
-        assert pinned["ref"] == "v0.5.0" and pinned["url"].endswith("/switchboard.git"), market
+        assert pinned["ref"] == ref and pinned["url"].endswith("/switchboard.git"), market
     assert notes.read_text() == "Intro.\n\n### Added\n\n- A thing.\n"
     assert (repo / "CHANGELOG.md").read_text().startswith("# Changelog\n\n## 0.5.0 (2026-09-29)\n\nIntro.")
 
@@ -720,6 +721,76 @@ def test_a_release_sets_every_plugin_to_the_releases_version_changed_or_not(tmp_
     # the broker's own table is derived from the package version, so no release rewrites it
     assert (repo / "src/switchboard/plugin_versions.py").read_text() == '"""x"""\n\nUPDATE = {}\n'
     assert not rel.is_release_file("src/switchboard/plugin_versions.py")
+
+
+CODEX_MARKET = ".agents/plugins/marketplace.json"
+
+
+def ship(repo: Path, tmp_path: Path, *, major: bool = False) -> dict[str, str]:
+    """Release what is on the repo's main, commit and tag it as CI does; the ref of each marketplace after."""
+    version = rel.release(repo, tmp_path / "notes.md", "2026-12-29", major=major)
+    assert version is not None
+    git(repo, "commit", "-qam", f"release: v{version}")
+    git(repo, "tag", f"v{version}")
+    return {
+        name: json.loads((repo / market).read_text())["plugins"][0]["source"]["ref"]
+        for name, market in (("claude", ".claude-plugin/marketplace.json"), ("codex", CODEX_MARKET))
+    }
+
+
+def test_codexs_plugin_stays_on_its_tag_while_only_the_releases_numbers_move(tmp_path: Path) -> None:
+    """Codex keeps one hash of the whole plugin with the person's approval of its hooks (0.166's
+    `trusted_content_hash`), so a plugin that differs in nothing but its version stops every hook until they
+    approve again (#1268). Two releases in a row, because the second compares with a tag two releases old:
+    both the version and the relay's image have moved twice by then. Fails if either release moves Codex's
+    marketplace, holds Claude Code's back, or stops stamping the plugin itself (#841)."""
+    repo = make_repo(tmp_path)
+    for change, version in (("feat(cli): a (#30)", "0.5.0"), ("fix(web): b (#31)", "0.5.1")):
+        git(repo, "commit", "-q", "--allow-empty", "-m", change)
+        assert ship(repo, tmp_path) == {"claude": f"v{version}", "codex": "v0.4.0"}
+        manifest = json.loads((repo / "plugins/codex/.codex-plugin/plugin.json").read_text())
+        assert manifest["version"] == version
+        assert f"switchboard:{version}" in (repo / "plugins/codex/meeting/compose.yaml").read_text()
+
+
+@pytest.mark.parametrize(
+    ("path", "old", "new"),
+    [
+        ("plugins/codex/hooks/hooks.json", "", "{}\n"),  # a new file
+        ("plugins/codex/.codex-plugin/plugin.json", '"x 1.0.0"', '"x 1.0.1"'),  # not the plugin's version
+        ("plugins/codex/meeting/compose.yaml", "    image:", "    init: true\n    image:"),
+        ("plugins/codex/meeting/compose.yaml", "", None),  # gone
+        ("src/switchboard/meeting/relay.py", "", "x = 1\n"),  # what the relay's image runs
+    ],
+)
+def test_codexs_plugin_moves_when_there_is_something_new_in_it(
+    tmp_path: Path, path: str, old: str, new: str | None
+) -> None:
+    """A change a Codex user should have reaches them with the next release, also when the plugin sat on an
+    older tag before it, and then the plugin stays again. Fails if the change is taken for one of a release's
+    own (the version in the manifest, the image's tag in the Compose file), or the ref keeps moving after."""
+    repo = make_repo(tmp_path)
+    git(repo, "commit", "-q", "--allow-empty", "-m", "fix: a (#30)")
+    assert ship(repo, tmp_path)["codex"] == "v0.4.0"
+    file = repo / path
+    if new is None:
+        file.unlink()
+    else:
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(file.read_text().replace(old, new) if old else new)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "fix: something for Codex (#31)")
+    assert ship(repo, tmp_path) == {"claude": "v0.4.2", "codex": "v0.4.2"}
+    git(repo, "commit", "-q", "--allow-empty", "-m", "fix: c (#32)")
+    assert ship(repo, tmp_path) == {"claude": "v0.4.3", "codex": "v0.4.2"}
+
+
+def test_a_major_release_moves_codexs_plugin_with_nothing_changed_in_it(tmp_path: Path) -> None:
+    """A plugin works with servers of its own major version only (#850), so a plugin left on the old major
+    would warn in every session. Fails if a major release leaves it there."""
+    repo = make_repo(tmp_path)
+    git(repo, "commit", "-q", "--allow-empty", "-m", "feat: a (#30)")
+    assert ship(repo, tmp_path, major=True) == {"claude": "v1.0.0", "codex": "v1.0.0"}
 
 
 def test_a_manifest_with_no_version_stops_the_release() -> None:

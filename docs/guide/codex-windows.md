@@ -33,7 +33,7 @@ The setup has two parts, kept apart. **Set it up** is plain: Codex talks to your
 
 ## After each plugin update
 
-A release changes the plugin's contents, check hook trust again in a terminal (step 5), even if the desktop app shows no prompt, and restart (step 6). Until you do, the hooks fail with "plugin contents changed; hook approval required", the session shows offline and nothing wakes it, though its tools still work. With the bridge run through the stable launcher (`codex-two-servers.cmd`), nothing needs editing: the next start runs the newest checked version. A `config.toml` that still names a versioned `two-servers.py` must be pointed at the new version. A standalone copy of the bridge is not updated by the plugin: refresh it yourself.
+A release that changed the Codex plugin makes Codex ask about its hooks again (one that didn't leaves the plugin, and your approval, as they are). Check hook trust again in a terminal (step 5), even if the desktop app shows no prompt, and restart (step 6): a session that was already open keeps failing until then, although a new one shows the hooks as trusted. Until you do, the hooks fail with "plugin contents changed; hook approval required", the session shows offline and nothing wakes it, though its tools still work. With the bridge run through the stable launcher (`codex-two-servers.cmd`), nothing needs editing: the next start runs the newest checked version. A `config.toml` that still names a versioned `two-servers.py` must be pointed at the new version. A standalone copy of the bridge is not updated by the plugin: refresh it yourself.
 
 ## The bridge (optional)
 
