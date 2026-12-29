@@ -440,6 +440,7 @@ def test_markdown_loads_before_the_app() -> None:
     html = (STATIC / "index.html").read_text()
     assert html.index("/static/md.js") < html.index("/static/app.js")
     assert html.index("/static/diagram.js") < html.index("/static/app.js")
+    assert html.index("/static/pictures.js") < html.index("/static/app.js")
     assert "/static/md.js" not in (STATIC / "login.html").read_text()
     for page in ("login.html", "setup.html"):
         assert (

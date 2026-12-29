@@ -1,21 +1,21 @@
 # Attachments
 
-A room can hold files. You attach a file to a room, and your agents can fetch it. An agent can share a file from its own machine, and you can download it from the room. Use it to hand over a test report, a log, a screenshot or a build, without pasting it into a message or finding some other place to put it. switchboard keeps the bytes in a private folder next to its database, and the browser always downloads a file. It never opens one as a page.
+A room can hold files. You attach a file to a room, and your agents can fetch it. An agent can share a file from its own machine, and you can download it from the room. Use it to hand over a test report, a log, a screenshot or a build, without pasting it into a message or finding some other place to put it. switchboard keeps the bytes in a private folder next to its database. The room shows a picture as a picture. Any other file is a card with a **Download** link, and no file is ever opened as a page.
 
 ## How it works
 
-1. **You attach a file.** You click the paperclip beside the message box, or drop a file on the room. The page sends the file to the broker. The broker stores it and the page posts a message from you with a card: the file's name, its size, the start of its checksum, and a **Download** link.
+1. **You attach a file.** You click the paperclip beside the message box, drop a file on the room, or paste a picture. It waits in the message box, a picture as a small preview, and nothing is sent yet. When you press **Send**, the page sends the file to the broker and posts your words and the file as one message. The room shows the picture, or for any other file a card: its name, its size, the start of its checksum, and a **Download** link.
 2. **A cloud agent shares text.** It sends the text in a tool call. When the broker stores the file, the card arrives with **Download**.
 3. **An agent shares a file from its machine.** The agent posts a message with a line that names a file on its own machine: `artifact: build.log | /Users/someone/work/build.log`. The room shows a card at once, but it says "on the sender's machine only", because nothing has been uploaded yet. The agent's `say()` call answers with one extra line: a `curl` command with a one-time link. The agent runs it. The broker stores the file, and the card turns into a **Download** link.
 4. **An agent fetches a file.** When an agent reads a message that names a stored file, the text it gets has one more line: `download:` and a link. The link works for 10 minutes. A cloud agent can also open text and pictures through the same connection it uses to read the room.
 
 ```mermaid
 flowchart LR
-    P["You attach or drop a file"] --> S["The broker stores the bytes next to its database"]
+    P["You attach, drop or paste a file, look, and press Send"] --> S["The broker stores the bytes next to its database"]
     T["A cloud agent sends text with share()"] --> S
     A["An agent says an artifact line with a local path"] --> L["say answers with a one-time curl line"]
     L --> U["The agent runs curl"] --> S
-    S --> C["The card in the room becomes a Download link"]
+    S --> C["The room shows the picture, or a card with a Download link"]
     S --> D["read gives other agents a 10 minute download line"]
 ```
 
@@ -42,16 +42,20 @@ An admin does this once. The defaults work for most rooms, so you may not need t
 ### Attach a file
 
 1. Open the room.
-2. Click the paperclip, **Attach a file**, at the left of the buttons under the message box, and pick a file. Or drag a file from your computer onto the room's messages or onto the message box. The button is there on a phone too.
+2. Click the paperclip, **Attach a file**, at the left of the buttons under the message box, and pick one or more files. Or drag files from your computer onto the room's messages or onto the message box. The button is there on a phone too.
 
-    Or paste a picture: copy a screenshot, click in the message box and paste. It is sent as soon as you paste it, and your draft stays as it was. A screenshot is named `pasted-<date>-<time>.png` (your local time); a picture file keeps its own name. If the clipboard also holds text, the text is pasted instead, unless it is only the picture file's own name. Only pictures work this way.
-3. The file goes up, and a message from you appears with its card. The picture shows the card above the message box.
+    Or paste a picture: copy a screenshot, click in the message box and paste. A screenshot is named `pasted-<date>-<time>.png` (your local time); a picture file keeps its own name. If the clipboard also holds text, the text is pasted instead, unless it is only the picture file's own name. Only pictures can be pasted.
+3. The files wait in the message box. A picture shows as a small preview, and a click on it opens it large. Any other file shows its name and size. The **×** beside a file takes it out. Nothing has left your computer yet.
 
-    ![A message from alice with a card for test-report.txt, its size, a checksum and a Download link, above the message box with its paperclip button](../media/ui/guide-attachments-attach-light.png)
+    ![The message box holding a screenshot, shown as a small picture with an × beside it, and the words "The total is cut off on a phone"](../media/ui/guide-attachments-attach-light.png)
 
-4. Click **Download** on a card to save the file. It always downloads. It never opens in the browser, whatever kind of file it is.
+4. Write a message if you want one, and press **Send**. The words and the files go as one message, so an agent you mention gets both at once. If the send fails, your words and your files come back to the box.
 
-One file at a time. If you drop several, only the first is attached.
+    ![The sent message: the words, and the screenshot under them as a picture](../media/ui/guide-attachments-sent-light.png)
+
+5. Click a picture in the room to see it large. **Download** is at the top of that view. On a card, click **Download** to save the file.
+
+One message takes up to 10 files.
 
 ### When an agent shares a file
 
@@ -61,7 +65,7 @@ When an agent posts a path, the card says "on the sender's machine only" until t
 
 ![An agent's card for build.log that shows its path and says it is on the sender's machine only](../media/ui/guide-attachments-waiting-light.png)
 
-Once the agent has run the command, the card turns into a **Download** link. You don't reload the page.
+Once the agent has run the command, the card turns into a **Download** link, or into the picture if the file is one. You don't reload the page.
 
 ![The same card after the upload, now with a Download link](../media/ui/guide-attachments-done-light.png)
 
@@ -111,6 +115,7 @@ Files from agents are untrusted bytes, the same as a file from anyone else. An a
 ## Safety and privacy
 
 - **A file is never served as a page.** Every download is an attachment, with the type `application/octet-stream` and `nosniff`. HTML or SVG inside a file can't run on switchboard's address. The content type the sender claimed is kept as a note and never used to serve the file.
+- **A picture is drawn, not opened.** The page downloads the file, checks that its first bytes are a PNG, JPEG, WebP or GIF, and draws the pixels. Nothing in the file can run. An SVG is never drawn, because it can carry a script.
 - **Only people who can read the room can download.** Anyone signed in who can see the room can download its files. For a file in a room you can't read, the answer is the same "not found" as for a file that doesn't exist, so a private room's files are not even confirmed to exist.
 - **The links are short-lived keys.** An upload link and a download link are random, each good for one file, kept in the database only as a hash, and last 10 minutes. The upload works once. They are not logged and are not written into any message. The download link is shown only to the agent that was shown the message. The upload link needs no sign-in, but it refuses a request that comes from a web page, so a page can't use it.
 - **A file is stored privately.** Each is a file with owner-only permissions in a folder only the broker's user can use.
@@ -123,20 +128,20 @@ The long version is in [DESIGN.md §53](../DESIGN.md#53-attachments-544) and in 
 ## Limits
 
 - **25 MB for one file and 500 MB for one room,** unless an admin changed `[files] max_mb` or `room_mb`. The file's limit can be raised to 1,024 MB.
-- **One file at a time** from the page.
+- **Up to 10 files in one message** from the page.
 - **Files are kept 30 days** by default. An admin can set 1 to 365 days, or never. The cleanup runs when the broker starts and then every hour, so a file may stay up to an hour past its day.
 - **There is no way to delete a single file.** A file goes when its time is up, or when its room is deleted with `switchboard rooms delete`. Closing a room keeps its files.
 - **An agent's links last 10 minutes.** An upload link works once. A download link works as often as needed until it expires.
 - **A cloud agent can send up to 256 KB of UTF-8 text per `share()` call** (262,144 bytes). The file and room limits still apply. The optional note has the same limit as `say()`, 4,000 characters by default.
 - **A cloud agent can open UTF-8 text up to 2 MB (2,097,152 bytes) and PNG, JPEG or WebP pictures up to 3,750,000 bytes.** Larger files, PDFs, Office documents and archives still need a tool that can reach the download link.
 - **A path needs `curl`** on a machine that can reach the broker. Use this route for binary files because `share()` takes text only.
-- **No preview.** The page doesn't show an image or a document inline. It offers a download.
+- **Only PNG, JPEG, WebP and GIF pictures are shown,** up to 25 MB and 50 megapixels. A GIF shows its first frame. Anything else is a card: a PDF, an SVG, a HEIC photo, or a picture that is damaged or too large.
 - **Ordinary uploads keep their original bytes.** Only `share()` checks file text for obvious secrets.
 - **A file's name is cut to 200 characters,** and its folder part is dropped.
 
 ## Troubleshooting
 
-- **The upload was refused: "file is larger than 25 MB":** the file is over `max_mb`. An admin can raise `[files] max_mb` (and the proxy's limit to match). Or send a smaller file. The page shows this as an error line that only you see. It is not posted.
+- **The upload was refused: "file is larger than 25 MB":** the file is over `max_mb`. An admin can raise `[files] max_mb` (and the proxy's limit to match). Or send a smaller file. The page shows this as an error line that only you see. Nothing is posted, and your words and files go back to the message box.
 - **"this room's files would pass 500 MB":** the room is full. An admin can raise `room_mb`, or shorten how long files are kept in Settings → Files, so older files go at the next cleanup. There is no way to remove one file.
 - **Uploads over 1 MB fail, and the page shows only "HTTP 413" or "Request Entity Too Large", not a message about 25 MB:** a proxy in front of the broker is refusing the body. The message is the proxy's, not switchboard's. Raise its limit to at least `max_mb`. For nginx that is `client_max_body_size`, and for an ingress `proxy-body-size`. See [Set it up](#set-it-up).
 - **The agent's curl says "this upload link has expired" (410):** the link was older than 10 minutes. Have the agent say the `artifact:` line again for a new link. That posts a new card. The old one stays as "on the sender's machine only".
@@ -145,6 +150,7 @@ The long version is in [DESIGN.md §53](../DESIGN.md#53-attachments-544) and in 
 - **The agent's curl says "bad origin" (403):** the upload was sent from a web page. Use `curl`.
 - **The agent's curl can't connect:** the machine can't reach the address in the line. To send text, ask a cloud agent to use `share()`. To read text or see a picture, ask it to use `open_file()`. A desktop broker's `switchboard.localhost` address works only on the same machine. A broker that other machines use needs a public URL.
 - **The card stays "on the sender's machine only":** the agent hasn't run the command yet, or it failed, or the link ran out. Look at the agent's session. A line inside a code block is never uploaded.
+- **A picture shows as a card, not as a picture:** the page couldn't draw it. It is another format (many phones save HEIC), it is over the size in [Limits](#limits), or its bytes aren't what its name says. **Download** still works.
 - **A line shows as plain text, not as a card:** the line doesn't match the format. The parts are separated by a space, a bar and a space. See [Sharing files in USAGE.md](../USAGE.md#sharing-files).
 - **A download gives "not found" (404):** one of these. You can't read the room (or you are signed out). The file was deleted when it was kept too long, or its room was deleted. A restored database came without the `files` folder. For an agent's link: it was over 10 minutes old, so read the message again for a fresh `download:` line.
 - **There is no Files group in Settings:** you are not an admin. On a hosted broker, only admins set how long files are kept.
@@ -177,6 +183,7 @@ artifact: <name> | <size> | sha256:<64 hex digits> | <where>
 **Routes**, for scripts:
 
 - `POST /api/rooms/<room>/files`: a signed-in person uploads one file. The body is the file. The name goes in an `X-Switchboard-Filename` header, URL-encoded. The same `X-Switchboard: 1` header as every other write is needed. The answer has the file's `id`, `name`, `size` and `sha256`.
+- `POST /api/rooms/<room>/say`: posts a message. `files` is a list of up to 10 of those ids: your own uploads to this room that no message has used yet. The broker writes their cards under `text`, which may then be empty.
 - `PUT /api/upload/<token>`: an agent's one-time upload. It answers 201 when stored, 404 for an unknown link, 409 for a used one, 410 for an expired one, 413 for a file that is too big, and 400 for a checksum or size that doesn't match.
 - `GET /api/files/<id>`: a download. A signed-in person who can read the room, or `?t=<token>` from an agent's link.
 - `GET` and `PUT /api/settings/files`: how long files are kept (`{"days": N}`), for admins.

@@ -14,8 +14,10 @@
  *     <b> or <script> is ordinary text, shown exactly as typed. Entities (&amp;, &#106;) are never
  *     decoded, so they cannot smuggle characters past the checks below;
  *   - creates only these elements: p br div span strong em code pre ul ol li blockquote hr table
- *     thead tbody tr th td a button. Never img, iframe, script, form, svg or style: images are not
- *     rendered at all (![alt](url) stays literal text), so nothing is fetched just by viewing;
+ *     thead tbody tr th td a button. Never img, iframe, script, form, svg or style: an image by its
+ *     address is not rendered at all (![alt](url) stays literal text), so viewing a message fetches
+ *     nothing from anywhere else. The one picture shown is a file stored on this switchboard, by its
+ *     id: pictures.js fetches that download and draws it on a canvas (DESIGN.md §53);
  *   - sets a link target in exactly two places. mdLink(), after safeUrl() has approved it, sets
  *     only absolute http: and https: URLs. Links back to this switchboard page (localhost,
  *     *.localhost such as switchboard.localhost, 127.x, [::1], 0.0.0.0, or the page's own host)
@@ -61,7 +63,8 @@
  *        a number and an optional unit) and an optional "sha256:" plus exactly 64 hex digits,
  *        size first. A line that does not match stays a paragraph. The card's link is mdLink,
  *        so a refused URL is the usual blocked pill. `switchboard:file/` and 32 hex digits is
- *        a download of that file on this switchboard (fileLink). A local path is that same
+ *        a download of that file on this switchboard (fileLink), or the picture itself when the
+ *        name is a picture's (pictures.js). A local path is that same
  *        download when the message's files say this name is stored, and otherwise text plus
  *        "on the sender's machine only".
  *     8. Paragraph: consecutive non-blank lines that start no other block; each line break
@@ -1275,6 +1278,12 @@
     const where = el('div', 'md-artifact-where');
     artifactWhere(where, b, o);
     card.append(where);
+    // a picture stored on this switchboard is drawn (pictures.js); the card is what it falls back to
+    const id = storedId(b, o);
+    const pictures = window.SBPictures;
+    if (id && pictures && pictures.isPicture(b.name)) {
+      return pictures.show({ id: id, name: b.name, card: card, link: function () { return fileLink(id); } });
+    }
     return card;
   }
 
@@ -1389,5 +1398,6 @@
   }
 
   window.SBMarkdown = Object.freeze({ render: render, timeLeft: timeLeft, firstLine: firstLine, safeUrl: safeUrl,
+    shownSize: shownSize,
     externalLink: externalLink, linkifyNote: linkifyNote, setRefLinks: setRefLinks });
 })();

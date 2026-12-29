@@ -9,6 +9,7 @@ error, a page error or a CSP violation fails the test, through the watcher in ``
 from __future__ import annotations
 
 import hashlib
+import re
 import shutil
 import time
 from collections.abc import Iterator
@@ -221,7 +222,7 @@ def test_the_call_bar_has_a_voice_switch_and_a_snapshot_button(
 ) -> None:
     """The bar holds a Voice switch (off at the start), Snapshot and Leave call. The switch turns
     voice on and off through the same command a person types, says so in the bar and the room, and
-    works from the keyboard. Snapshot posts the shared screen as a card. All three fit a phone, and
+    works from the keyboard. Snapshot posts the shared screen, drawn. All three fit a phone, and
     the switch's colour differs on and off in light and dark. Fails if the switch starts on, its state is
     not in ``aria-checked`` and the bar's words, a button is cut off at phone width, or Snapshot posts
     nothing."""
@@ -273,11 +274,9 @@ def test_the_call_bar_has_a_voice_switch_and_a_snapshot_button(
     expect(page.locator("#log")).to_contain_text("alice turned voice off")
 
     snapshot.click()
-    expect(page.locator("#log .md-artifact a.md-file")).to_be_visible()
-    expect(page.locator("#log .md-artifact .md-artifact-name")).to_contain_text("screen-")
-    expect(
-        page.locator("#log .call-card .md-artifact a.md-file")
-    ).to_be_visible()  # in the call's card (#771)
+    picture = page.locator("#log .call-card .picture.drawn .picture-open")  # in the call's card (#771)
+    expect(picture).to_be_visible()
+    expect(picture).to_have_attribute("aria-label", re.compile(r"^Open picture: screen-"))
     assert joinly.snapshots == 1
 
 

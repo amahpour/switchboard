@@ -17,6 +17,7 @@ import httpx
 import pytest
 from conftest import PHASE_REPORTS, sanitize_env
 from playwright.sync_api import Browser, Page, expect
+from test_attachments_ui import png
 from test_web_ui import PHONE, UI, no_horizontal_scroll, open_room
 from ui_world import UIWorld, next_frames
 
@@ -60,6 +61,8 @@ def seed(world: UIWorld) -> dict[str, int]:
     world.create_room("#" + ROOM)
     world.create_room("#" + MANY)
     ids: dict[str, int] = {}
+    files = world.broker.paths.files_dir
+    files.mkdir(mode=0o700, exist_ok=True)
 
     def plant() -> None:
         store = world.broker.state.store
@@ -91,6 +94,7 @@ def seed(world: UIWorld) -> dict[str, int]:
                 uploader_name=name, uploader_kind="human" if kind == "human" else "meeting", state="stored",
                 created_at=1.0, stored_at=1.0, message_id=mid,
             )  # fmt: skip
+            (files / fid).write_bytes(png(64, 36) if file.endswith(".png") else b"abc")
 
         first = "@alice the oldest question: which branch?"
         add(ROOM, "old_mention", "claude-1", "agent", first, mentions=["alice"])
@@ -121,8 +125,8 @@ def button(page: Page, show: str) -> Any:
 
 def test_each_filter_shows_exactly_its_messages_older_history_included(ui: UI) -> None:
     """All is the live log, which does not reach the room's first lines. Mentions shows the three messages
-    addressed to alice (the oldest one among them) and nothing else; Files the two with a stored file, the
-    call's snapshot included, each as a download card; All brings the live log back. The room stays open
+    addressed to alice (the oldest one among them) and nothing else; Files the two with a stored file, a
+    download card and the call's snapshot, drawn; All brings the live log back. The room stays open
     throughout. Fails if a filter filters the loaded page (the oldest lines would be missing), shows another
     message, or All does not return to the latest."""
     ids = seed(ui.world)
@@ -141,7 +145,7 @@ def test_each_filter_shows_exactly_its_messages_older_history_included(ui: UI) -
     button(page, "files").click()
     expect(page.locator("#room-filter-note")).to_have_text("2 messages with files")
     expect(page.locator("#log")).to_contain_text("first-notes.txt")
-    expect(page.locator("#log")).to_contain_text("screen-101500.png")
+    expect(page.locator(f'#log .line[data-id="{ids["snapshot"]}"] .picture.drawn')).to_be_visible()
     assert ids["old_file"] in shown(page) and ids["last"] not in shown(page)
     button(page, "all").click()
     expect(page.locator(f'#log .line[data-id="{ids["last"]}"]')).to_have_count(1)

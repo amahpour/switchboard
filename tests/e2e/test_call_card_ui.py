@@ -350,7 +350,7 @@ def test_with_voice_on_a_live_at_call_line_joins_the_card_as_it_is_posted(
 ) -> None:
     """Turning Voice on in the bar makes an agent's next live ``@call`` line a spoken row in the call's
     card (a new card when no call line is just above), headed "Voice on"; the message is also in the
-    chat. A snapshot of the shared screen posted during the call sits in the card as its file card.
+    chat. A snapshot of the shared screen posted during the call sits in the card, drawn.
     Fails if the row waits for a reload, the header still says Voice off, or the snapshot is a chat
     row outside the card."""
     broker, _joinly = voice_call
@@ -383,8 +383,8 @@ def test_with_voice_on_a_live_at_call_line_joins_the_card_as_it_is_posted(
     expect(page.locator("#log > .line.k-chat")).to_contain_text("@call The deploy is done.")
 
     page.click("#meeting-snapshot")
-    expect(page.locator("#log .call-card .md-artifact a.md-file")).to_be_visible()
-    expect(page.locator("#log > .line.k-chat .md-artifact")).to_have_count(0)
+    expect(page.locator("#log .call-card .picture.drawn")).to_be_visible()
+    expect(page.locator("#log > .line.k-chat .picture")).to_have_count(0)
 
 
 def test_a_search_hit_on_a_call_line_opens_at_that_line_inside_its_card(

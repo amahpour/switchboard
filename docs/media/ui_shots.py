@@ -4195,7 +4195,7 @@ def shoot_meeting_guide(browser: Any, out: Path, world: Any) -> None:
     palette filtered to /meeting (``guide-meeting-command-light``), the bar while the bot joins
     (``guide-meeting-joining-light``) and a live Meet call with a few call lines, a call-out and the agent's
     answer (``guide-meeting-call-light``), then (#593) the voice switch turned on as a person clicks it, a snapshot
-    of the shared screen posted as a card, and an agent's ``@call`` line (``guide-meeting-voice-light``), then
+    of the shared screen, and an agent's ``@call`` line (``guide-meeting-voice-light``), then
     (#623) Members with the call under Calls and the call's details (``guide-meeting-members-light``,
     ``guide-meeting-details-light``). The call is seeded through the store and the service, as
     tests/e2e/test_meetings_ui.py does."""
@@ -4267,8 +4267,9 @@ def shoot_meeting_guide(browser: Any, out: Path, world: Any) -> None:
         page.mouse.move(0, 0)
         shot(page, out, "guide-meeting-call-light.png", clip=pane_clip(page, "#banner-meeting"))
 
-        # voice on, by the switch; a snapshot of the shared screen as a person's card; claude-1's spoken line.
-        # The scripted agents can't call any more, so the card and the line are posted through the service.
+        # voice on, by the switch; a snapshot of the shared screen from a person; claude-1's spoken line.
+        # The scripted agents can't call any more, so the picture and the line are posted through the service.
+        shared = drawn_picture(browser, SHARED_HTML, 512, 288, "jpeg")
         page.locator("#meeting-voice").click()
         expect(page.locator("#meeting-voice")).to_have_attribute("aria-checked", "true")
         expect(page.locator("#log")).to_contain_text("turned voice on")
@@ -4280,7 +4281,7 @@ def shoot_meeting_guide(browser: Any, out: Path, world: Any) -> None:
                 b.state.cfg.human_name,
                 "human",
                 "screen-142507.jpg",
-                b"\xff\xd8\xff\xe0" + b"\x00" * 21000,
+                shared,
             )
             card = f"artifact: {kept.name} | {kept.size} | sha256:{kept.sha256} | switchboard:file/{kept.id}"
             b.state.service.human_say(room, card, "web", person=(b.state.cfg.human_name, None))
@@ -4297,12 +4298,14 @@ def shoot_meeting_guide(browser: Any, out: Path, world: Any) -> None:
             )
 
         b.on_loop(snapshot_and_reply)
-        expect(page.locator("#log .md-artifact a.md-file")).to_be_visible()
+        page.set_viewport_size({"width": 1200, "height": 640})  # the picture, whole
+        expect(page.locator("#log .picture.drawn")).to_be_visible()
         expect(page.locator("#log")).to_contain_text("@call The hero image is four megabytes")
         hide_rows_before(page, "turned voice on")
         page.evaluate("document.activeElement && document.activeElement.blur()")
         page.mouse.move(0, 0)
         shot(page, out, "guide-meeting-voice-light.png", clip=pane_clip(page, "#banner-meeting"))
+        page.set_viewport_size(GUIDE["viewport"])
 
         # the call as a member (#623): Members with its row under Calls, then its details
         def pane_box(last: str) -> dict[str, float]:
@@ -4878,9 +4881,44 @@ def shoot_header_chips(browser: Any, out: Path, world: Any) -> None:
             ctx.close()
 
 
+def drawn_picture(browser: Any, html: str, width: int, height: int, kind: str = "png") -> bytes:
+    """A real picture for a room to show: ``html`` as the browser draws it."""
+    ctx = browser.new_context(viewport={"width": width, "height": height}, device_scale_factor=2)
+    page = ctx.new_page()
+    page.set_content(html)
+    picture: bytes = page.screenshot(type=kind)
+    ctx.close()
+    return picture
+
+
+# a made-up shop's checkout on a phone, its total cut off at the edge
+CHECKOUT_HTML = """<style>
+          body { margin: 0; font: 15px sans-serif; background: #f4f6f8; color: #1c2733; overflow: hidden; }
+          h1 { margin: 0; padding: 12px 16px; background: #1f6f5c; color: #fff; font-size: 17px; }
+          p { display: flex; justify-content: space-between; margin: 0; padding: 11px 16px; background: #fff;
+              border-bottom: 1px solid #e3e8ec; }
+          p.total { width: 380px; font-weight: 700; }
+          b { display: block; margin: 16px; padding: 11px; border-radius: 8px; background: #1f6f5c;
+              color: #fff; text-align: center; }
+        </style>
+        <h1>Checkout</h1><p>Desk lamp <span>$48.00</span></p><p>Shipping <span>$6.50</span></p>
+        <p class="total">Total <span>$54.50</span></p><b>Pay now</b>"""
+
+# what someone on a call shares: that shop's home page, its hero image still loading
+SHARED_HTML = """<style>
+          body { margin: 0; font: 17px sans-serif; background: #fff; color: #1c2733; overflow: hidden; }
+          h1 { margin: 0; padding: 14px 24px; background: #1f6f5c; color: #fff; font-size: 20px; }
+          div { margin: 20px 24px; height: 150px; border-radius: 8px; background: #dfe7e4; color: #5b6b66;
+                display: flex; align-items: center; justify-content: center; }
+          p { margin: 0 24px; }
+        </style>
+        <h1>Lamp shop</h1><div>hero.png &middot; 4.1 MB &middot; loading</div><p>New this week: desk lamps</p>"""
+
+
 def shoot_attachments_guide(browser: Any, out: Path, world: Any) -> None:
-    """#586, the attachments guide: a room of its own with claude-1. A file attached from the composer
-    (``guide-attachments-attach-light``), an agent's file that has not been uploaded yet and the same card once
+    """#586, the attachments guide: a room of its own with claude-1. A screenshot waiting in the message box
+    and the message it became (``guide-attachments-attach-light``, ``guide-attachments-sent-light``, #1266),
+    an agent's file that has not been uploaded yet and the same card once
     the agent ran its one-time command (``guide-attachments-waiting-light``, ``guide-attachments-done-light``),
     and Settings → Files (``guide-attachments-settings-light``)."""
     import httpx
@@ -4892,18 +4930,30 @@ def shoot_attachments_guide(browser: Any, out: Path, world: Any) -> None:
     page = guide_page(browser, world, room)
     try:
         page.locator("#attach-file").set_input_files(
-            {"name": "test-report.txt", "mimeType": "text/plain", "buffer": b"412 passed, 0 failed\n"}
+            {
+                "name": "checkout.png",
+                "mimeType": "image/png",
+                "buffer": drawn_picture(browser, CHECKOUT_HTML, 340, 250),
+            }
         )
-        expect(page.locator("#log .md-artifact a.md-file")).to_be_visible()
-        hide_rows_before(page, "test-report.txt")
+        page.fill("#input", "The total is cut off on a phone")
+        expect(page.locator("#held .picture-open canvas")).to_be_visible()
         page.mouse.move(0, 0)
         page.evaluate("document.activeElement && document.activeElement.blur()")
         shot(
             page,
             out,
             "guide-attachments-attach-light.png",
-            clip=pane_clip(page, "#log .day", ".composer-box"),
+            clip=pane_clip(page, ".composer-box", ".composer-box"),
         )
+        page.set_viewport_size({"width": 1200, "height": 760})  # the picture and its message, whole
+        page.click("#send")
+        expect(page.locator("#log .picture.drawn")).to_be_visible()
+        hide_rows_before(page, "The total is cut off")
+        page.mouse.move(0, 0)
+        page.evaluate("document.activeElement && document.activeElement.blur()")
+        shot(page, out, "guide-attachments-sent-light.png", clip=pane_clip(page, "#log .day"))
+        page.set_viewport_size(GUIDE["viewport"])
 
         said = world.agent_call(
             room,
@@ -4913,7 +4963,7 @@ def shoot_attachments_guide(browser: Any, out: Path, world: Any) -> None:
         )
         found = re.search(r"(https?://\S+/api/upload/[A-Za-z0-9_-]+)", said.get("share") or "")
         assert found, said
-        expect(page.locator("#log .md-artifact")).to_have_count(2)
+        expect(page.locator("#log .md-artifact")).to_have_count(1)
         expect(page.locator("#log .md-artifact-hint")).to_have_text("on the sender's machine only")
         # the agent's own avatar, not the stand-in's (the scripted agent can't call once its harness changes);
         # the page is loaded again to show the message's new harness
@@ -4928,7 +4978,7 @@ def shoot_attachments_guide(browser: Any, out: Path, world: Any) -> None:
         shot(page, out, "guide-attachments-waiting-light.png", clip=pane_clip(page, last))
         put = httpx.put(found.group(1), content=b"compile ok\nlink ok\n", timeout=10.0)
         assert put.status_code == 201, put.text
-        expect(page.locator("#log .md-artifact").nth(1).locator("a.md-file")).to_be_visible()
+        expect(page.locator("#log .md-artifact a.md-file")).to_be_visible()
         page.mouse.move(0, 0)
         shot(page, out, "guide-attachments-done-light.png", clip=pane_clip(page, last))
 

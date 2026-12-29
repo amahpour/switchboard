@@ -296,3 +296,132 @@ async def test_a_person_uploads_a_file_whose_name_is_not_ascii(world) -> None:
     )
     assert made.status_code == 200, made.text
     assert made.json()["name"] == "résumé.pdf"
+
+
+# ------------------------------------------------- a message with its files (#1266)
+def _upload(b: InProcBroker, name: str, body: bytes = b"bytes", room: str = "build") -> dict:
+    r = b.web.post(f"/api/rooms/{room}/files", content=body, headers=_upload_headers(b, name))
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _say(b: InProcBroker, text: str, files: object, room: str = "build") -> httpx.Response:
+    return b.web.post(
+        f"/api/rooms/{room}/say", json={"text": text, "files": files}, headers=b.write_headers()
+    )
+
+
+def _last(b: InProcBroker, room: str = "#build") -> dict:
+    return b.state.service.history(room)[-1]
+
+
+def _card(up: dict) -> str:
+    return f"artifact: {up['name']} | {up['size']} | sha256:{up['sha256']} | switchboard:file/{up['id']}"
+
+
+async def test_words_and_files_are_one_message_and_the_agent_gets_both(world) -> None:
+    """The page sends the words and the ids of its uploads: one message, the words first, a card for each
+    file under them, each file bound to that message. The agent's read has the words and both links. Fails if
+    the files are left out, posted on their own, or not bound (then no download line)."""
+    b, _clock = world
+    async with FakeAgent(b.home, "ada") as ada:
+        assert (await ada.join("#build", "Ada"))["ok"]
+        one, two = _upload(b, "before.png"), _upload(b, "after.png", b"other")
+        before = len(b.state.service.history("#build"))
+        r = _say(b, "@ada which one is right?  \n", [one["id"], two["id"]])
+        assert r.status_code == 200, r.text
+        assert len(b.state.service.history("#build")) == before + 1
+        msg = _last(b)
+        assert msg["text"] == f"@ada which one is right?\n{_card(one)}\n\n{_card(two)}"
+        assert msg["mentions"] == ["ada"]
+        assert [f["id"] for f in msg["files"]] == [one["id"], two["id"]]
+        got = (await ada.read("#build"))["text"] or ""
+        assert "which one is right?" in got and len(DOWNLOAD_RE.findall(got)) == 2
+
+
+async def test_a_file_needs_no_words_and_no_file_still_needs_some(world) -> None:
+    """A picture can go alone. A message with neither is refused as before. Fails if either rule goes."""
+    b, _clock = world
+    up = _upload(b, "shot.png")
+    assert _say(b, " \n", [up["id"]]).status_code == 200
+    assert _last(b)["text"] == _card(up)
+    for files in ([], None):
+        r = _say(b, "  ", files)
+        assert r.status_code == 400 and "empty message" in r.text
+
+
+async def test_a_card_is_outside_an_unfinished_code_block_and_a_table(world) -> None:
+    """Words that end inside a fence or a table would swallow the card's line: it would be code, or a row.
+    Fails if the line is only joined on (no file is found in the text, so it is not bound)."""
+    b, _clock = world
+    for words in ("look:\n```py\nx = 1", "| a | b |\n|---|---|\n| 1 | 2 |"):
+        up = _upload(b, "shot.png")
+        assert _say(b, words, [up["id"]]).status_code == 200
+        msg = _last(b)
+        assert [f["id"] for f in msg["files"]] == [up["id"]], msg["text"]
+        assert msg["text"].startswith(words)
+        assert msg["text"].splitlines()[-2] in {"```", ""}
+
+
+async def test_only_this_rooms_own_unsent_uploads_go_with_a_message(world) -> None:
+    """Another room's file, an agent's, one already sent, an unknown id and a malformed list are refused, and
+    nothing is posted. Every miss reads the same. Fails if a person can post, or learn of, a file by its
+    id alone, or if one upload goes out twice."""
+    b, _clock = world
+    made = b.web.post("/api/rooms", json={"name": "#other"}, headers=b.write_headers())
+    assert made.status_code == 200, made.text
+    async with FakeAgent(b.home, "ada") as ada:
+        assert (await ada.join("#build", "Ada"))["ok"]
+        said = await ada.say("#build", "artifact: build.log | /Users/someone/build.log")
+        url = UPLOAD_RE.search(said["share"])
+        assert url and _put(url.group(1), b"log").status_code == 201
+    agents = _last(b)["files"][0]["id"]
+    # an agent's file whose message is still to come (a cloud agent's share()), and one with no bytes yet
+    loose, pending = "a" * 32, "b" * 32
+    room = b.state.store.get_room("#build")
+    for file_id, kind, state in ((loose, "agent", "stored"), (pending, "human", "pending")):
+        b.state.store.file_insert(
+            file_id=file_id, room_id=room.id, name="loose.png", size=3, sha256="0" * 64, content_type="",
+            uploader_name="ada", uploader_kind=kind, state=state, created_at=1.0, stored_at=1.0,
+            message_id=None,
+        )  # fmt: skip
+    elsewhere = _upload(b, "elsewhere.png", room="other")["id"]
+    sent = _upload(b, "sent.png")["id"]
+    assert _say(b, "once", [sent]).status_code == 200
+    fresh = _upload(b, "fresh.png")["id"]
+    before = len(b.state.service.history("#build"))
+    misses = {
+        _say(b, "hi", [fresh, x]).text for x in (agents, loose, pending, elsewhere, sent, "0" * 32, "../x", 7)
+    }
+    assert len(misses) == 1 and "attach it again" in misses.pop()
+    for bad in ("x", {"a": 1}, [fresh, fresh], [f"{n:032x}" for n in range(11)]):
+        r = _say(b, "hi", bad)
+        assert r.status_code == 400 and "at most 10" in r.text, r.text
+    assert len(b.state.service.history("#build")) == before
+    assert _say(b, "still good", [fresh]).status_code == 200
+
+
+async def test_a_file_name_wakes_nobody_and_holds_no_secret(world) -> None:
+    """The words address people; a file's name doesn't, whatever it holds, and an obvious secret in it is cut
+    out as it is from the words. Fails if the name is read for mentions, or written as it came."""
+    b, _clock = world
+    async with FakeAgent(b.home, "ada") as ada:
+        assert (await ada.join("#build", "Ada"))["ok"]
+        secret = "ghp_" + "a1B2" * 9
+        up = _upload(b, f"@ada @everyone {secret}.png")
+        r = _say(b, "just a picture", [up["id"]])
+        assert r.status_code == 200 and r.json()["redacted"], r.text
+        msg = _last(b)
+        assert msg["mentions"] == [] and secret not in msg["text"]
+        assert [f["id"] for f in msg["files"]] == [up["id"]]
+
+
+async def test_the_length_limit_is_for_the_words(world) -> None:
+    """A message as long as one may be still takes its files; a longer one is refused and its file stays
+    unsent. Fails if the cards count, which would refuse a long message for its picture."""
+    b, _clock = world
+    most = b.state.cfg.delivery.max_msg_chars
+    up = _upload(b, "shot.png")
+    assert _say(b, "x" * (most + 1), [up["id"]]).status_code == 400
+    assert _say(b, "x" * most, [up["id"]]).status_code == 200
+    assert _last(b)["text"].endswith(_card(up))

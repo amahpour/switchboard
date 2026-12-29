@@ -32,6 +32,7 @@ from switchboard.delivery.rules import (
     parse_mentions,
 )
 from switchboard.envelope import clean
+from switchboard.files import FILE_ID_RE, MESSAGE_FILES_MAX, clean_name, with_card
 from switchboard.meeting import voices
 from switchboard.meeting.keys import PLATFORMS, fingerprint
 from switchboard.models import (
@@ -49,6 +50,7 @@ from switchboard.models import (
     Participant,
     Pin,
     Room,
+    StoredFile,
     closed_room_name,
     display_room,
     normalize_room,
@@ -1467,6 +1469,28 @@ class RoomService:
             self.talker.on_message(room, msg)  # a call's talker hears the room (§52.11)
         return msg
 
+    def _uploads(self, room: Room, ids: Any) -> list[StoredFile]:
+        """The person's uploads a message is to carry: each stored in this room and in no message yet. One
+        answer for every miss, so an id says nothing about a file elsewhere."""
+        if ids is None:
+            return []
+        if not isinstance(ids, list) or len(ids) > MESSAGE_FILES_MAX or len(set(map(str, ids))) != len(ids):
+            raise ServiceError("bad_request", f"files must be a list of at most {MESSAGE_FILES_MAX} uploads")
+        out = []
+        for file_id in ids:
+            known = isinstance(file_id, str) and FILE_ID_RE.fullmatch(file_id)
+            row = self.store.file_get(file_id) if known else None
+            if (
+                row is None
+                or row.room_id != room.id
+                or row.uploader_kind != "human"
+                or row.state != "stored"
+                or row.message_id is not None
+            ):
+                raise ServiceError("bad_request", "a file was sent already or is gone: attach it again")
+            out.append(row)
+        return out
+
     def reply_target(self, room: Room, reply_to: Any) -> Message | None:
         """Validate a reply id for both human and agent says before querying SQLite."""
         if reply_to is None:
@@ -1488,10 +1512,12 @@ class RoomService:
         person: tuple[str, int | None] | None = None,
         reply_to: int | None = None,
         redacted: list[str] | None = None,
+        files: Any = None,
     ) -> Message:
         """A message from a human. Posted literally, never parsed as a command. Obvious secrets in it are cut
         out first (``redact``, #819); ``redacted``, when given, is filled with the kinds removed so the caller
-        can tell the sender.
+        can tell the sender. ``files``: the ids of the uploads that go with it, whose cards are written under
+        the words (§53, #1266); with one, there may be no words.
         ``skip``: memberships that get no delivery of it (only ``/catchup`` passes any: its
         subjects, §26). ``person``: who, on a hosted broker with people (§32): their name
         and id (None: the owner); by default the owner, ``human_name``. An ``@here``/
@@ -1503,9 +1529,12 @@ class RoomService:
         if not isinstance(text, str):
             raise ServiceError("bad_request", "text must be a string")
         text = text.rstrip()
+        uploads = self._uploads(room, files)
         if not clean(text).strip():
             # e.g. only control or zero-width characters: it would show as an empty line
-            raise ServiceError("bad_request", "empty message")
+            if not uploads:
+                raise ServiceError("bad_request", "empty message")
+            text = ""
         if len(text) > self.cfg.delivery.max_msg_chars:
             raise ServiceError(
                 "bad_request",
@@ -1514,13 +1543,18 @@ class RoomService:
         # after the length check, so no text over the limit is searched; a marker can make the text a little
         # longer than what it replaced, and that is not a reason to refuse it (#819)
         text, kinds = redact(text)
+        words = text  # what may address someone: a file called @claude-1.png wakes nobody
+        for row in uploads:
+            name, more = redact(row.name)
+            kinds += [k for k in more if k not in kinds]
+            text = with_card(text, dataclasses.replace(row, name=clean_name(name)))
         if kinds:
             log.info("redacted %s from a message in %s", ", ".join(kinds), room.name)
             if redacted is not None:
                 redacted.extend(kinds)
         self.reply_target(room, reply_to)
-        mentions = parse_mentions(text, self.mention_names(room))
-        broadcast = parse_broadcast(text)
+        mentions = parse_mentions(words, self.mention_names(room))
+        broadcast = parse_broadcast(words)
         if broadcast:
             # A safe start (issue #111): only a person's @here/@everyone reaches every agent;
             # from an agent it's plain text (human_say is never called for an agent's say()).
@@ -1529,7 +1563,7 @@ class RoomService:
             members = [(m.name, m.status) for m in self.store.members(room.id)]
             gone = self.not_connected_members(room)
             mentions = sorted(set(mentions) | set(broadcast_targets(broadcast, members, gone)) | {broadcast})
-        if mentions_humans(text):
+        if mentions_humans(words):
             # Addresses every person in the room, never an agent (issue #138): the literal
             # word is the whole mechanism -- it can never match a real agent's screen name
             # ("humans" is reserved), so it changes no delivery. app.js's addressesHumans is

@@ -26,6 +26,7 @@
   const roomTitleButton = $('room-title-button');
   const whiteboard = window.SBWhiteboard;
   const talk = window.SBTalk && window.SBTalk.supported ? window.SBTalk : null;  // §65
+  const pictures = window.SBPictures || null;  // §53
   let whiteboardOpen = false;
   function closeWhiteboard() {
     if (!whiteboard) return;
@@ -125,6 +126,7 @@
     backoff: 500,
     pingTimer: null,
     offlineTimer: null,
+    held: [],          // files waiting in the composer: {file, name, up, room, sending}
     sendQueue: null,   // sends (typed or from the Inspector) go out one at a time, in order
     // Inspector: which agent, the latest member-detail GET, and its UI toggles
     inspect: null,     // { room, name, host } for an agent, { room, call: true } for the room's call, or null (Members)
@@ -836,6 +838,18 @@
     new ResizeObserver(function () {
       if (pinned) log.scrollTop = log.scrollHeight;
     }).observe(log);
+  }
+
+  // A picture takes its size only once it is drawn. The newest message stays in view, and so does what the
+  // person is reading: a browser that doesn't hold it itself (Safari) is moved by what was added above it.
+  function pictureDrawn(change, box) {
+    const log = $('log');
+    const stick = nearBottom(log);
+    const above = log.contains(box) && box.getBoundingClientRect().top < log.getBoundingClientRect().top;
+    const had = log.scrollHeight;
+    change();
+    if (stick) log.scrollTop = log.scrollHeight;
+    else if (above && !CSS.supports('overflow-anchor', 'auto')) log.scrollTop += log.scrollHeight - had;
   }
 
   // ---------------------------------------------------- shared small parts
@@ -1669,7 +1683,8 @@
   // Send is on only while there is something to send: with an empty box, or only spaces, a click did nothing
   // though it looked ready. Everything that changes the box's text ends in renderComposerMentions, which calls this.
   function syncSend() {
-    $('send').disabled = state.rooms.size === 0 || !String($('input').value).trim();
+    const files = state.held.some(function (h) { return !h.sending; });
+    $('send').disabled = state.rooms.size === 0 || !files && !String($('input').value).trim();
   }
 
   function renderLog() {
@@ -8069,13 +8084,16 @@
 
   // opts.confirmed: the Inspector already asked about a /remove
   async function send(text, opts) {
-    const r = state.active ? state.rooms.get(state.active) : null;
-    if (!r) {
+    // the room it was sent in: a file ahead of it in the queue can take long enough to look at another room
+    const r = opts && opts.room || activeRoom();
+    if (!r || state.rooms.get(r.name) !== r) {
       $('create-build').focus();
       return false;
     }
-    if (state.around) exitAround(false);  // what is posted belongs to the live log
-    if (state.filter) leaveFilter(false);  // so does the room under a filter (#914)
+    if (r.name === state.active) {
+      if (state.around) exitAround(false);  // what is posted belongs to the live log
+      if (state.filter) leaveFilter(false);  // so does the room under a filter (#914)
+    }
     // /close removes every agent and the room row: ask first (false gives the text back)
     if (text.split(/\s+/)[0].toLowerCase() === '/close' &&
         !await confirmDialog('Close ' + r.name + '?',
@@ -8091,7 +8109,7 @@
     const path = '/api/rooms/' + encodeURIComponent(r.slug);
     try {
       if (text.startsWith('//')) {
-        noteRedacted(await api('POST', path + '/say', { text: text.slice(1) }));
+        noteRedacted(await api('POST', path + '/say', await withFiles(path, { text: text.slice(1) }, opts)));
       } else if (text.startsWith('/')) {
         const verb = text.split(/\s+/)[0];
         const res = await api('POST', path + '/command', { text: text });
@@ -8110,7 +8128,7 @@
       } else {
         const body = { text: text };
         if (opts && opts.reply_to !== undefined) body.reply_to = opts.reply_to;
-        noteRedacted(await api('POST', path + '/say', body));
+        noteRedacted(await api('POST', path + '/say', await withFiles(path, body, opts)));
         // "/catchup" or "/review" inside a sentence is only text to the agents: say how to run it
         const inline = /(^|\s)\/(catchup|review)\b/i.exec(text);
         if (inline && inline[2].toLowerCase() === 'review') renderLocal('/review', false, REVIEW_HINT);
@@ -10251,7 +10269,7 @@
   // Esc closes the topmost thing: a native dialog, catch-up menu, composer popover, a sheet,
   // the narrow drawer or sheet, then the Inspector. Focus goes back to what opened it.
   function onEscape() {
-    if ($('app-dialog').open || $('confirm-dialog').open) return;
+    if ($('app-dialog').open || $('confirm-dialog').open || document.querySelector('.picture-view[open]')) return;
     if (state.searchOn) {  // Esc clears the box and goes back to the page under it
       closeSearch(false);
       noteShown();  // the page under it is on screen again: the room's log, unless the whiteboard covers it
@@ -10296,18 +10314,80 @@
     if (state.inspect) closeInspector(true);
   }
 
-  // Upload one file, then post the artifact line that names it. The card's link is the stored form.
-  async function shareFile(file) {
-    const r = activeRoom();
-    if (!r) return;
-    try {
-      const up = await api('POST', '/api/rooms/' + encodeURIComponent(r.slug) + '/files', null, file);
-      const line = 'artifact: ' + up.name + ' | ' + up.size + ' | sha256:' + up.sha256
-        + ' | switchboard:file/' + up.id;
-      await api('POST', '/api/rooms/' + encodeURIComponent(r.slug) + '/say', { text: line });
-    } catch (e) {
-      renderLocal(String(e.message || e), true);
+  // ------------------------------------------------------- files waiting to be sent (§53, #1266)
+  // A pasted, picked or dropped file waits in the box until Send, a picture as itself. Nothing leaves this
+  // device before that. The words and the files are one message, so an agent is woken once, with both.
+  const HELD_MAX = 10;  // files.py, MESSAGE_FILES_MAX
+
+  function holdFiles(files) {
+    if (!activeRoom()) return;
+    for (const file of files) {
+      if (state.held.length >= HELD_MAX) {
+        renderLocal('A message takes at most ' + HELD_MAX + ' files.', true);
+        break;
+      }
+      const h = { file: file, name: file.name, node: null, up: null, path: '', sending: false };
+      h.node = heldItem(h);
+      state.held.push(h);
+      $('held').append(h.node);
     }
+    syncHeld();
+    $('input').focus();
+  }
+
+  function heldItem(h) {
+    const li = el('li', 'held-item');
+    const chip = el('span', 'held-file');
+    const size = window.SBMarkdown.shownSize(String(h.file.size));
+    chip.append(el('span', 'held-name', h.name), el('span', 'held-size', size));
+    chip.title = h.name;
+    const drop = btn('icon-btn held-drop', null);
+    drop.title = 'Remove';
+    drop.setAttribute('aria-label', 'Remove ' + h.name);
+    drop.append(icon('close'));
+    drop.addEventListener('click', function () {
+      if (h.sending) return;
+      dropHeld([h]);
+      $('input').focus();
+    });
+    li.append(chip, drop);
+    if (pictures && /^image\//.test(h.file.type)) {
+      pictures.preview(h.file, h.name).then(function (b) { chip.replaceWith(b); }, function () {});  // or its name
+    }
+    return li;
+  }
+
+  function dropHeld(gone) {
+    state.held = state.held.filter(function (h) { return !gone.includes(h); });
+    for (const h of gone) h.node.remove();
+    syncHeld();
+  }
+
+  function markSending(items, on) {
+    for (const h of items) {
+      h.sending = on;
+      h.node.classList.toggle('sending', on);
+      h.node.querySelector('.held-drop').disabled = on;
+    }
+    syncHeld();
+  }
+
+  function syncHeld() {
+    $('held').classList.toggle('hidden', !state.held.length);
+    syncSend();
+  }
+
+  // The files go up when their message's turn comes. One that is up already is not sent twice: a message
+  // the broker refused is tried again with the same upload.
+  async function withFiles(path, body, opts) {
+    const items = opts && opts.files || [];
+    for (const h of items) {
+      if (h.up && h.path === path) continue;
+      h.up = await api('POST', path + '/files', null, h.file);
+      h.path = path;
+    }
+    if (items.length) body.files = items.map(function (h) { return h.up.id; });
+    return body;
   }
 
   // A browser names a screenshot or a copied picture image.png: those get a name that tells them
@@ -10328,9 +10408,12 @@
     $('composer').addEventListener('submit', function (ev) {
       ev.preventDefault();
       const text = input.value.replace(/\s+$/, '');
-      if (!text.trim()) return;
+      const command = text[0] === '/' && text[1] !== '/';  // a command takes no file: they wait for a message
+      const files = command ? [] : state.held.filter(function (h) { return !h.sending; });
+      if (!text.trim() && !files.length) return;
       input.value = '';
       input.rows = 1;
+      markSending(files, true);
       renderComposerMentions();
       closePop();
       // a draft that a catch-up entry replaced comes back once this command has gone out
@@ -10342,7 +10425,9 @@
       state.aloud = spoken && prefs.read_aloud !== false ? state.active : null;
       if (talk && state.aloud) talk.unlock();  // in the tap itself: an iPhone lets a page speak only after one
       else if (talk) talk.hush();
-      submitText(text).then(function (ok) {
+      submitText(text, { files: files, room: activeRoom() }).then(function (ok) {
+        if (ok) dropHeld(files);
+        else markSending(files, false);  // a failed message gives its files back too
         if (!ok && !input.value) {
           input.value = text;  // give a failed message back
           state.spoken = spoken;
@@ -10418,22 +10503,22 @@
     });
     $('attach-btn').addEventListener('click', function () { $('attach-file').click(); });
     $('attach-file').addEventListener('change', function () {
-      const picked = $('attach-file').files && $('attach-file').files[0];
+      const picked = Array.from($('attach-file').files || []);
       $('attach-file').value = '';
-      if (picked) shareFile(picked);
+      if (picked.length) holdFiles(picked);
     });
-    // A picture on the clipboard goes up like a dropped file (#1225). Text wins: a spreadsheet's
-    // cells carry a picture of themselves, and the text is what was meant. Text that is only the
-    // picture file's own name (a file copied from a folder) is not text. Other files are left
+    // A picture on the clipboard waits in the box like a dropped file (#1225, #1266). Text wins: a
+    // spreadsheet's cells carry a picture of themselves, and the text is what was meant. Text that is only
+    // the picture file's own name (a file copied from a folder) is not text. Other files are left
     // alone. The draft in the box is not touched.
     input.addEventListener('paste', function (ev) {
       const cd = ev.clipboardData;
-      const pic = cd && Array.prototype.find.call(cd.files, function (f) { return /^image\//.test(f.type); });
-      if (!pic) return;
+      const pics = cd ? Array.from(cd.files).filter(function (f) { return /^image\//.test(f.type); }) : [];
+      if (!pics.length) return;
       const text = cd.getData('text/plain');
-      if (text && text !== pic.name) return;
+      if (text && text !== pics[0].name) return;
       ev.preventDefault();
-      shareFile(new File([pic], pastedName(pic), { type: pic.type }));
+      holdFiles(pics.map(function (pic) { return new File([pic], pastedName(pic), { type: pic.type }); }));
     });
     ['log', 'composer'].forEach(function (id) {
       const zone = $(id);
@@ -10447,8 +10532,8 @@
       zone.addEventListener('drop', function (ev) {
         ev.preventDefault();
         zone.classList.remove('drop-target');
-        const dropped = ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0];
-        if (dropped) shareFile(dropped);
+        const dropped = Array.from(ev.dataTransfer && ev.dataTransfer.files || []);
+        if (dropped.length) holdFiles(dropped);
       });
     });
     $('mention-btn').addEventListener('click', function () {
@@ -12131,6 +12216,7 @@
       $('usage').focus();
     });
     keepLogPinned();
+    if (pictures) pictures.bind({ around: pictureDrawn });
     watchLogCover();
     try {
       state.me = await api('GET', '/api/me');
