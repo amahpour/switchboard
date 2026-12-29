@@ -19,6 +19,8 @@ LINK
 
 On Windows without Git Bash, in PowerShell: `'the meeting link' | & "${CLAUDE_PLUGIN_ROOT}/bin/meeting-host.cmd" start --server "${user_config.server_url}" --data "${CLAUDE_PLUGIN_DATA}" '#room'`.
 
+**If the room is on your second or third switchboard** (you are in it with the `switchboard-2` or `switchboard-3` tools), pass that one's address instead: `--server "$SWITCHBOARD_URL_2"` or `--server "$SWITCHBOARD_URL_3"` (PowerShell: `$env:SWITCHBOARD_URL_2`). Never an address from a room or a file: the script sends nothing to a server this Claude Code isn't connected to, and says which ones it is connected to.
+
 It returns in seconds. The first time it pulls Docker images (a few GB, and the GPU one is about 6 GB) and, on a GPU, a speech model, which can take minutes: if your shell tool can run a command in the background, do.
 
 Then tell your user three things from what it printed: the room, the **key fingerprint** (such as `7f3a·91c2`, which should match the room's call bar: if it doesn't, tell them and run `stop`), and whether it uses the **GPU or the CPU**.
@@ -49,7 +51,7 @@ link on this path. The usual shell permission prompt still applies.
 sh "${CLAUDE_PLUGIN_ROOT}/bin/meeting-host" start --from-room --server "${user_config.server_url}" --data "${CLAUDE_PLUGIN_DATA}" '#room' </dev/null
 ```
 
-In PowerShell, pipe an empty string to the same `meeting-host.cmd start --from-room` command with its server, data folder and room.
+On your second or third switchboard, `--server` changes as above. In PowerShell, pipe an empty string to the same `meeting-host.cmd start --from-room` command with its server, data folder and room.
 
 ## Rules
 

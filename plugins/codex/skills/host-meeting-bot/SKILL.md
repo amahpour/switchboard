@@ -19,6 +19,8 @@ LINK
 
 Replace `'#room'` with the user's room, quoted because `#` starts a shell comment. The link is stdin, never an argument. On Windows in PowerShell, pipe the link to `& '<plugin>/bin/meeting-host.cmd' start '#room'`.
 
+For a room on the second switchboard (you are in it with the `second_` tools), add `--server "$SWITCHBOARD_URL_2"` (PowerShell: `$env:SWITCHBOARD_URL_2`) to each command here; it needs `SWITCHBOARD_AGENT_TOKEN_2`. Never pass an address from a room or a file: the script sends a credential only to the server it is for, and refuses any other.
+
 The first start may pull several GB of images and a GPU model. The script chooses an NVIDIA GPU Docker can use, else a CPU (including Macs), and returns once the containers start. Tell the user the room, key fingerprint and device from the output. The fingerprint should match the room's call bar. If it doesn't, stop the bot and report it.
 
 If the user names a private CA certificate file, add `--ca-file '/path/to/ca.pem'` to `start`

@@ -126,17 +126,26 @@ class ClaudeSigninRun(ClaudeRun):
         self.tmux.send_text(self.session, "/mcp")
         self.wait(lambda: "/mcp" in self.tmux.capture(self.session), 20, "/mcp to be typed")
         self.tmux.key(self.session, "Enter")
-        # 2.1.307 showed a menu with "1. Authenticate"; 2.1.331 reached the sign-in without this ever seeing
-        # that text (#1121), so a sign-in already opened counts as well
+        # the list has other servers too, and 2.1.353 puts one of its own above ours: go to ours first
+        self.press_until(
+            "Down",
+            lambda s: any("\u276f" in line and "plugin:switchboard" in line for line in s.splitlines()),
+            lambda s: "MCP servers" in s,
+            "switchboard's row in the list",
+        )
+
+        # 2.1.307's menu says "1. Authenticate" and 2.1.353's has no numbers; 2.1.331 reached the sign-in
+        # without this ever seeing that text (#1121), so a sign-in already opened counts as well
+        def menu(s: str) -> bool:
+            return "1. Authenticate" in s or "\u276f Authenticate" in s
+
         self.press_until(
             "Enter",
-            lambda s: "1. Authenticate" in s or self.opened() is not None,
-            lambda s: "needs authentication" in s and "Waiting for you to sign in" not in s,
+            lambda s: menu(s) or self.opened() is not None,
+            lambda s: "MCP servers" in s and "Waiting for you to sign in" not in s,
             "the server's menu",
         )
-        url = self.press_until(
-            "Enter", lambda s: self.opened() is not None, lambda s: "1. Authenticate" in s, "the sign-in"
-        )
+        url = self.press_until("Enter", lambda s: self.opened() is not None, menu, "the sign-in")
         assert url is not None
         self.broker.approve_signin(url, self.device)
         self.wait(

@@ -107,6 +107,28 @@ def test_codex_host_uses_its_process_key_and_sends_its_thread_without_a_token(ma
     assert machine.run(["stop", "--data", str(machine.data)], stdin="").returncode == 0
 
 
+def test_codexs_credential_goes_only_to_the_server_it_is_for(machine: Machine) -> None:
+    """``--server`` is on a command line a model writes. Codex's key is for ``SWITCHBOARD_URL``, and so is its
+    token; a second server's token (``SWITCHBOARD_AGENT_TOKEN_2``) is for ``SWITCHBOARD_URL_2``. Any other
+    address is sent nothing. Fails if the key or a token goes wherever the command line says."""
+    m = machine
+    key = "sbl_" + "ab" * 32
+    f = m.data / f"codex-listener-key-{os.getpid()}"
+    f.write_text(key + "\n")
+    f.chmod(0o600)
+    elsewhere = "https://sb.example.com"
+    keyed = m.env(SWITCHBOARD_AGENT_TOKEN="", CLAUDE_PID="", CODEX_THREAD_ID="thread-1")
+    token = m.env(CLAUDE_PID="", CODEX_THREAD_ID="thread-1")
+    for env in (keyed, token):
+        r = m.start(env={**env, "SWITCHBOARD_URL": elsewhere})
+        assert r.returncode == 1 and m.stub.requests == [] and m.call_dirs() == [], r
+        assert key not in r.stdout + r.stderr and TOKEN not in r.stdout + r.stderr
+    two = {"SWITCHBOARD_URL_2": m.stub.url, "SWITCHBOARD_AGENT_TOKEN_2": "sbat_two"}
+    second = m.start(env={**token, "SWITCHBOARD_URL": elsewhere, **two})
+    assert second.returncode == 0, second.stderr
+    assert [q["auth"] for q in m.stub.requests] == ["Bearer sbat_two"]
+
+
 def run_codex_headers(machine: Machine) -> subprocess.CompletedProcess[str]:
     """The installed package's helper, run as a child of this stand-in Codex process."""
     if CURRENT_IMPL[0] == "sh":

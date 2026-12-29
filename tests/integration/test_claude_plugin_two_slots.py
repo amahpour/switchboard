@@ -549,12 +549,17 @@ def test_a_slots_helper_clears_only_its_own_slots_recorded_keys(tmp_path: Path) 
     assert not ok_file(tmp_path, gone.pid).exists()
 
 
-def run_slot_headers(data: Path, slot: int) -> subprocess.CompletedProcess[str]:
+def run_slot_headers(
+    data: Path, slot: int, connecting: str | None = None
+) -> subprocess.CompletedProcess[str]:
     """The helper as the entry of a slot starts it: the extra entries' command adds the slot (``sh``), or
     ``headers.ps1`` gets the slot as its second argument (``pwsh``, what ``headers.cmd`` passes)."""
     if CURRENT_IMPL[0] == "sh":
-        return run_headers(data, command={1: HELPER_COMMAND, 2: HELPER_COMMAND_2, 3: HELPER_COMMAND_3}[slot])
+        command = {1: HELPER_COMMAND, 2: HELPER_COMMAND_2, 3: HELPER_COMMAND_3}[slot]
+        return run_headers(data, command=command, connecting=connecting)
     env = {"PATH": os.environ["PATH"]}
+    if connecting is not None:
+        env["CLAUDE_CODE_MCP_SERVER_URL"] = connecting
     argv, throwaway = script_run("headers", env)
     try:
         return subprocess.run(
@@ -601,6 +606,22 @@ def test_the_helper_keeps_a_separate_key_for_each_slot(tmp_path: Path) -> None:
 
 
 @pytest.mark.usefixtures("impl")
+def test_each_slots_helper_says_which_server_its_own_key_is_for(tmp_path: Path) -> None:
+    """Three entries, three switchboards: each one's helper writes the address it was run for beside its own
+    key, so a call can be hosted with the key of the switchboard its room is on (§54). Fails if two slots
+    share the file, or one slot's connection changes another's."""
+    for slot in (1, 2, 3):
+        hash_of(run_slot_headers(tmp_path, slot, f"https://{slot}.example.com/mcp?via=plugin"))
+    hash_of(run_slot_headers(tmp_path, 2, "https://moved.example.com/mcp?via=plugin"))
+    said = {p.name: p.read_text().strip() for p in tmp_path.glob("listener-server*")}
+    assert said == {
+        f"listener-server-{ME}": "https://1.example.com",
+        f"listener-server2-{ME}": "https://moved.example.com",
+        f"listener-server3-{ME}": "https://3.example.com",
+    }
+
+
+@pytest.mark.usefixtures("impl")
 def test_a_slots_helper_clears_only_its_own_slots_dead_keys(tmp_path: Path) -> None:
     """Each connection leaves a key file, and the helper removes the files of Claude Codes that have gone:
     each slot's helper only those of its own slot, so none can delete a key another slot's listener of a live
@@ -625,9 +646,9 @@ def test_the_scripts_name_the_slots_files_apart_from_each_other() -> None:
     (``listening2-<id>`` and ``listening-<id>`` have different prefixes). Fails if a name of one slot starts
     with another slot's prefix."""
     names = {
-        1: ["listener-key-", "listening-", "stopped-", "ended-", "listen.log"],
-        2: ["listener-key2-", "listening2-", "stopped2-", "ended2-", "listen2.log"],
-        3: ["listener-key3-", "listening3-", "stopped3-", "ended3-", "listen3.log"],
+        1: ["listener-key-", "listener-server-", "listening-", "stopped-", "ended-", "listen.log"],
+        2: ["listener-key2-", "listener-server2-", "listening2-", "stopped2-", "ended2-", "listen2.log"],
+        3: ["listener-key3-", "listener-server3-", "listening3-", "stopped3-", "ended3-", "listen3.log"],
     }
     for a, b in ((1, 2), (1, 3), (2, 3)):
         for one, two in zip(names[a], names[b], strict=True):

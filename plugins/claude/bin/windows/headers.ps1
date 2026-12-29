@@ -15,6 +15,9 @@
 # Beside each key, listen.ps1 keeps the last key the server accepted for that session (listener-keyok-<pid>,
 # listener-keyok2-<pid>, ...), for when a reconnect makes a key the server never learns (section 49.11); this script
 # never writes one, and removes a gone Claude Code's with its key.
+# Which switchboard a key is for goes beside it too (listener-server-<pid>, listener-server2-<pid>, ...): Claude Code
+# names the address it is connecting to (CLAUDE_CODE_MCP_SERVER_URL), and meeting-host.ps1, which is told an address
+# on its command line, sends a key to no other (section 54).
 # The data folder is its first argument (Claude Code fills it in on the command line; the
 # helper's environment has none of the plugin's settings).
 # Claude Code's pid is found from this script's ancestors, since the helper's own CLAUDE_PID is whoever
@@ -114,9 +117,11 @@ function MakePrivate([string]$path) { # readable by the user only: 0600, or on W
     }
 }
 
-$prefix = 'listener-key-'
-$okPrefix = 'listener-keyok-'
-if ($args.Count -gt 1 -and $args[1] -cin '2', '3') { $prefix = "listener-key$($args[1])-"; $okPrefix = "listener-keyok$($args[1])-" }
+$slot = ''
+if ($args.Count -gt 1 -and $args[1] -cin '2', '3') { $slot = $args[1] }
+$prefix = "listener-key$slot-"
+$okPrefix = "listener-keyok$slot-"
+$atPrefix = "listener-server$slot-"
 $dir = $args[0]
 if (-not $dir) { $dir = $env:CLAUDE_PLUGIN_DATA }
 $home_dir = [Environment]::GetFolderPath('UserProfile')
@@ -138,6 +143,16 @@ $hash = (($sha.ComputeHash([Text.Encoding]::ASCII.GetBytes($key)) | ForEach-Obje
 $sha.Dispose()
 if ($hash -cnotmatch '^[0-9a-f]{64}\z') { None }
 [void][IO.Directory]::CreateDirectory($dir)
+# the switchboard this key is for: the address being connected to, without /mcp and what follows it
+$at = "$env:CLAUDE_CODE_MCP_SERVER_URL".Split('?')[0] -creplace '/mcp\z', ''
+$at = $at.TrimEnd('/')
+if ($at -cnotmatch '^[A-Za-z0-9._~:/@%+=-]+\z') { $at = '' }
+$atFile = Join-Path $dir "$atPrefix$claude"
+$was = ''
+try { $was = [IO.File]::ReadAllText($atFile).Trim() } catch { $was = '' }
+# another one than before: what is written there goes first and the new address last, so at no moment does a key stand
+# beside a server it isn't for (a key with no server beside it is sent nowhere by meeting-host.ps1)
+if ($at -cne $was) { foreach ($old in $atFile, (Join-Path $dir "$okPrefix$claude")) { [IO.File]::Delete($old) } }
 $tmp = Join-Path $dir ('.listener-key.' + [Guid]::NewGuid().ToString('N').Substring(0, 12))
 [IO.File]::WriteAllBytes($tmp, [byte[]]@()) # empty until only the user can read it
 MakePrivate $tmp
@@ -145,10 +160,16 @@ MakePrivate $tmp
 # a rename, so a reader never sees half a key, and a link planted at the name is replaced, never followed
 Move-Item -LiteralPath $tmp -Destination (Join-Path $dir "$prefix$claude") -Force
 $tmp = ''
+if ($at -and -not (Test-Path -LiteralPath $atFile)) {
+    $tmp = Join-Path $dir ('.listener-key.' + [Guid]::NewGuid().ToString('N').Substring(0, 12))
+    [IO.File]::WriteAllBytes($tmp, [Text.Encoding]::ASCII.GetBytes($at + "`n"))
+    MakePrivate $tmp
+    Move-Item -LiteralPath $tmp -Destination $atFile -Force
+    $tmp = ''
+}
 # the keys of Claude Codes that have gone, so the folder holds only live ones
-foreach ($file in @([IO.Directory]::GetFiles($dir, "$prefix*")) + @([IO.Directory]::GetFiles($dir, "$okPrefix*"))) {
-    $name = [IO.Path]::GetFileName($file)
-    $owner = if ($name.StartsWith($prefix, [StringComparison]::Ordinal)) { $name.Substring($prefix.Length) } else { $name.Substring($okPrefix.Length) }
+foreach ($file in @([IO.Directory]::GetFiles($dir, "$prefix*")) + @([IO.Directory]::GetFiles($dir, "$okPrefix*")) + @([IO.Directory]::GetFiles($dir, "$atPrefix*"))) {
+    $owner = [IO.Path]::GetFileName($file) -creplace '^.*-', ''
     if ($owner -cmatch '^[0-9]{1,9}\z' -and [int]$owner -ne $claude -and -not (Alive ([int]$owner))) {
         Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
     }

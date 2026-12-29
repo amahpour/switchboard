@@ -1242,7 +1242,8 @@ kubectl -n switchboard run probe --image=busybox:1.37@sha256:a7dbc319b1438115a20
 A person can run the bot on their own machine instead of beside the broker, for one call in one room ([DESIGN.md §54](DESIGN.md#54-hosted-calls-a-persons-machine-pushes-the-call-in-623), [the guide](guide/meetings-reference.md#host-the-bot-on-your-own-machine)). The broker needs nothing for it: no joinly, no `joinly_url`, and none of the bot's memory. The plugin's script starts two containers from [`plugins/claude/meeting/compose.yaml`](https://github.com/amahpour/switchboard/blob/main/plugins/claude/meeting/compose.yaml), one Compose project for each call, and you don't run that file by hand. Codex ships the same file at `plugins/codex/meeting/compose.yaml` and the same host scripts; its shell uses an agent token or its own session-bound key after [browser setup](guide/meetings-reference.md#codex-with-browser-sign-in). Both bots use the broker's `[meeting] tts_voice`:
 
 ```bash
-sh plugins/claude/bin/meeting-host start --server https://sb.example.com '#uploads' < link.txt
+export SWITCHBOARD_URL=https://sb.example.com   # and its agent token in SWITCHBOARD_AGENT_TOKEN
+sh plugins/claude/bin/meeting-host start '#uploads' < link.txt
 ```
 
 What the file starts, and why it is built this way:

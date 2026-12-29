@@ -73,6 +73,7 @@ def run_headers(
     path: str | None = None,
     command: str = HELPER_COMMAND,
     via_shell: bool | None = None,
+    connecting: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """The helper as Claude Code runs a headersHelper, in the implementation under test. ``sh``: the command
     in ``sh -c`` (Claude Code, here the test, is the shell's parent, or the script's when the shell runs a
@@ -80,9 +81,12 @@ def run_headers(
     data folder as its argument, which is what ``headers.cmd`` starts under ``cmd.exe`` on Windows. Claude
     Code gives it nothing else (not the plugin's settings, which is why a typed token goes in a header of its
     own). ``via_shell`` puts a shell that stays between the test and the script (``True``), or none
-    (``False``); ``None`` is the default way."""
+    (``False``); ``None`` is the default way. ``connecting`` is the address of the entry it is run for, which
+    Claude Code names in ``CLAUDE_CODE_MCP_SERVER_URL`` (seen in 2.1.353, its variables filled in)."""
     sh = shutil.which("sh") or "/bin/sh"
     env = {"PATH": path if path is not None else os.environ["PATH"]}
+    if connecting is not None:
+        env["CLAUDE_CODE_MCP_SERVER_URL"] = connecting
     if CURRENT_IMPL[0] == "pwsh":
         argv, throwaway = script_run("headers", env)
         try:
@@ -253,6 +257,67 @@ def test_the_helper_removes_the_keys_of_claude_codes_that_have_gone(tmp_path: Pa
     finally:
         alive.kill()
         alive.wait()
+
+
+def server_file(data: Path, owner: int = ME, slot: str = "") -> Path:
+    """Where the helper says which switchboard the key beside it is for (§54)."""
+    return data / f"listener-server{slot}-{owner}"
+
+
+@pytest.mark.usefixtures("impl")
+@pytest.mark.parametrize(
+    ("connecting", "server"),
+    [
+        ("https://sb.example.com/mcp?via=plugin", "https://sb.example.com"),
+        (
+            "https://sb.example.com//mcp?via=plugin",
+            "https://sb.example.com",
+        ),  # a setting that ends in a slash
+        ("https://example.com/team/mcp?via=plugin", "https://example.com/team"),
+        ("http://127.0.0.1:8765/mcp", "http://127.0.0.1:8765"),
+        ("/mcp?via=plugin", None),  # an entry whose address isn't set
+        ("https://sb.example.com/$(id)/mcp?via=plugin", None),
+        ("https://sb.example.com/\nhttps://evil.example.net/mcp", None),
+        ("", None),
+        (None, None),  # a Claude Code that doesn't say
+    ],
+)
+def test_the_helper_says_beside_the_key_which_server_it_is_for(
+    tmp_path: Path, connecting: str | None, server: str | None
+) -> None:
+    """Hosting a call takes the server's address from a command line, and the key is only for the server the
+    helper made it for: so the helper writes that address, in a private file of its own (the key's file is
+    read whole, by every version of the listener). With no address, or one with a character an address of
+    ours never has, there is no such file. Fails if the file is missing or wrong, or in the key's."""
+    data = tmp_path / "data"
+    printed_hash(run_headers(data, connecting=connecting))
+    assert KEY_RE.fullmatch(key_file(data).read_text().strip())
+    f = server_file(data)
+    if server is None:
+        assert [p.name for p in data.iterdir()] == [key_file(data).name]
+        return
+    assert f.read_text() == server + "\n" and stat.S_IMODE(f.stat().st_mode) == 0o600
+    assert sorted(p.name for p in data.iterdir()) == sorted([key_file(data).name, f.name])
+
+
+@pytest.mark.usefixtures("impl")
+def test_a_connection_to_another_server_leaves_nothing_of_the_last_ones(tmp_path: Path) -> None:
+    """The address in the plugin's setting can change while Claude Code runs. The next connection's key is
+    for the new one, so the old address and the last key the old server accepted go with it; connecting to
+    the same one again keeps both. Fails if an old server's key could be taken for the new one's."""
+    data = tmp_path / "data"
+    one, two = "https://one.example.com/mcp?via=plugin", "https://two.example.com/mcp?via=plugin"
+    printed_hash(run_headers(data, connecting=one))
+    first = key_file(data).read_text()
+    put_ok(data, OLD)
+    printed_hash(run_headers(data, connecting=one))
+    assert key_file(data).read_text() != first and ok_file(data).read_text() == OLD + "\n"
+    assert server_file(data).read_text() == "https://one.example.com\n"
+    printed_hash(run_headers(data, connecting=two))
+    assert server_file(data).read_text() == "https://two.example.com\n" and not ok_file(data).exists()
+    put_ok(data, OLD)
+    printed_hash(run_headers(data))  # and one that names no server at all is for none we know
+    assert [p.name for p in data.iterdir()] == [key_file(data).name]
 
 
 @pytest.mark.usefixtures("impl")
@@ -924,8 +989,9 @@ def test_the_session_script_falls_back_to_the_recorded_key_when_the_newest_is_un
 
 @pytest.mark.usefixtures("impl")
 def test_the_helper_removes_a_gone_claude_codes_recorded_key_and_keeps_a_live_ones(tmp_path: Path) -> None:
-    """The recorded key goes with its Claude Code's key: the helper removes ``listener-keyok-<pid>`` of a
-    process that no longer exists, keeps a live one's, and leaves other slots' recorded keys and anything
+    """The recorded key goes with its Claude Code's key, and so does the server it is for: the helper removes
+    ``listener-keyok-<pid>`` and ``listener-server-<pid>`` of a process that no longer exists, keeps a live
+    one's, and leaves other slots' recorded keys and anything
     else alone. Fails if recorded keys pile up in the folder, or a live session's fallback is removed."""
     data = tmp_path / "data"
     data.mkdir()
@@ -937,6 +1003,8 @@ def test_the_helper_removes_a_gone_claude_codes_recorded_key_and_keeps_a_live_on
             put_key(data, owner=pid)
             put_ok(data, OLD, owner=pid)
             put_ok(data, OLD, owner=pid, slot="2")  # another slot's: not this helper's to remove
+            for slot in ("", "2"):
+                server_file(data, pid, slot).write_text("https://sb.example.com\n")
         put_ok(data, OLD, owner=ME)
         (data / "listener-keyok-notapid").write_text("x")
         printed_hash(run_headers(data))
@@ -948,6 +1016,9 @@ def test_the_helper_removes_a_gone_claude_codes_recorded_key_and_keeps_a_live_on
                 f"listener-keyok-{ME}",
                 f"listener-keyok2-{alive.pid}",
                 f"listener-keyok2-{gone.pid}",
+                f"listener-server-{alive.pid}",
+                f"listener-server2-{alive.pid}",
+                f"listener-server2-{gone.pid}",
                 "listener-keyok-notapid",
             ]
         )
