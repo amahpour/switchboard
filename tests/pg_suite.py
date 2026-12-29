@@ -238,20 +238,25 @@ def _qmarks(sql: str) -> str:
 
 
 class _Cursor:
+    """Rows read already, handed out one at a time as SQLite's own cursor does: what a loop left is still
+    there for ``fetchone``."""
+
     def __init__(self, rows: list[Any], rowcount: int, lastrowid: int | None = None):
-        self._rows = rows
+        self._rows = iter(rows)
         self.rowcount = rowcount
         self.lastrowid = lastrowid
 
     def fetchone(self) -> Any:
-        return self._rows.pop(0) if self._rows else None
+        return next(self._rows, None)
 
     def fetchall(self) -> list[Any]:
-        rows, self._rows = self._rows, []
-        return rows
+        return list(self._rows)
 
     def __iter__(self) -> Iterator[Any]:
-        return iter(self.fetchall())
+        return self
+
+    def __next__(self) -> Any:
+        return next(self._rows)
 
 
 class RawPostgres:

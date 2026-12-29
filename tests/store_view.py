@@ -54,11 +54,14 @@ class Loop:
         except RuntimeError:  # the loop closed since the check
             return fn()
         deadline = time.monotonic() + CALL_TIMEOUT_S
-        while not concurrent.futures.wait([done], timeout=0.1).done:
-            if not self.thread.is_alive() and done.cancel():
-                return fn()  # the broker stopped before the callback's turn
-            if time.monotonic() > deadline:
-                raise RuntimeError(f"the broker's loop ran no store call for {CALL_TIMEOUT_S:g} s")
+        try:
+            while not concurrent.futures.wait([done], timeout=0.1).done:
+                if not self.thread.is_alive() and done.cancel():
+                    return fn()  # the broker stopped before the callback's turn
+                if time.monotonic() > deadline:
+                    raise RuntimeError(f"the broker's loop ran no store call for {CALL_TIMEOUT_S:g} s")
+        finally:
+            done.cancel()  # given up on (the ceiling, a Ctrl-C) before its turn: it must not run later
         return done.result()
 
 
@@ -80,6 +83,9 @@ class _Method:
             raise RuntimeError(_refusal(self.name))
         return result
 
+    def __getattr__(self, name: str) -> Any:  # a mock's ``assert_called_once`` and the rest
+        return getattr(self.value, name)
+
 
 def _refusal(name: str) -> str:
     return (
@@ -93,6 +99,8 @@ class StoreView:
     """The store, for a test's thread: its methods run on the broker's loop. Everything else is the real
     store's, read and set on it (its clock, its connection, a method a test replaces)."""
 
+    __slots__ = ("_on", "_store")
+
     def __init__(self, store: Any, on: Loop):
         object.__setattr__(self, "_store", store)
         object.__setattr__(self, "_on", on)
@@ -101,9 +109,18 @@ class StoreView:
     def __class__(self) -> type:  # isinstance(view, Store) holds, as it did for the store itself
         return type(self._store)
 
+    @property
+    def __dict__(self) -> dict[str, Any]:  # type: ignore[override]
+        """The store's own: ``mock.patch.object`` looks here for what a test had put on it already, to put
+        it back."""
+        return vars(self._store)
+
     def __getattr__(self, name: str) -> Any:
         value = getattr(self._store, name)
-        return _Method(self._store, self._on, name, value) if inspect.isroutine(value) else value
+        # a method by its own look, or by the class's when a test put a mock or a partial in its place
+        # (not just any callable: SQLite's connection is one)
+        method = inspect.isroutine(value) or inspect.isroutine(getattr(type(self._store), name, None))
+        return _Method(self._store, self._on, name, value) if method else value
 
     def __setattr__(self, name: str, value: Any) -> None:
         if isinstance(value, _Method):

@@ -6,11 +6,14 @@ ran on is recorded here, rather than the race being hoped for."""
 
 from __future__ import annotations
 
+import functools
 import threading
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 import pytest
+import store_view
 from conftest import InProcBroker
 from pg_suite import raw
 
@@ -74,6 +77,11 @@ def test_raw_sql_from_the_tests_thread_runs_and_is_read_on_the_brokers_loop(brok
     broker.on_loop(broker.state.store.meta_set, "marker-1275-b", "1")
     assert [r[0] for r in got[0].fetchall()] == ["marker-1275-a"]
 
+    rows = con.execute("SELECT key FROM meta WHERE key LIKE ? ORDER BY key", ("marker-1275%",))
+    assert next(iter(rows))[0] == "marker-1275-a"
+    assert rows.fetchone()[0] == "marker-1275-b"  # a loop left early leaves the rest, as SQLite's cursor does
+    assert rows.fetchone() is None
+
 
 def test_a_method_a_test_replaces_is_replaced_on_the_real_store_and_put_back(
     broker: InProcBroker,
@@ -97,6 +105,20 @@ def test_a_method_a_test_replaces_is_replaced_on_the_real_store_and_put_back(
     saved = broker.state.store.get_room
     broker.state.store.get_room = fake  # type: ignore[method-assign]
     broker.state.store.get_room = saved  # type: ignore[method-assign]
+    assert "get_room" not in vars(real)
+
+    # mock.patch.object over a replacement puts that one back, not the class's method; a mock runs on the loop
+    broker.state.store.get_room = fake  # type: ignore[method-assign]
+    where.clear()
+    with mock.patch.object(broker.state.store, "get_room", side_effect=fake) as patched:
+        assert broker.state.store.get_room("#x") == "#x"
+        broker.state.store.get_room.assert_called_once_with("#x")
+        assert vars(real)["get_room"] is patched
+    assert vars(real)["get_room"] is fake
+    broker.state.store.get_room = functools.partial(fake, "#partial")  # type: ignore[method-assign]
+    assert broker.state.store.get_room() == "#partial"
+    assert where == [broker.thread] * 2
+    del broker.state.store.get_room
     assert "get_room" not in vars(real)
 
     broker.state.store = broker.state.store  # as a test that took it out and puts it back
@@ -137,6 +159,31 @@ def test_an_error_comes_back_as_itself_and_work_in_pieces_is_refused(broker: InP
         broker.state.store.tx()
     with pytest.raises(RuntimeError, match="broker.on_loop"):
         broker.state.store.step()
+
+
+def test_a_call_given_up_on_before_its_turn_never_runs(
+    broker: InProcBroker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The loop is held, a write waits its turn and its caller gives up. Fails if the write still runs once
+    the loop is free: the test was told it did not."""
+    monkeypatch.setattr(store_view, "CALL_TIMEOUT_S", 0.0)
+    held, free = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        held.set()
+        free.wait(60)
+
+    store = broker.state.store
+    assert broker.loop is not None
+    broker.loop.call_soon_threadsafe(hold)
+    assert held.wait(60)
+    try:
+        with pytest.raises(RuntimeError, match="ran no store call"):
+            store.meta_set("marker-1275", "late")
+    finally:
+        free.set()
+    # callbacks run in the order they were given, so the write's turn has passed when this one runs
+    assert broker.on_loop(lambda: broker.state.store.meta_get("marker-1275")) is None
 
 
 def test_a_stopped_brokers_store_is_called_right_there(tmp_home: Path) -> None:
