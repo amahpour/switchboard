@@ -213,14 +213,17 @@ find_slot() { # which of the plugin's switchboards $server is, by what bin/heade
 }
 slot_key() { # the key in $server's slot (`key`, or `keyok`: the last one the server accepted, which bin/listen keeps), or nothing
   # A reconnect may be giving the slot to another switchboard meanwhile, or back. While an address is there, the keys
-  # beside it are its own (bin/headers), and no key is made twice: so a key that is the same before and after $server's
-  # address was read is $server's
+  # beside it are its own (bin/headers), and every connection makes a new key, never one twice: so with the newest key
+  # the same before and after, $server's address was there all along, and a key the same around it is $server's. (The
+  # accepted key alone doesn't tell: a listener still running at the other server can put the same one there again)
   [ "$slot" != none ] || return
   f=$data/listener-$1$slot-$(claude_pid)
+  newest=$data/listener-key$slot-$(claude_pid)
   for _ in 1 2 3; do # a reconnect to $server itself changes the key too: read again
+    was=$(read_key "$newest")
     k=$(read_key "$f")
     [ "$(head -n 1 "$data/listener-server$slot-$(claude_pid)" 2>/dev/null)" = "$server" ] || return
-    [ "$(read_key "$f")" = "$k" ] || continue
+    [ "$(read_key "$f")" = "$k" ] && [ "$(read_key "$newest")" = "$was" ] || continue
     printf '%s' "$k"
     return
   done

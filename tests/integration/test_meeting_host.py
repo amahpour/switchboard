@@ -1021,6 +1021,58 @@ exec "$real" "$@"
     assert r.returncode == (0 if which == "key" else 1), r
 
 
+def test_an_accepted_key_that_comes_back_with_the_other_switchboard_is_sent_to_nobody_else(
+    machine: Machine, other: Stub
+) -> None:
+    """The accepted key is not made anew by a connection, so it can be the same twice: the slot is the other
+    server's while it is read, this one's while the address is, and the other's again, where a listener that
+    never stopped records the same key once more. The stand-ins for ``cat`` and ``head`` do that. Fails if the
+    key's two equal reads are taken as proof: only the newest key, new at each connection, shows the moves."""
+    if CURRENT_IMPL[0] != "sh":
+        pytest.skip(
+            "the PowerShell script starts no program there to stand in for: the same function reads both"
+        )
+    m = machine
+    m.sign_in()
+    m.stub.unknown.add(f"Bearer {LISTENER}")  # so the accepted key is tried after it
+    key, ok, server = (m.data / f"listener-{what}-{CLAUDE_PID}" for what in ("key", "keyok", "server"))
+    ok.write_text("sbl_" + "12" * 32 + "\n")
+    away, back = m.data / "away", m.data / "back"
+
+    def moved(url: str, newest: str) -> str:
+        accepted = f"echo {THIRD} >'{ok}'" if url == other.url else f"rm -f '{ok}'"
+        return f"rm -f '{server}'; echo {newest} >'{key}'; {accepted}; echo {url} >'{server}'"
+
+    m.write_exe(
+        "cat",
+        f"""#!/bin/sh
+case "$*" in *listener-keyok-*) [ -e '{away}' ] || {{
+  : >'{away}'
+  {moved(other.url, "sbl_" + "a1" * 32)}
+}} ;; esac
+exec {shutil.which("cat", path=REAL_PATH)} "$@"
+""",
+    )
+    m.write_exe(
+        "head",
+        f"""#!/bin/sh
+real={shutil.which("head", path=REAL_PATH)}
+case "$*" in *listener-server-*) [ ! -e '{away}' ] || [ -e '{back}' ] || {{
+  : >'{back}'
+  {moved(m.stub.url, "sbl_" + "a2" * 32)}
+  "$real" "$@"
+  {moved(other.url, "sbl_" + "a3" * 32)}
+  exit 0
+}} ;; esac
+exec "$real" "$@"
+""",
+    )
+    r = m.start()
+    assert back.exists() and ok.read_text() == THIRD + "\n"  # it did move, and the same key is there again
+    assert [q["auth"] for q in m.stub.requests] == [f"Bearer {LISTENER}"] and other.requests == []
+    assert r.returncode == 1, r
+
+
 @pytest.mark.parametrize("missing_image", ["", JOINLY_CPU])
 def test_an_address_this_claude_code_is_not_connected_to_is_sent_nothing(
     machine: Machine, other: Stub, missing_image: str

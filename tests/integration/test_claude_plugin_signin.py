@@ -23,10 +23,12 @@ import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 import pytest
+import test_agent_plugins
 from conftest import InProcBroker
 from test_agent_plugins import (  # noqa: F401  (impl is a fixture)
     CLAUDE_PLUGIN,
@@ -885,6 +887,30 @@ exit $code
     finally:
         stub.close()
     assert seen.read_text() == two + "\n"  # the new address, and no key accepted by another server
+    assert not ok_file(data).exists() and list(data.glob(".listener-keyok*")) == []
+
+
+@pytest.mark.usefixtures("pwsh_only")
+def test_the_powershell_listener_never_makes_a_key_file_again_once_it_was_taken_away(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The PowerShell listener makes its file, makes it the user's alone, then writes the key in it, and the
+    helper takes such a file away when the address changes. A copy of the script loses it just before the key
+    is written. Fails if the key is written all the same: into a new file, with the folder's permissions."""
+    plugin, data = tmp_path / "plugin", tmp_path / "data"
+    shutil.copytree(CLAUDE_PLUGIN, plugin)
+    script = plugin / "bin" / "windows" / "listen.ps1"
+    private = "            MakePrivate $tmp\n"
+    assert script.read_text().count(private) == 1
+    script.write_text(script.read_text().replace(private, private + "            [IO.File]::Delete($tmp)\n"))
+    monkeypatch.setattr(test_agent_plugins, "script_run", partial(script_run, plugin=plugin))
+    put_key(data)
+    stub = Stub([(409, NOTHING)])
+    try:
+        run_listen(None, NO_TOKEN, SESSION_1, url=stub.url, data=data, grace_s=0)
+    finally:
+        stub.close()
+    assert len(stub.requests) == 1  # it heard the answer that has the key recorded
     assert not ok_file(data).exists() and list(data.glob(".listener-keyok*")) == []
 
 

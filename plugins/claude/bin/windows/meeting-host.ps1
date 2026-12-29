@@ -184,14 +184,17 @@ function Find-Slot([string]$data, [string]$server) { # which of the plugin's swi
 }
 function Slot-Key([string]$data, [string]$server, $found, [string]$which) { # the key in $server's slot (`key`, or `keyok`: the last one the server accepted, which listen.ps1 keeps), or ''
     # A reconnect may be giving the slot to another switchboard meanwhile, or back. While an address is there, the keys
-    # beside it are its own (headers.ps1), and no key is made twice: so a key that is the same before and after $server's
-    # address was read is $server's
+    # beside it are its own (headers.ps1), and every connection makes a new key, never one twice: so with the newest key
+    # the same before and after, $server's address was there all along, and a key the same around it is $server's. (The
+    # accepted key alone doesn't tell: a listener still running at the other server can put the same one there again)
     if ($found.Slot -ceq 'none') { return '' }
     $file = Join-Path $data "listener-$which$($found.Slot)-$(Claude-Pid)"
+    $newest = Join-Path $data "listener-key$($found.Slot)-$(Claude-Pid)"
     for ($try = 0; $try -lt 3; $try++) { # a reconnect to $server itself changes the key too: read again
+        $was = Read-Key $newest
         $k = Read-Key $file
         if ((Read-Text (Join-Path $data "listener-server$($found.Slot)-$(Claude-Pid)")) -cne $server) { return '' }
-        if ((Read-Key $file) -ceq $k) { return $k }
+        if ((Read-Key $file) -ceq $k -and (Read-Key $newest) -ceq $was) { return $k }
     }
     ''
 }
