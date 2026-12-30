@@ -2,6 +2,14 @@
 
 Notes for what's merged but not released yet are in [changes/](changes/README.md), one file per pull request. Each release gathers them into a section here.
 
+## 1.40.2 (2026-12-30)
+
+### Fixed
+
+- **The docs say how to run `codex` and `claude` on Windows when only the desktop apps are installed.** Each app brings its own copy and doesn't put it on the PATH, so the install and update commands weren't found.
+- **The docs say to give Claude Code a typed token or a browser sign-in, not both.** With both, as two devices, room messages never wake it and nothing says why. The guide has how to tell and how to take the token out.
+- **A Claude Code session with both an agent token typed in the plugin's settings and a browser sign-in is woken again.** When the two were different devices, the tools worked but no message ever woke the idle session, nothing said why, and quitting didn't show it offline. The plugin now uses the same sign-in for waking as for its tools, and falls back to the typed token. Update the plugin to get it.
+
 ## 1.40.1 (2026-12-29)
 
 ### Upgrading
