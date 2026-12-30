@@ -291,6 +291,10 @@ def test_the_cmd_file_starts_the_powershell_script_and_returns_its_code(name: st
     ]
 
 
+# what holds a typed token or a listener key in the PowerShell scripts
+CREDENTIAL = re.compile(r"\$(token|typed|used|bearer|key|recorded|ok|newest)(?![A-Za-z0-9_])")
+
+
 def code_lines(path: Path) -> list[str]:
     """A script's lines without its comments."""
     out = []
@@ -346,7 +350,7 @@ def test_the_powershell_scripts_keep_the_token_off_every_command_line(name: str)
     ):
         assert forbidden not in code, forbidden
     assert not any(ln.lstrip().startswith("&") for ln in lines), "no call operator"
-    mentions = [ln.strip() for ln in lines if re.search(r"\$(token|typed|used|bearer)(?![A-Za-z0-9_])", ln)]
+    mentions = [ln.strip() for ln in lines if CREDENTIAL.search(ln)]
     allowed = {  # a typed token or a listener key (#499, #1278): read, checked, chosen, put in the header
         "$token = First $env:CLAUDE_PLUGIN_OPTION_TOKEN $env:SWITCHBOARD_AGENT_TOKEN",
         # the other slots'
@@ -373,7 +377,31 @@ def test_the_powershell_scripts_keep_the_token_off_every_command_line(name: str)
         "if ($keyfile -and $used -cne $typed) { RecordKey $used }",
         "if (-not $typed -and $said.Contains('\"unknown_key\"')) {",
         "if (-not $typed -and $said.Contains('\"wrong_session\"')) { LogLine $status $said; exit 0 }",
+        # the listener's keys: read, compared, the accepted one kept in the user's own file
+        "$key = ''",
+        "while (-not ($key = ReadKey)) {",
+        "function RecordKey([string]$key) {",
+        "if ((ReadKey $okfile) -ceq $key) { return }",
+        '$bytes = [Text.Encoding]::ASCII.GetBytes($key + "`n")',
+        "if ($at) { if ($at -cne $url) { return } } elseif ((ReadKey) -cne $key) { return }",
+        "if ($keyfile) { $newest = ReadKey; if ($newest) { $key = $newest } }",
+        "$recorded = ''",
+        "if ($keyfile) { $recorded = ReadKey $okfile }",
+        "if ($key) {",
+        "if ($unknown -and $recorded -and $recorded -cne $key) {",
+        "$second = Round $again $recorded",
+        "if (($recorded -or $event -ceq 'SessionStart') -and "
+        "($now - $refusedSince).TotalSeconds -lt $grace) {",
+        "if (-not $recorded) { exit 0 }",
         # the session report
+        "$ok = ''",
+        "if ($dir -and $env:CLAUDE_PID -cmatch '^[0-9]{1,9}\\z') "
+        '{ $key = ReadKey (Join-Path $dir "$keyname$env:CLAUDE_PID") }',
+        "$ok = ReadKey (Join-Path $dir $okName)",
+        "if ($ok -ceq $key) { $ok = '' }",
+        "if ($ok -and (([int]$res.StatusCode -eq 401 -and "
+        "$res.Content.ReadAsStringAsync().Result.Contains('\"unknown_key\"')) -or",
+        "$res = Post $ok",
         "$token = First $key $typed",
         "if (-not $token) { exit 0 }",
         "function Post([string]$bearer) {",

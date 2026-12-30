@@ -1354,9 +1354,8 @@ def test_a_session_start_with_no_key_file_presents_the_typed_token_after_a_short
     tmp_path: Path, grace: int
 ) -> None:
     """A machine whose helper makes no key: the wait for the file ends at the grace or at 10 seconds,
-    whichever
-    is shorter, and the typed token is presented. Fails if the listener gives up, or waits the whole grace
-    (the run's own safety timeout then ends the test)."""
+    whichever is shorter, and the typed token is presented. Fails if the listener gives up, or waits the
+    whole grace (the run's own safety timeout then ends the test)."""
     data = tmp_path / "data"
     data.mkdir()
     stub = Stub([(200, "a message")])
@@ -1375,9 +1374,8 @@ def test_a_session_start_with_no_key_file_presents_the_typed_token_after_a_short
 @pytest.mark.parametrize("why", list(REFUSALS))
 def test_a_refused_key_is_followed_by_the_typed_token_in_the_same_round(tmp_path: Path, why: str) -> None:
     """A key the server refuses, however it does, leaves the typed token, presented in the same round: it
-    parks
-    (here a round that ran out, then a wake), and is never recorded as a key. Fails if the refusal ends the
-    listener, delays it, or the token is written to listener-keyok."""
+    parks (here a round that ran out, then a wake), and is never recorded as a key. Fails if the
+    refusal ends the listener, delays it, or the token is written to listener-keyok."""
     data = tmp_path / "data"
     put_key(data)
     stub = Stub([REFUSALS[why], (408, TIMEOUT), REFUSALS[why], (200, "woken by the token")])
