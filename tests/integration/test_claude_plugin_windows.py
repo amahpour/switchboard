@@ -291,6 +291,13 @@ def test_the_cmd_file_starts_the_powershell_script_and_returns_its_code(name: st
     ]
 
 
+# what holds a typed token or a listener key in the PowerShell scripts, whose names ignore case: any name that
+# starts with "token", and these whole names ($keyfile and $okName hold no key)
+CREDENTIAL = re.compile(
+    r"\$\{?(token|(typed|used|bearer|key|recorded|ok|newest)(?![A-Za-z0-9_]))", re.IGNORECASE
+)
+
+
 def code_lines(path: Path) -> list[str]:
     """A script's lines without its comments."""
     out = []
@@ -327,9 +334,9 @@ def test_the_powershell_scripts_keep_the_token_off_every_command_line(name: str)
     """As the shell scripts keep it on curl's stdin: the token goes to the server in a request header
     built inside the script, and is never an argument of any process, where others on the machine could
     read it. So the script starts no process and runs no text as code, uses no other HTTP tool, and
-    mentions the token only to read it, check it is there and put it in the header. A redirect is not
+    mentions a credential only to read it, check it, choose it and put it in the header. A redirect is not
     followed (curl doesn't follow one either), which would send it wherever the server points. Fails if
-    the script can start a process, or the token appears anywhere else."""
+    the script can start a process, or a credential appears anywhere else."""
     lines = code_lines(BIN / "windows" / f"{name}.ps1")
     code = "\n".join(lines)
     for forbidden in (
@@ -346,21 +353,83 @@ def test_the_powershell_scripts_keep_the_token_off_every_command_line(name: str)
     ):
         assert forbidden not in code, forbidden
     assert not any(ln.lstrip().startswith("&") for ln in lines), "no call operator"
-    mentions = [ln.strip() for ln in lines if "$token" in ln]
-    allowed = (  # the token, or with none typed the listener key (#499): read, checked, put in the header
+    mentions = [ln.strip() for ln in lines if CREDENTIAL.search(ln)]
+    allowed = {  # a typed token or a listener key (#499, #1278): read, checked, chosen, put in the header
         "$token = First $env:CLAUDE_PLUGIN_OPTION_TOKEN $env:SWITCHBOARD_AGENT_TOKEN",
         # the other slots'
         "$token = First $env:CLAUDE_PLUGIN_OPTION_SECOND_TOKEN $env:SWITCHBOARD_AGENT_TOKEN_2",
         "$token = First $env:CLAUDE_PLUGIN_OPTION_THIRD_TOKEN $env:SWITCHBOARD_AGENT_TOKEN_3",
-        "if (-not $token) {",
-        "while (-not ($token = ReadKey)) {",
-        "if ($keyfile) { $newest = ReadKey; if ($newest) { $token = $newest } }",
-        "$token = $text",
-    )
+        "$typed = $token",
+        "if (-not $typed -or $env:CLAUDE_PLUGIN_DATA) {",
+        # the listener
+        "if ($typed) { $fileWait = [Math]::Min($grace, 10) }",
+        "if ($typed) { break }",
+        "if (-not $typed) { $fix = 'Sign in to switchboard again from Claude Code "
+        "(/mcp, then Authenticate).' }",
+        'if (-not $typed) { $fix = "Sign in to the $word switchboard again from Claude Code '
+        '(/mcp, then switchboard-$n, then Authenticate)." }',
+        "function Round($again, [string]$bearer) {",
+        "foreach ($h in @(@('Authorization', \"Bearer $bearer\"), @('X-Switchboard-Session', $sid), "
+        "@('X-Switchboard-Wait', \"$round\"),",
+        "$used = First $key $typed",
+        "$answer = Round $again $used",
+        "if ($second.Status -cnotin '401', '403') { $answer = $second; $key = $recorded; $used = $recorded }",
+        "if ($typed -and $answer.Status -cin '401', '403') {",
+        "$used = $typed",
+        "$pending = $unknown -and $used -ceq $typed -and $status -ceq '409' -and $word -ceq 'nothing'",
+        "if ($keyfile -and $used -cne $typed) { RecordKey $used }",
+        "if (-not $typed -and $said.Contains('\"unknown_key\"')) {",
+        "if (-not $typed -and $said.Contains('\"wrong_session\"')) { LogLine $status $said; exit 0 }",
+        # the listener's keys: read, compared, the accepted one kept in the user's own file
+        "$key = ''",
+        "while (-not ($key = ReadKey)) {",
+        "function RecordKey([string]$key) {",
+        "if ((ReadKey $okfile) -ceq $key) { return }",
+        '$bytes = [Text.Encoding]::ASCII.GetBytes($key + "`n")',
+        "if ($at) { if ($at -cne $url) { return } } elseif ((ReadKey) -cne $key) { return }",
+        "if ($keyfile) { $newest = ReadKey; if ($newest) { $key = $newest } }",
+        "$recorded = ''",
+        "if ($keyfile) { $recorded = ReadKey $okfile }",
+        "if ($key) {",
+        "if (($unknown -or ($typed -and $answer.Status -cin '401', '403')) "
+        "-and $recorded -and $recorded -cne $key) {",
+        "$second = Round $again $recorded",
+        "if (($recorded -or $event -ceq 'SessionStart') -and "
+        "($now - $refusedSince).TotalSeconds -lt $grace) {",
+        "if (-not $recorded) { exit 0 }",
+        # the session report
+        "$ok = ''",
+        "if ($dir -and $env:CLAUDE_PID -cmatch '^[0-9]{1,9}\\z') "
+        '{ $key = ReadKey (Join-Path $dir "$keyname$env:CLAUDE_PID") }',
+        "$ok = ReadKey (Join-Path $dir $okName)",
+        "if ($ok -ceq $key) { $ok = '' }",
+        "if ($ok -and (([int]$res.StatusCode -eq 401 -and "
+        "$res.Content.ReadAsStringAsync().Result.Contains('\"unknown_key\"')) -or",
+        "$res = Post $ok",
+        "$token = First $key $typed",
+        "if (-not $token) { exit 0 }",
+        "function Post([string]$bearer) {",
+        "if ($typed) { $budget.CancelAfter($limit * 1000) }",
+        "[void]$req.Headers.TryAddWithoutValidation('Authorization', \"Bearer $bearer\")",
+        "$res = Post $token",
+        "($typed -and [int]$res.StatusCode -in 401, 403))) {",
+        "if ($key -and $typed -and [int]$res.StatusCode -in 401, 403) { $res = Post $typed }",
+    }
     for ln in mentions:
-        assert ln.startswith(allowed) or '"Bearer $token"' in ln, ln
-    assert any('"Bearer $token"' in ln for ln in mentions)
+        assert ln in allowed, ln
+    assert any('"Bearer $bearer"' in ln for ln in mentions)
+    assert [ln for ln in lines if "Bearer " in ln] == [ln for ln in lines if '"Bearer $bearer"' in ln]
     assert "$handler.AllowAutoRedirect = $false" in code
+
+
+def test_the_powershell_session_script_gives_all_its_requests_one_time_limit() -> None:
+    """With a typed token, session.ps1 can make three requests in a quit that has time for one or two (#1278).
+    They share one cancellation, started before the first. Fails if a request has only a limit of its own. The
+    shell script's budget is run in ``test_with_a_typed_token_a_report_has_one_time_limit``."""
+    lines = [ln.strip() for ln in code_lines(BIN / "windows" / "session.ps1")]
+    started = lines.index("if ($typed) { $budget.CancelAfter($limit * 1000) }")
+    assert started < lines.index("$res = Post $token")
+    assert [ln for ln in lines if "SendAsync" in ln] == ["$client.SendAsync($req, $budget.Token).Result"]
 
 
 def test_the_scripts_are_checked_out_with_the_line_endings_they_need() -> None:

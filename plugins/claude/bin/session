@@ -6,12 +6,14 @@
 # context back, which it prints for Claude Code. It always exits 0, and quickly (within 1 s for a
 # SessionEnd): a server that can't be reached changes nothing here. The token reaches curl on its stdin, never its command
 # line, where other processes could read it.
-# With no typed token (the agent signed in through the browser) it presents the listener key that bin/headers
-# made for this Claude Code (docs/DESIGN.md §49.11), once and with no waiting: a SessionStart can come before
-# the connection has told the server about the key, and the listener (bin/listen), which does wait for it,
-# reports the session then; the server takes a key for one session only. When the server doesn't know the newest key
-# (a reconnect that never reached it), it presents the last key the server accepted, which the listener keeps in
-# listener-keyok<n>-<pid> (docs/DESIGN.md §49.11), once, at once.
+# In the plugin it presents the listener key that bin/headers made for this Claude Code (docs/DESIGN.md §49.11),
+# which names the device the connection signed in as, even when a token is typed too (#1278): once and with no
+# waiting, since a SessionStart can come before the connection has told the server about the key, and the listener
+# (bin/listen), which does wait for it, reports the session then; the server takes a key for one session only. Then
+# the last key the server accepted, which the listener keeps in listener-keyok<n>-<pid> (docs/DESIGN.md §49.11),
+# then the typed token, each once, moving on only after a 401 or 403. With no typed token the recorded key is tried
+# only for a newest key the server doesn't know (a reconnect that never reached it). With no key file the typed
+# token is presented. Hooks set up by hand (no CLAUDE_PLUGIN_DATA) with a token in the environment read no key file.
 # Git for Windows' sh (Git Bash) is where Claude Code runs this on Windows when Git is installed; there
 # the PowerShell version does the job (windows/session.ps1, #440). Windows without Git runs session.cmd instead.
 # "session 2" and "session 3" report to the plugin's second and third switchboards (docs/DESIGN.md §49.18, #1082,
@@ -52,31 +54,55 @@ read_key() { # the key in the file $1, if it holds one (sbl_ and 64 hex)
   [ "${#k}" -eq 68 ] || return 1
   printf '%s' "$k"
 }
-ok= # the last key the server accepted, tried when it doesn't know the newest
-if [ -z "$token" ]; then # no typed token: the key bin/headers made for this Claude Code, in the plugin's data folder
+typed=$token
+key=
+ok= # the last key the server accepted
+if [ -z "$typed" ] || [ -n "${CLAUDE_PLUGIN_DATA:-}" ]; then # the key bin/headers made for this Claude Code
   dir=${CLAUDE_PLUGIN_DATA:-${HOME:+$HOME/.cache/switchboard}}
-  [ -n "$dir" ] || exit 0
-  token=$(read_key "$dir/$keyname${CLAUDE_PID:-$PPID}") || exit 0
-  ok=$(read_key "$dir/listener-keyok$n-${CLAUDE_PID:-$PPID}") || ok=
-  [ "$ok" != "$token" ] || ok=
+  if [ -n "$dir" ] && key=$(read_key "$dir/$keyname${CLAUDE_PID:-$PPID}"); then
+    ok=$(read_key "$dir/listener-keyok$n-${CLAUDE_PID:-$PPID}") || ok=
+    [ "$ok" != "$key" ] || ok=
+  else
+    key=
+  fi
 fi
+token=${key:-$typed}
+[ -n "$token" ] || exit 0
 body=$(printf '{"event": "%s", "session_id": "%s", "source": "%s", "reason": "%s", "permission_mode": "%s"}' \
   "$event" "$sid" "$(plain "$(field source)")" "$(plain "$(field reason)")" "$(plain "$(field permission_mode)")")
 # Claude Code gives SessionEnd hooks as little as 1.5 s (2.1.299), so that one gets 1 s; a request on
 # the same network takes tens of milliseconds
 limit=5
 [ "$event" = SessionEnd ] && limit=1
+left=$((limit * 1000)) # milliseconds; with a typed token as the backup, all the requests share them (#1278)
 reply=$(mktemp) || exit 0
 trap 'rm -f "$reply"' EXIT
-post() { # the bearer $1: the status, and the answer in $reply
+post() { # the bearer $1: its answer's status in $status and body in $reply, unless no time is left
+  [ "$left" -gt 0 ] || return 0
   : >"$reply"
-  printf 'header = "Authorization: Bearer %s"\n' "$1" |
-    curl -s --connect-timeout "$limit" --max-time "$limit" -K - -o "$reply" -w '%{http_code}' -X POST \
-      -H 'Content-Type: application/json' --data-binary "$body" "$url/mcp/session"
+  took=$(printf 'header = "Authorization: Bearer %s"\n' "$1" |
+    curl -s --connect-timeout "$limit" --max-time "$(printf '%d.%03d' $((left / 1000)) $((left % 1000)))" -K - \
+      -o "$reply" -w '%{http_code} %{time_total}' -X POST \
+      -H 'Content-Type: application/json' --data-binary "$body" "$url/mcp/session")
+  status=${took%% *}
+  took=${took#* } # seconds, as 0.123456 (or 0,123456)
+  if [ -n "$typed" ]; then
+    case $took in
+      [0-9]*[.,][0-9]*) left=$((left - ${took%[.,]*} * 1000 - 1$(printf '%.3s' "${took#*[.,]}00") + 1000)) ;;
+      *) left=0 ;;
+    esac
+  fi
 }
-status=$(post "$token")
-if [ "$status" = 401 ] && [ -n "$ok" ] && grep -q '"unknown_key"' "$reply" 2>/dev/null; then
-  status=$(post "$ok")
+refused() { case $status in 401 | 403) return 0 ;; esac; return 1; }
+status=
+post "$token"
+if [ -n "$ok" ]; then
+  if { [ "$status" = 401 ] && grep -q '"unknown_key"' "$reply" 2>/dev/null; } || { [ -n "$typed" ] && refused; }; then
+    post "$ok"
+  fi
+fi
+if [ -n "$key" ] && [ -n "$typed" ] && refused; then
+  post "$typed"
 fi
 out=
 case $status in 2??) out=$(cat "$reply") ;; esac

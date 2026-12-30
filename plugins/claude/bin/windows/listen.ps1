@@ -10,21 +10,27 @@
 # room). A round that runs out starts the next; a server that can't be reached is tried again, a
 # little later each time. The token goes to the server in a request header built here, never on a
 # command line, where other processes could read it.
-# With no typed token (the agent signed in through the browser, and Claude Code keeps that token to itself) it
-# presents the listener key that bin/headers.cmd made for this Claude Code instead (docs/DESIGN.md section
-# 49.11): a bearer for this one route, for one session. A resumed session's listener starts before the
-# connection has told the server about the key, so at SessionStart it waits up to a minute
-# (SWITCHBOARD_LISTEN_GRACE_S) for the key's file and, while the server answers unknown_key, asks again every
-# second. A reconnect that never reached the server (it was down or restarting) leaves a key the server never
-# learned, so after every round the server authenticated (200, 408, 409, 410) the listener keeps the key it
-# presented in listener-keyok<n>-<pid> (only the user can read it, written by a rename), and a round refused
-# unknown_key tries that recorded key at once. When no key works and there is a recorded key, a Stop's listener too
-# asks again every second for up to a minute (the connection's own request may claim the new key a moment later),
-# then wakes the session once, saying to reconnect switchboard in Claude Code, and so does SessionStart past its
-# grace: a listener that stops without a word leaves the session deaf (#436). With no recorded key (this Claude Code
-# never had a key the server accepted, as when its person never signed in) nothing wakes the session: a Stop's
-# listener ends at once and SessionStart's after its minute, each with a line in listen.log, since a wake would
-# start a turn in a session nobody asked to be reachable.
+# In the plugin it presents the listener key that bin/headers.cmd made for this Claude Code (docs/DESIGN.md section 49.11):
+# a bearer for this one route, for one session, which the server records for whichever token the connection really
+# used, so it names the right device even when a token is typed and the agent also signed in through the browser
+# (the server takes the sign-in first, and Claude Code keeps that token to itself, #1278). A typed token is the
+# backup. With no key file it is presented (a SessionStart's listener gives the helper, which may still be running,
+# 10 seconds at most to write one first). With a key refused (401 or 403) it is presented in the same round, and its
+# answer stands. A resumed session's listener starts before the connection has told the server about the key, so
+# with no typed token, at SessionStart it waits up to a minute (SWITCHBOARD_LISTEN_GRACE_S) for the key's file and,
+# while the server answers unknown_key, asks again every second. A reconnect that never reached the server (it was
+# down or restarting) leaves a key the server never learned, so after every round the server authenticated (200,
+# 408, 409, 410) with a key the listener keeps that key in listener-keyok<n>-<pid> (0600, written by a rename),
+# never a typed token, and a round refused unknown_key tries that recorded key at once. When no key works, there is
+# no typed token and there is a recorded key, a Stop's listener too asks again every second for up to a minute (the
+# connection's own request may claim the new key a moment later), then wakes the session once, saying to reconnect
+# switchboard in Claude Code, and so does SessionStart past its grace: a listener that stops without a word leaves
+# the session deaf (#436). With no recorded key (this Claude Code never had a key the server accepted, as when its
+# person never signed in) nothing wakes the session: a Stop's listener ends at once and SessionStart's after its
+# minute, each with a line in listen.log, since a wake would start a turn in a session nobody asked to be reachable.
+# With a typed token the same waits apply when the newest key was refused unknown_key and the token's answer is 409
+# nothing (the key may be about to be claimed), and giving up there is a line in listen.log. Hooks set up by hand
+# (no CLAUDE_PLUGIN_DATA) with a token in the environment read no key file.
 # Up to three switchboards (docs/DESIGN.md section 49.18, #1082, #1121): "listen 2" and "listen 3" are the same
 # listener for the plugin's second and third slots (their SWITCHBOARD_URL_2 and _3 addresses, the second and third
 # agent token settings, the switchboard-2 and switchboard-3 MCP entries): one listener per slot, each its own hook,
@@ -152,10 +158,12 @@ $owner = 0
 if ($env:CLAUDE_PID -cmatch '^[0-9]{1,9}\z') { $owner = [int]$env:CLAUDE_PID }
 if ($owner -le 0) { LogLine 'no-owner' 'CLAUDE_PID is not set, so the listener can not tell when Claude Code quits'; exit 0 }
 $parkFile = Remember "listening$n-$sid" $utf8.GetBytes("$PID")
-# no typed token: the key bin/headers.cmd made for this Claude Code stands in for it
+# the key bin/headers.cmd made for this Claude Code comes first in the plugin, and stands in where no token is typed;
+# a typed token is the backup. Hooks set up by hand with a token read no key file
+$typed = $token
 $keyfile = ''
 $okfile = '' # the last key the server accepted for this session
-if (-not $token) {
+if (-not $typed -or $env:CLAUDE_PLUGIN_DATA) {
     if (-not $dir) { exit 0 }
     $keyfile = Join-Path $dir "$keyname$owner"
     $okfile = Join-Path $dir ("listener-keyok$n-$owner")
@@ -172,22 +180,26 @@ function ReadKey([string]$path = $keyfile) { # the key in a key file (the newest
     } catch { '' }
 }
 $first = Get-Date
+$key = ''
 if ($keyfile) {
-    while (-not ($token = ReadKey)) {
+    $fileWait = $grace # with a typed token to fall back on, the file is waited for only briefly
+    if ($typed) { $fileWait = [Math]::Min($grace, 10) }
+    while (-not ($key = ReadKey)) {
         # the helper runs as Claude Code connects the server, which can be just after this hook starts
-        if ($event -ceq 'SessionStart' -and ((Get-Date) - $first).TotalSeconds -lt $grace -and (Alive)) {
+        if ($event -ceq 'SessionStart' -and ((Get-Date) - $first).TotalSeconds -lt $fileWait -and (Alive)) {
             Start-Sleep -Seconds 1
         } else {
+            if ($typed) { break }
             LogLine 'nokey' "no listener key in $keyfile"
             exit 0
         }
     }
 }
 $fix = 'Check the plugin settings, the server address and the agent token.'
-if ($keyfile) { $fix = 'Sign in to switchboard again from Claude Code (/mcp, then Authenticate).' }
+if (-not $typed) { $fix = 'Sign in to switchboard again from Claude Code (/mcp, then Authenticate).' }
 if ($n) {
     $fix = "Check SWITCHBOARD_URL_$n and the $word agent token in the plugin settings."
-    if ($keyfile) { $fix = "Sign in to the $word switchboard again from Claude Code (/mcp, then switchboard-$n, then Authenticate)." }
+    if (-not $typed) { $fix = "Sign in to the $word switchboard again from Claude Code (/mcp, then switchboard-$n, then Authenticate)." }
 }
 function SayWake([byte[]]$bytes) { # a wake from the server's body, naming the switchboard when there are several
     if ($label) { SayText "$tag`n" }
@@ -238,13 +250,9 @@ function RecordKey([string]$key) { # a key the server just accepted, kept apart 
         } finally { if ($tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue } }
     } catch { }
 }
-function Round($again) { # one request: the status ('' when nothing answered) and the body; $null when the park was cancelled
-    # the newest key, unless the last key the server accepted is being tried ($fallback); $sentKey is the one sent
-    $auth = "Bearer $token"
-    if ($fallback) { $auth = "Bearer $fallback" }
-    $script:sentKey = $auth.Substring(7)
+function Round($again, [string]$bearer) { # one request: the status ('' when nothing answered) and the body; $null when the park was cancelled
     $req = New-Object Net.Http.HttpRequestMessage ([Net.Http.HttpMethod]::Post), "$url/mcp/listen"
-    foreach ($h in @(@('Authorization', $auth), @('X-Switchboard-Session', $sid), @('X-Switchboard-Wait', "$round"),
+    foreach ($h in @(@('Authorization', "Bearer $bearer"), @('X-Switchboard-Session', $sid), @('X-Switchboard-Wait', "$round"),
             @('X-Switchboard-Again', "$again"), @('User-Agent', 'switchboard-claude-plugin'))) {
         [void]$req.Headers.TryAddWithoutValidation($h[0], $h[1])
     }
@@ -285,42 +293,51 @@ $again = 0
 $backoff = 1
 $unreachableSince = $null
 $refusedSince = $null
-$fallback = '' # the recorded key, while it is being tried in place of the newest
-$sentKey = '' # the key the last request carried
 $outageLimit = 120
 while (Alive) {
     $rounds++
     $began = Get-Date
-    if ($keyfile) { $newest = ReadKey; if ($newest) { $token = $newest } } # a reconnect makes a new key: the newest one
+    if ($keyfile) { $newest = ReadKey; if ($newest) { $key = $newest } } # a reconnect makes a new key: the newest one
     $recorded = '' # the last key the server accepted from this Claude Code, if it ever accepted one
     if ($keyfile) { $recorded = ReadKey $okfile }
     $sentAgain = $again
-    $answer = Round $again
+    $used = First $key $typed # the bearer whose answer stands
+    $answer = Round $again $used
     if ($null -eq $answer) { exit 0 }
-    $answerKey = $sentKey
-    if ($recorded -and $answer.Status -ceq '401' -and $utf8.GetString([byte[]]$answer.Body).Contains('"unknown_key"')) {
-        # the newest key never reached the server: the last one it accepted may still be good
-        if ($recorded -cne $answerKey) {
-            $fallback = $recorded
-            $second = Round $again
-            $fallback = ''
+    $unknown = $false # whether the newest key was one the server doesn't know
+    if ($key) {
+        $unknown = $answer.Status -ceq '401' -and $utf8.GetString([byte[]]$answer.Body).Contains('"unknown_key"')
+        # before each further request: a newer listener may have parked while the last one waited for its refusal, and
+        # another first round from this one would take that park over
+        if (($unknown -or ($typed -and $answer.Status -cin '401', '403')) -and $recorded -and $recorded -cne $key) {
+            if (-not (Alive)) { exit 0 }
+            # the newest key never reached the server, or is refused: the last one it accepted may still be good
+            $second = Round $again $recorded
             if ($null -eq $second) { exit 0 }
             # a refusal means no key works, and the newest's refusal is the answer
-            if ($second.Status -cnotin '401', '403') { $answer = $second; $answerKey = $recorded }
+            if ($second.Status -cnotin '401', '403') { $answer = $second; $key = $recorded; $used = $recorded }
+        }
+        if ($typed -and $answer.Status -cin '401', '403') { # no key works: the typed token, in the same round
+            if (-not (Alive)) { exit 0 }
+            $used = $typed
+            $answer = Round $again $used
+            if ($null -eq $answer) { exit 0 }
         }
     }
     $status = $answer.Status
     $body = [byte[]]$answer.Body
-    if ($status -cne '401') { $refusedSince = $null }
     # Switchboard's own answer, given after the key check: a wake (200), the session's end (410), or a 408 or
     # 409 with the server's own error word. A proxy's 408 or 409 page never is, so it records no key and
     # clears no notice.
     $word = [regex]::Match($utf8.GetString($body), '"error":\s*"([a-z_]+)"').Groups[1].Value
+    # the typed token doesn't have the session, and the key that may name its device isn't claimed yet
+    $pending = $unknown -and $used -ceq $typed -and $status -ceq '409' -and $word -ceq 'nothing'
+    if ($status -cne '401' -and -not $pending) { $refusedSince = $null }
     $checked = ($status -cin '200', '410') -or ($status -ceq '408' -and $word -ceq 'timeout') -or
         ($status -ceq '409' -and $word -cin 'nothing', 'not_idle')
     if ($checked) {
         # the server knew the key (or the token): keep the key, and a later refusal is told again
-        if ($keyfile) { RecordKey $answerKey }
+        if ($keyfile -and $used -cne $typed) { RecordKey $used } # only ever a key
         if ($dir) { Remove-Item -ErrorAction SilentlyContinue (Join-Path $dir "stopped$n-$sid") }
     }
     # The broker has already acknowledged a wake by the time its text arrives.
@@ -369,11 +386,23 @@ while (Alive) {
         }
         '409' { # busy (a turn is running: its next Stop listens) or taken over by a newer listener or
             # another hook of the session, which is every turn's ordinary end: only a refusal is logged
-            if ($said.Contains('"not_idle"')) { LogLine 409 $said }
-            exit 0
+            if ($pending) { # asked again as an unknown key is, within the same limits
+                $now = Get-Date
+                if ($null -eq $refusedSince) { $refusedSince = $now }
+                if (($recorded -or $event -ceq 'SessionStart') -and ($now - $refusedSince).TotalSeconds -lt $grace) {
+                    $again = $sentAgain
+                    Start-Sleep -Seconds 1
+                } else {
+                    LogLine 409 ("not listening: the session isn't on the typed token's device (or is in no room there), and switchboard doesn't know the listener key: " + $said)
+                    exit 0
+                }
+            } else {
+                if ($said.Contains('"not_idle"')) { LogLine 409 $said }
+                exit 0
+            }
         }
         '401' { # with a key: not known yet is asked again, for a minute; then, and for any other refusal, it is told
-            if ($keyfile -and $said.Contains('"unknown_key"')) {
+            if (-not $typed -and $said.Contains('"unknown_key"')) { # with a typed token, a refusal here is the token's
                 # With no recorded key this Claude Code never had a key the server accepted (its person may never
                 # have signed in), so it stays as it was: SessionStart asks for its minute, a Stop ends at once, and
                 # neither wakes the session, since that would start a turn in a session nobody asked to be reachable.
@@ -390,7 +419,7 @@ while (Alive) {
             } else { Stopped }
         }
         '403' { # a key is for one session: a round for another (after /clear) is a refusal to log, not to wake for
-            if ($keyfile -and $said.Contains('"wrong_session"')) { LogLine $status $said; exit 0 }
+            if (-not $typed -and $said.Contains('"wrong_session"')) { LogLine $status $said; exit 0 }
             Stopped
         }
         default { Stopped }
