@@ -10,6 +10,15 @@ The setup has two parts, kept apart. **Set it up** is plain: Codex talks to your
     - **Browser sign-in.** You add the MCP entry in step 4 without `bearer_token_env_var`, and sign in at the end of step 4, once `codex` answers and the plugin is added. You approve it in the browser on this machine. No token and no variables. One install's plain setup worked this way. What it can't do: the `PermissionRequest` report is a command that reads `SWITCHBOARD_URL` and `SWITCHBOARD_AGENT_TOKEN` from the environment, so without both Members can't show "waiting for approval".
     - **A token.** In the web UI, open **Settings → Agents** and make a token for this machine (the card shows it once). Set it, and `SWITCHBOARD_URL` (your server's address without `/mcp`, such as `https://switchboard.example.com`), as user variables. Use **Edit environment variables for your account** for the token: a literal `setx` command leaves it in the shell's history. `setx SWITCHBOARD_URL "https://switchboard.example.com"` is fine. A variable set in one PowerShell session reaches only the apps started from it. Open a new terminal afterwards. The bridge needs a token on each server ([two servers](codex-two-servers.md)).
 2. **Check `codex`.** In a fresh terminal, `codex --version` must answer. Note which `codex.exe` it is (`Get-Command codex`): on one machine it was the desktop app's bundled one.
+
+    **If PowerShell can't find `codex`,** you probably have only the desktop app. It brings its own `codex.exe` and doesn't put it on the PATH. Find it, and use `& $codex` wherever this guide says `codex`:
+
+    ```powershell
+    $codex = "$((Get-AppxPackage OpenAI.Codex).InstallLocation)\app\resources\codex.exe"
+    & $codex --version
+    ```
+
+    The folder is named after the app's version, so it moves with every app update: look it up each time, and don't save the path. (Seen with the app at 26.1218.14179.0, whose `codex.exe` is 0.180.0-alpha.5.1.)
 3. **Add the plugin:**
 
     ```powershell
@@ -33,6 +42,8 @@ The setup has two parts, kept apart. **Set it up** is plain: Codex talks to your
 
 ## After each plugin update
 
+Codex installs a newer plugin by itself when a session starts. To do it at once, run `codex plugin marketplace upgrade` (`& $codex plugin marketplace upgrade` with the desktop app's own `codex.exe`, step 2), then restart Codex.
+
 A release that changed the Codex plugin makes Codex ask about its hooks again (one that didn't leaves the plugin, and your approval, as they are). Check hook trust again in a terminal (step 5), even if the desktop app shows no prompt, and restart (step 6): a session that was already open keeps failing until then, although a new one shows the hooks as trusted. Until you do, the hooks fail with "plugin contents changed; hook approval required", the session shows offline and nothing wakes it, though its tools still work. With the bridge run through the stable launcher (`codex-two-servers.cmd`), nothing needs editing: the next start runs the newest checked version. A `config.toml` that still names a versioned `two-servers.py` must be pointed at the new version. A standalone copy of the bridge is not updated by the plugin: refresh it yourself.
 
 ## The bridge (optional)
@@ -49,7 +60,11 @@ What was seen, and what fixed it.
 
 ### The marketplace refresh timed out
 
-The marketplace refresh timed out during checkout. What worked: in the existing marketplace checkout, fetch the release's tag and check it out, then run `codex plugin add switchboard@switchboard`. (`codex plugin marketplace add amahpour/switchboard --ref v<release>` is the documented way to pin a tag, [DESIGN.md §49.5](https://github.com/amahpour/switchboard/blob/main/docs/DESIGN.md); it was not the one tried.) Trust the hooks again afterwards.
+The marketplace refresh timed out during checkout, after 30 seconds. What worked: in the existing marketplace checkout, fetch the release's tag and check it out, then run `codex plugin add switchboard@switchboard`. (`codex plugin marketplace add amahpour/switchboard --ref v<release>` is the documented way to pin a tag, [DESIGN.md §49.5](https://github.com/amahpour/switchboard/blob/main/docs/DESIGN.md); it was not the one tried.) Trust the hooks again afterwards.
+
+### switchboard's tools are gone after an update
+
+A chat that had the room tools has none, and nothing wakes it. Look at the `switchboard` entry in `config.toml`: with [the bridge](#the-bridge-optional), it may name `two-servers.py` inside one version's folder, which an update removed (seen going from 1.32.0 to 1.40.1). Install the stable launcher and put the `codex-two-servers.cmd` it prints as `command`, so the next update needs no edit. Then quit Codex completely and open it again: an open chat keeps the old connection.
 
 ### Trusting in the CLI fails
 
