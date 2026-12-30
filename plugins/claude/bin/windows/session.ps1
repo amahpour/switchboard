@@ -95,24 +95,18 @@ $handler = New-Object Net.Http.HttpClientHandler
 $handler.AllowAutoRedirect = $false # a redirect would carry the token to wherever it points; curl doesn't follow one either
 $client = New-Object Net.Http.HttpClient $handler
 $client.Timeout = [TimeSpan]::FromSeconds($limit)
-function Send([string]$bearer) { # the request on its way
+$budget = New-Object Threading.CancellationTokenSource
+if ($typed) { $budget.CancelAfter($limit * 1000) } # with it as the backup, all the requests share the limit (#1278)
+function Post([string]$bearer) { # the response; a refused or failed request is an exit 0 in the caller
     $req = New-Object Net.Http.HttpRequestMessage ([Net.Http.HttpMethod]::Post), "$url/mcp/session"
     [void]$req.Headers.TryAddWithoutValidation('Authorization', "Bearer $bearer")
     [void]$req.Headers.TryAddWithoutValidation('User-Agent', 'switchboard-claude-plugin')
     $req.Headers.ExpectContinue = $false
     $req.Content = New-Object Net.Http.StringContent $body, (New-Object Text.UTF8Encoding $false), 'application/json'
-    $client.SendAsync($req)
+    $client.SendAsync($req, $budget.Token).Result
 }
-function Post([string]$bearer) { (Send $bearer).Result } # the response; a failed request is an exit 0 in the caller
 try {
     $res = Post $token
-    if ($event -ceq 'SessionEnd' -and $key -and $typed -and [int]$res.StatusCode -in 401, 403) {
-        # a quit has time for one more answer, not for two: what is left goes at once, and only the device that has the
-        # session acts on it
-        $left = @(if ($ok) { Send $ok }) + @(Send $typed)
-        [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]$left)
-        exit 0
-    }
     if ($ok -and (([int]$res.StatusCode -eq 401 -and $res.Content.ReadAsStringAsync().Result.Contains('"unknown_key"')) -or
             ($typed -and [int]$res.StatusCode -in 401, 403))) {
         $res = Post $ok

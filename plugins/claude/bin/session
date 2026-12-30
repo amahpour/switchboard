@@ -74,31 +74,35 @@ body=$(printf '{"event": "%s", "session_id": "%s", "source": "%s", "reason": "%s
 # the same network takes tens of milliseconds
 limit=5
 [ "$event" = SessionEnd ] && limit=1
+left=$((limit * 1000)) # milliseconds; with a typed token as the backup, all the requests share them (#1278)
 reply=$(mktemp) || exit 0
 trap 'rm -f "$reply"' EXIT
-post() { # the bearer $1: the status, and the answer in $reply
+post() { # the bearer $1: its answer's status in $status and body in $reply, unless no time is left
+  [ "$left" -gt 0 ] || return 0
   : >"$reply"
-  printf 'header = "Authorization: Bearer %s"\n' "$1" |
-    curl -s --connect-timeout "$limit" --max-time "$limit" -K - -o "$reply" -w '%{http_code}' -X POST \
-      -H 'Content-Type: application/json' --data-binary "$body" "$url/mcp/session"
+  took=$(printf 'header = "Authorization: Bearer %s"\n' "$1" |
+    curl -s --connect-timeout "$limit" --max-time "$(printf '%d.%03d' $((left / 1000)) $((left % 1000)))" -K - \
+      -o "$reply" -w '%{http_code} %{time_total}' -X POST \
+      -H 'Content-Type: application/json' --data-binary "$body" "$url/mcp/session")
+  status=${took%% *}
+  took=${took#* } # seconds, as 0.123456 (or 0,123456)
+  if [ -n "$typed" ]; then
+    case $took in
+      [0-9]*[.,][0-9]*) left=$((left - ${took%[.,]*} * 1000 - 1$(printf '%.3s' "${took#*[.,]}00") + 1000)) ;;
+      *) left=0 ;;
+    esac
+  fi
 }
 refused() { case $status in 401 | 403) return 0 ;; esac; return 1; }
-status=$(post "$token")
-if [ "$event" = SessionEnd ] && [ -n "$key" ] && [ -n "$typed" ] && refused; then
-  # a quit has time for one more answer, not for two: what is left goes at once, and only the device that has the
-  # session acts on it
-  { [ -z "$ok" ] || post "$ok"; } >/dev/null &
-  post "$typed" >/dev/null &
-  wait
-  exit 0
-fi
+status=
+post "$token"
 if [ -n "$ok" ]; then
   if { [ "$status" = 401 ] && grep -q '"unknown_key"' "$reply" 2>/dev/null; } || { [ -n "$typed" ] && refused; }; then
-    status=$(post "$ok")
+    post "$ok"
   fi
 fi
 if [ -n "$key" ] && [ -n "$typed" ] && refused; then
-  status=$(post "$typed")
+  post "$typed"
 fi
 out=
 case $status in 2??) out=$(cat "$reply") ;; esac

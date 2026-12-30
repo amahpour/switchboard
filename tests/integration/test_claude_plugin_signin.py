@@ -1598,30 +1598,49 @@ def test_the_session_script_tries_the_newest_key_the_recorded_one_then_the_typed
         assert r.stdout == ("context\n" if len(sent) > 1 else ""), r
 
 
-@pytest.mark.usefixtures("impl")
-@pytest.mark.parametrize("recorded", [False, True])
-def test_a_quit_presents_what_is_left_after_a_refused_key_at_once(tmp_path: Path, recorded: bool) -> None:
-    """Claude Code gives a quit's report about 1.5 seconds, time for two answers and not for three. After a
-    refused key the recorded key and the typed token go together: the server here answers neither until it has
-    both. Fails if one waits for the other's answer, or is not presented."""
+@pytest.mark.parametrize(
+    "event,token,took,limits",
+    [
+        ("SessionEnd", TOKEN, ["0.250000", "0,600900", "0.1"], ["1.000", "0.750", "0.150"]),
+        ("SessionEnd", TOKEN, ["0.250000", "0.750000"], ["1.000", "0.750"]),
+        ("SessionEnd", TOKEN, ["1.000012"], ["1.000"]),
+        ("SessionStart", TOKEN, ["2.034", "0.008000", "0.1"], ["5.000", "2.966", "2.958"]),
+        ("SessionEnd", NO_TOKEN, ["0.900000", "0.1"], ["1.000", "1.000"]),
+    ],
+    ids=["a quit", "none left for the token", "none left for a backup", "a start", "no token typed"],
+)
+def test_with_a_typed_token_a_report_has_one_time_limit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    event: str,
+    token: str,
+    took: list[str],
+    limits: list[str],
+) -> None:
+    """Claude Code gives a quit's report as little as 1.5 seconds. With a typed token there can be three
+    requests, and they share the time one had: each gets what the refusals before it left, in the same order,
+    and none is made when nothing is left. With no token typed each has the whole limit, as before. A stand-in
+    curl says how long each took, so nothing is timed. Fails if a request starts a limit of its own."""
     data = tmp_path / "data"
     put_key(data)
-    if recorded:
-        put_ok(data, OLD)
-    left = [OLD, TOKEN] if recorded else [TOKEN]
-    stub = Stub([(401, UNKNOWN), *[None] * len(left)])
-    try:
-        with ThreadPoolExecutor(1) as pool:
-            quitting = pool.submit(
-                run_session, None, TOKEN, SESSION_1, "SessionEnd", url=stub.url, data=data, owner=ME
-            )
-            until(lambda: quitting.done() or len(stub.requests) == 1 + len(left), timeout=30)
-            stub.release.set()
-            r = quitting.result(60)
-    finally:
-        stub.close()
+    put_ok(data, OLD)
+    curl, seen, answers = tmp_path / "tools" / "curl", tmp_path / "seen", tmp_path / "answers"
+    curl.parent.mkdir()
+    answers.write_text("".join(f"401 {t}\n" for t in took))
+    curl.write_text(
+        "#!/bin/sh\n"
+        "bearer=$(sed 's/.*Bearer //; s/\"$//')\n"
+        "while [ $# -gt 0 ]; do case $1 in --max-time) max=$2 ;; -o) out=$2 ;; esac; shift; done\n"
+        f"echo \"$max $bearer\" >>'{seen}'\n"
+        f"printf '%s' '{UNKNOWN}' >\"$out\"\n"
+        f"sed -n \"$(($(wc -l <'{seen}')))p\" '{answers}' | tr -d '\\n'\n"
+    )
+    curl.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{curl.parent}:{os.environ['PATH']}")
+    r = run_session(None, token, SESSION_1, event, url="http://127.0.0.1:9", data=data, owner=ME)
     assert (r.returncode, r.stdout, r.stderr) == (0, "", ""), r
-    assert bearers(stub)[0] == KEY and sorted(bearers(stub)[1:]) == sorted(left)
+    order = [KEY, OLD, token]
+    assert seen.read_text().splitlines() == [f"{t} {b}" for t, b in zip(limits, order, strict=False)]
 
 
 @pytest.mark.usefixtures("impl")

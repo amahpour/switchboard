@@ -408,10 +408,8 @@ def test_the_powershell_scripts_keep_the_token_off_every_command_line(name: str)
         "$res = Post $ok",
         "$token = First $key $typed",
         "if (-not $token) { exit 0 }",
-        "function Send([string]$bearer) {",
-        "function Post([string]$bearer) { (Send $bearer).Result }",
-        "if ($event -ceq 'SessionEnd' -and $key -and $typed -and [int]$res.StatusCode -in 401, 403) {",
-        "$left = @(if ($ok) { Send $ok }) + @(Send $typed)",
+        "function Post([string]$bearer) {",
+        "if ($typed) { $budget.CancelAfter($limit * 1000) }",
         "[void]$req.Headers.TryAddWithoutValidation('Authorization', \"Bearer $bearer\")",
         "$res = Post $token",
         "($typed -and [int]$res.StatusCode -in 401, 403))) {",
@@ -422,6 +420,16 @@ def test_the_powershell_scripts_keep_the_token_off_every_command_line(name: str)
     assert any('"Bearer $bearer"' in ln for ln in mentions)
     assert [ln for ln in lines if "Bearer " in ln] == [ln for ln in lines if '"Bearer $bearer"' in ln]
     assert "$handler.AllowAutoRedirect = $false" in code
+
+
+def test_the_powershell_session_script_gives_all_its_requests_one_time_limit() -> None:
+    """With a typed token, session.ps1 can make three requests in a quit that has time for one or two (#1278).
+    They share one cancellation, started before the first. Fails if a request has only a limit of its own. The
+    shell script's budget is run in ``test_with_a_typed_token_a_report_has_one_time_limit``."""
+    lines = [ln.strip() for ln in code_lines(BIN / "windows" / "session.ps1")]
+    started = lines.index("if ($typed) { $budget.CancelAfter($limit * 1000) }")
+    assert started < lines.index("$res = Post $token")
+    assert [ln for ln in lines if "SendAsync" in ln] == ["$client.SendAsync($req, $budget.Token).Result"]
 
 
 def test_the_scripts_are_checked_out_with_the_line_endings_they_need() -> None:
