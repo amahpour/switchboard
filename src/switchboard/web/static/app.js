@@ -414,6 +414,56 @@
             removeBtn.id = 'app-dialog-coord-remove';
           }
         }
+        // an agent's look (#1281): a preview at the log's size, the colours as radios, two letters
+        let lookRadios = null, lookLetters = null, lookError = null, lookValue = null;
+        if (options.kind === 'look') {
+          const preview = el('div', 'look-preview');
+          const colours = el('fieldset', 'look-colors');
+          colours.append(el('legend', null, 'Colour'));
+          lookRadios = LOOK_COLORS.map(function (c) {
+            const row = el('label', 'look-swatch c-' + c);
+            row.title = c.charAt(0).toUpperCase() + c.slice(1);
+            const radio = el('input');
+            radio.type = 'radio';
+            radio.name = 'app-dialog-look-color';
+            radio.id = 'app-dialog-look-' + c;
+            radio.value = c;
+            radio.checked = c === options.initial.color;
+            radio.setAttribute('aria-label', row.title);
+            row.append(radio);
+            colours.append(row);
+            return radio;
+          });
+          const label = el('label', null, 'Letters');
+          label.setAttribute('for', 'app-dialog-look-letters');
+          lookLetters = el('input');
+          lookLetters.id = 'app-dialog-look-letters';
+          lookLetters.type = 'text';
+          lookLetters.maxLength = 2;
+          lookLetters.autocomplete = 'off';
+          lookLetters.spellcheck = false;
+          lookLetters.value = options.initial.letters;
+          lookError = el('p', 'app-dialog-error');
+          lookError.setAttribute('role', 'alert');
+          lookValue = function () {
+            const on = lookRadios.find(function (x) { return x.checked; });
+            return { color: on ? on.value : '', letters: String(lookLetters.value).toUpperCase() };
+          };
+          const draw = function () {
+            const v = lookValue();
+            // no letters in the preview until they are ones that can be saved
+            const letters = LOOK_LETTERS.test(v.letters) ? v.letters : '';
+            preview.replaceChildren(avatar(avatarOf(options.agent), 'agent', options.agent.name, '', { color: v.color, letters: letters }));
+          };
+          for (const radio of lookRadios) radio.addEventListener('change', draw);
+          lookLetters.addEventListener('input', draw);
+          draw();
+          form.append(preview, colours, label, lookLetters, lookError);
+          if (options.clearLabel) {
+            removeBtn = btn('btn', options.clearLabel);
+            removeBtn.id = 'app-dialog-look-clear';
+          }
+        }
         let personPick = null;
         if (options.kind === 'person') {
           const label = el('label', null, 'Person');
@@ -482,9 +532,27 @@
         };
         if (!settings) {
           cancel.addEventListener('click', function () { dlg.close('cancel'); });
+          // the look dialog's Save and clear: the request first, and a refusal is said here, with the dialog open
+          const saveLook = async function (look) {
+            lookError.textContent = '';
+            if (look && !LOOK_LETTERS.test(look.letters)) {  // said here, without a request the broker would refuse
+              lookError.textContent = 'Letters: one or two of A to Z or 0 to 9.';
+              return;
+            }
+            action.disabled = true;
+            try {
+              await options.save(look);
+              answer = true;
+              if (dlg.open) dlg.close('action');
+            } catch (e) {
+              lookError.textContent = String(e.message || e);
+            }
+            action.disabled = false;
+          };
           if (removeBtn) {
             removeBtn.type = 'button';
             removeBtn.addEventListener('click', function () {
+              if (options.kind === 'look') { saveLook(null); return; }
               answer = { remove: true };
               dlg.close('action');
             });
@@ -495,6 +563,7 @@
           });
           form.addEventListener('submit', function (ev) {
             ev.preventDefault();
+            if (options.kind === 'look') { if (!action.disabled) saveLook(lookValue()); return; }
             if (options.kind === 'room' || options.kind === 'rename') {
               const room = validName();
               if (!room) return;
@@ -522,7 +591,7 @@
         if (validWake) validWake();
         dlg.showModal();
         (settings ? (settingsFocus || $('settings-close'))
-          : (name || rulesInput || budgetInput || voiceBox || coordBoxes[Object.keys(coordBoxes)[0]] || personPick || handoffPick || (options.danger ? cancel : action))).focus();
+          : (name || rulesInput || budgetInput || (lookRadios && lookRadios.find(function (x) { return x.checked; })) || voiceBox || coordBoxes[Object.keys(coordBoxes)[0]] || personPick || handoffPick || (options.danger ? cancel : action))).focus();
       });
     });
     dialogQueue = next.then(function () {}, function () {});
@@ -606,6 +675,24 @@
     return o && o.harness;
   }
   function harnessOf(h) { return HARNESS[h] || HARNESS.unknown; }
+
+  // An agent's look (#1281, §29.12): the colour and letters an admin gave it in a room. A colour becomes a class only
+  // if it is one of these, and letters only if they are one or two of A-Z and 0-9: else the tile is drawn as ever.
+  const LOOK_COLORS = ['blue', 'teal', 'green', 'olive', 'orange', 'red', 'pink', 'violet'];
+  const LOOK_LETTERS = /^[A-Z0-9]{1,2}$/;
+  function lookOf(o) {
+    const l = o && o.look;
+    return l && LOOK_COLORS.indexOf(l.color) >= 0 && typeof l.letters === 'string' && LOOK_LETTERS.test(l.letters) ? l : null;
+  }
+  function lookKey(o) { const l = lookOf(o); return l ? l.color + ':' + l.letters : ''; }
+  // The letters the dialog opens with: the first of the name's first and last part (dispatch-linux: DL, claude-1:
+  // C1), or the first two of a one-part name (codex: CO).
+  function lettersFor(name) {
+    const parts = String(name || '').split(/[^A-Za-z0-9]+/).filter(Boolean);
+    if (!parts.length) return '';
+    const got = parts.length > 1 ? parts[0].charAt(0) + parts[parts.length - 1].charAt(0) : parts[0].slice(0, 2);
+    return got.toUpperCase();
+  }
   // a member's label (#1083): a cloud connection whose client name is Claude Code's shows as Claude Code. The text
   // only: its tile is still avatarOf's, and its tier stays cloud, pull only
   function labelOf(m) { return harnessOf(m && m.shown_as === 'claude' ? 'claude' : m && m.harness)[1]; }
@@ -853,11 +940,26 @@
   }
 
   // ---------------------------------------------------- shared small parts
-  function avatar(harness, kind, name, extra) {
+  // An agent's tile, from a member, a message, a pin, a Home or Usage row or a search hit: its look where it has
+  // one (#1281), and `data-tile` to find it again when a live change brings another.
+  function agentAvatar(o, kind, name, extra) {
+    const a = avatar(avatarOf(o), kind, name, extra, kind === 'agent' ? lookOf(o) : null);
+    if (kind === 'agent') a.dataset.tile = tileKey(name, o && o.host, o && o.harness, avatarOf(o));
+    return a;
+  }
+
+  function tileKey(name, host, harness, slot) { return JSON.stringify([name || '', host || '', harness || '', slot || '']); }
+
+  function avatar(harness, kind, name, extra, look) {
     let a;
     if (kind === 'human') a = el('span', 'avatar human', (name || '?').charAt(0).toUpperCase());
     else if (kind === 'system') a = el('span', 'avatar sys', '⚙');
-    else {
+    else if (look) {
+      a = el('span', 'avatar look c-' + look.color);
+      a.append(el('span', 'look-letters', look.letters));
+      // its harness's own tile in a corner, so nobody mistakes which tool it is; 16 px has no room for one
+      if (!(extra && extra.split(' ').includes('mini'))) a.append(avatar(harness, 'agent', name, 'look-badge'));
+    } else {
       const [mono, , glyph, word] = harnessOf(harness);
       a = el('span', 'avatar h-' + (HARNESS[harness] ? harness : 'unknown'), glyph ? '' : mono);
       if (glyph) a.append(icon(glyph));
@@ -1202,7 +1304,7 @@
       const link = btn('pin-link');
       link.dataset.focus = 'pin-link:' + p.id;
       const snippet = firstLine(p.text, 160);
-      link.append(avatar(avatarOf(p), p.sender_kind, p.from, 'mini'), el('span', 'pin-from', who), el('span', 'pin-text', snippet));
+      link.append(agentAvatar(p, p.sender_kind, p.from, 'mini'), el('span', 'pin-from', who), el('span', 'pin-text', snippet));
       link.setAttribute('aria-label', 'Go to message ' + p.id + ' from ' + who + ': ' + snippet);
       link.title = p.text + (p.cut ? '…' : '') + '\n#' + p.id + ' · pinned by ' + p.pinned_by;
       link.addEventListener('click', function () { jumpToPin(r, p.id); });
@@ -1300,7 +1402,7 @@
     b.title = 'Jump to the message it replies to';
     const g = el('span', 'reply-gutter');
     g.append(icon('reply'));
-    b.append(g, avatar(avatarOf(parent), parent.sender_kind, parent.from, 'mini'),
+    b.append(g, agentAvatar(parent, parent.sender_kind, parent.from, 'mini'),
       el('span', 'reply-nick', senderShown(parent)),
       el('span', 'reply-snippet', firstLine(parent.text, 80)));
     b.addEventListener('click', function () { jumpTo(parent.id); });
@@ -1557,7 +1659,7 @@
       line.classList.add('has-reply');
       line.append(reply);
     }
-    line.append(avatar(avatarOf(m), m.sender_kind, m.from));
+    line.append(agentAvatar(m, m.sender_kind, m.from));
     const body = el('div', 'msg-body');
     const head = el('div', 'msg-head');
     let nick;
@@ -2114,7 +2216,7 @@
     }
     const chev = icon('chev-right');
     chev.classList.add('m-chev');
-    li.append(withDot(avatar(avatarOf(m), 'agent', m.name), m), main, chev);
+    li.append(withDot(agentAvatar(m, 'agent', m.name), m), main, chev);
     b.addEventListener('click', function (ev) { ev.stopPropagation(); openInspector(m.name, m.host || ''); });
     li.addEventListener('click', function () { openInspector(m.name, m.host || ''); });
     state.rowRefs.set(m.name, b);
@@ -3322,7 +3424,7 @@
     // under them, what the tier means, which a phone can't hover for (#211)
     const how = el('p', 'insp-tier-how', tierHow(m));
     how.id = 'insp-tier-how';
-    id.append(withDot(avatar(avatarOf(m), 'agent', m.name, 'lg'), m), idText, chips, how);
+    id.append(withDot(agentAvatar(m, 'agent', m.name, 'lg'), m), idText, chips, how);
 
     // 1b. what it is working on (#1168): its whole status note, and a card for each claim
     const work = workSection(m);
@@ -3535,6 +3637,14 @@
     cu.addEventListener('click', function () { setMenu(!ui.menu); });
     if (wake) row.append(wake);
     row.append(hold, quietBtn, coord, cu);
+    // its colour and letters in this room (#1281): an admin's, as the avatar uploads are
+    if (state.me && state.me.can_set_icons) {
+      const look = btn('btn', 'Change look…');
+      look.id = 'insp-look';
+      look.dataset.focus = 'look';
+      look.addEventListener('click', function () { openLook(m); });
+      row.append(look);
+    }
     refs.hold = hold;
     refs.quiet = quietBtn;
     refs.catchup = cu;
@@ -4321,7 +4431,7 @@
         main.append(nl);
         if (m.approval_mode === 'bypass') main.append(el('span', 'm-warn', 'Approvals off: acts without asking'));
         if (m.parked) main.append(el('span', 'm-warn', 'Parked — needs a poke'));
-        o.append(withDot(avatar(avatarOf(m), 'agent', m.name), m), main);
+        o.append(withDot(agentAvatar(m, 'agent', m.name), m), main);
         if (i === p.sel) selected = o;
         bindOption(o, i);
         box.append(o);
@@ -4468,6 +4578,40 @@
     }
   }
 
+  // A look that changed on a members frame (#1281): the tiles already on the page follow, with no reload. Only for a
+  // member that was here before with another look, so a new holder of a name leaves the old lines as the broker has
+  // them. The lines, pins and filtered rows keep the new value for their next drawing; the tiles on screen are
+  // repainted in place, so nothing moves under the reader.
+  function applyLooks(r, before, now) {
+    let pins = false;
+    for (const m of now) {
+      const old = before.find(function (x) { return x.name === m.name && (x.host || '') === (m.host || '') && x.harness === m.harness; });
+      if (!old || lookKey(old) === lookKey(m)) continue;
+      const filtered = state.filter && state.filter.room === r.name ? state.filter.msgs : [];
+      for (const x of r.msgs.concat(filtered, r.pins || [])) {
+        if (x.sender_kind !== 'agent' || x.from !== m.name || (x.host || '') !== (m.host || '') || x.harness !== m.harness) continue;
+        if (m.look) x.look = m.look; else delete x.look;
+      }
+      pins = true;
+      if (r.name === state.active) repaintTiles($('log'), m);
+    }
+    if (pins && r.name === state.active) renderPins();
+  }
+
+  function repaintTiles(node, m) {
+    for (const c of node.children || []) {
+      if (!c || !c.dataset) continue;
+      if (!c.dataset.tile) { repaintTiles(c, m); continue; }
+      const [name, host, harness, slot] = JSON.parse(c.dataset.tile);
+      if (name !== m.name || host !== (m.host || '') || harness !== (m.harness || '')) continue;
+      const extra = ['mini', 'lg'].filter(function (k) { return c.classList.contains(k); }).join(' ');
+      const next = avatar(slot, 'agent', name, extra, lookOf(m));
+      c.className = next.className;
+      if (next.childNodes.length) c.replaceChildren(...next.childNodes);
+      else c.textContent = next.textContent;
+    }
+  }
+
   // Frames for a room that is not open here (closed, deleted, or not listed yet) are dropped:
   // only loadRooms() adds a room row, so a late frame never brings back a ghost room.
   function onFrame(f) {
@@ -4506,6 +4650,7 @@
       const heldBefore = r.members;
       r.members = f.members || [];
       notifyApprovals(r, heldBefore, r.members);
+      applyLooks(r, heldBefore, r.members);
       if (f.room === state.active) {
         renderBuddies();
         if (callOf(r)) renderListenSwitches(r);  // the call bar's Listening switches: one for each agent (#1059)
@@ -9658,7 +9803,7 @@
       a.setAttribute('aria-hidden', 'true');
       return a;
     }
-    return avatar(c.from_kind === 'human' ? null : avatarOf(c), c.from_kind === 'human' ? 'human' : 'agent',
+    return agentAvatar(c.from_kind === 'human' ? null : c, c.from_kind === 'human' ? 'human' : 'agent',
       c.from || c.agent || c.who, 'home-av');
   }
 
@@ -10020,7 +10165,7 @@
       rooms.append(go);
     }
     body.append(rooms);
-    row.append(avatar(avatarOf(a), 'agent', a.name, 'home-av'), body);
+    row.append(agentAvatar(a, 'agent', a.name, 'home-av'), body);
     li.append(row);
     return li;
   }
@@ -10236,6 +10381,24 @@
     if (!answer) return;
     if (answer.remove) await submitText('/coordinator off');
     else await submitText('/coordinator ' + m.name + ' ' + (answer.actions.length ? answer.actions.join(',') : 'none'));
+  }
+
+  // Change look (#1281, §29.12): the colour and letters of one agent in this room. The dialog saves for itself, so a
+  // refusal stays in it; the members frame that follows draws the change.
+  async function openLook(m) {
+    const r = activeRoom();
+    if (!r) return;
+    const current = lookOf(m);
+    const used = r.members.filter(function (x) { return x.name !== m.name; }).map(function (x) { return (lookOf(x) || {}).color; });
+    const path = '/api/rooms/' + encodeURIComponent(r.slug) + '/members/' + encodeURIComponent(m.name) + '/look';
+    await openDialog({
+      kind: 'look', title: 'Look of ' + m.name, body: 'A colour and letters for its tile in ' + r.name + '.',
+      agent: m,
+      initial: current || { color: LOOK_COLORS.find(function (c) { return used.indexOf(c) < 0; }) || LOOK_COLORS[0], letters: lettersFor(m.name) },
+      clearLabel: current ? 'Use the ' + harnessOf(avatarOf(m))[1] + ' icon' : null,
+      save: function (look) { return look ? api('PUT', path, look) : api('DELETE', path); },
+      action: 'Save',
+    });
   }
 
   // The room's hands-free call settings (§52.3). Only what changed is sent, as the commands a person would type.
@@ -12033,7 +12196,7 @@
         rooms.append(usageJump(r));
       });
       text.append(rooms);
-      who.append(avatar(avatarOf(a), 'agent', a.name), text);
+      who.append(agentAvatar(a, 'agent', a.name), text);
       const track = el('span', 'usage-hbar');
       track.setAttribute('aria-hidden', 'true');
       const fill = el('span', 'usage-hbar-fill');
@@ -12078,7 +12241,7 @@
       const text = el('div', 'usage-agent-text');
       text.append(el('span', 'usage-agent-name', label(r.name, r.host) + ' · ' + harnessOf(r.harness)[1]),
         el('span', 'usage-muted', plural(r.raised, 'finding', 'findings')));
-      who.append(avatar(avatarOf(r), 'agent', r.name), text);
+      who.append(agentAvatar(r, 'agent', r.name), text);
       const stack = el('span', 'usage-stack');
       const words = r.confirmed + ' held up, ' + r.dropped + ' dropped, ' + open + ' still open';
       stack.setAttribute('role', 'img');

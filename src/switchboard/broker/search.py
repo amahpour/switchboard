@@ -18,7 +18,7 @@ from switchboard import search
 from switchboard.broker import cloud_agents
 from switchboard.broker.service import ServiceError
 from switchboard.clock import Clock
-from switchboard.models import InvalidName, Room, normalize_room, split_closed
+from switchboard.models import InvalidName, Room, look_field, normalize_room, split_closed
 
 PAGE = 50
 MAX_NAME = 100  # a screen name is cut to this before it is compared
@@ -141,6 +141,7 @@ def run(
                 "kind": kind,
                 "harness": h["sender_harness"] if kind == "agent" else None,
                 **_avatar(avatars, h, kind),
+                **(look_field(h["look"]) if kind == "agent" else {}),
                 "host": h["host"],
                 "call": h["sender_kind"] == "meeting",
                 "ts": h["ts"],

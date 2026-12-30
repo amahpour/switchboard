@@ -690,6 +690,11 @@ class AgentService:
                     join_code_hash(nonce),
                     quiet=resumed.quiet if resumed is not None else room.quiet,
                     takes_role_of=resumed.id if resumed is not None else None,
+                    # its look goes where its name does (#1281, §29.12): back with the resume code, or
+                    # this same session in this room again; anyone else who takes the name has none
+                    look=resumed.look
+                    if resumed is not None
+                    else self.store.own_last_look(room.id, p.id, name),
                 )
                 member = self.svc.agent_joined(room, person, name)
             self.svc.join_hands_free(room, m.id)

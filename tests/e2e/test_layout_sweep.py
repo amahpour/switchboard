@@ -223,6 +223,17 @@ def s_coordinator(env: UI, page: Page, phone: bool, slug: str) -> str:
     return "#app-dialog"
 
 
+def s_look(env: UI, page: Page, phone: bool, slug: str) -> str:
+    """Change look… (#1281), with a look set, so the dialog's clear button is there too."""
+    env.world.put(f"/api/rooms/{slug}/members/codex-1/look", {"color": "teal", "letters": "CX"})
+    if phone:
+        page.click("#buddy-toggle")
+    page.click('#buddy-list .member[data-name="codex-1"]')
+    page.click("#insp-look")
+    expect(page.locator("#app-dialog h2")).to_have_text("Look of codex-1")
+    return "#app-dialog"
+
+
 def s_members(env: UI, page: Page, phone: bool, slug: str) -> str:
     if phone:
         page.click("#buddy-toggle")
@@ -317,6 +328,7 @@ SURFACES: dict[str, tuple[Opener, bool]] = {
     "rename": (dialog_from("#room-title-button", "Rename"), False),
     "new-room": (s_new_room, False),
     "coordinator": (s_coordinator, False),
+    "look": (s_look, False),
     "members": (s_members, False),
     "agent-panel": (s_agent_panel, False),
     "catchup-menu": (s_catchup, False),

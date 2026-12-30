@@ -53,6 +53,7 @@ from switchboard.models import (
     StoredFile,
     closed_room_name,
     display_room,
+    look_field,
     normalize_room,
     tier_label,
 )
@@ -190,11 +191,18 @@ def pin_dict(p: Pin) -> dict[str, Any]:
         "text": text[:PIN_TEXT_MAX],
         "cut": len(text) > PIN_TEXT_MAX,
         "pinned_by": p.pinned_by,
+        **_sender_look(m),
     }
+
+
+def _sender_look(m: Message) -> dict[str, Any]:
+    """An agent's line's ``look``, or nothing: people, system lines and calls never have one (#1281)."""
+    return look_field(m.sender_look) if m.sender_kind == "agent" else {}
 
 
 def member_dict(m: Member) -> dict[str, Any]:
     d = _member_dict(m)
+    d.update(look_field(m.look))  # present only when set (#1281)
     if m.avatar:  # present only when set, so every other member's frame is as it was (#1072)
         d["avatar"] = m.avatar
     return d
@@ -798,6 +806,7 @@ class RoomService:
         out = []
         for m in msgs:
             d = with_files(message_dict(m), grouped.get(m.id, []))
+            d.update(_sender_look(m))
             if m.sender_membership_id in avatars:
                 d["avatar"] = avatars[m.sender_membership_id]
             out.append(d)
@@ -816,6 +825,27 @@ class RoomService:
         if not msgs:
             raise ServiceError("not_found", f"no message {message_id} in {room.name}")
         return self.message_frames(msgs)
+
+    def set_look(self, room: Room, name: str, look: str | None, by: str) -> None:
+        """Give the agent ``name`` in ``room`` its colour and letters, or take them away (#1281, §29.12).
+        An admin's act, which the route checked; ``look`` is ``parse_look``'s answer. Setting what it has
+        already writes no event and sends no frame."""
+        m = self.store.active_membership_by_name(room.id, name.lower())
+        p = self.store.get_participant(m.participant_id) if m is not None else None
+        if m is None or p is None:
+            raise ServiceError("not_found", f"no agent called {clean(name)[:40]} in {room.name}")
+        if m.look == look:
+            return
+        with self.store.tx():
+            self.store.set_look(room.id, m.screen_name, p.harness, p.host, look)
+            self.store.add_event(
+                "look",
+                room_id=room.id,
+                membership_id=m.id,
+                participant_id=p.id,
+                data={"by": by, "agent": m.screen_name, "old": m.look, "new": look},
+            )
+        self.hub.members_changed(room.name)
 
     def members(self, name: str) -> list[dict[str, Any]]:
         room = self.room(name)

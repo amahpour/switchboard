@@ -118,7 +118,7 @@ from switchboard.files import (
 from switchboard.files import (
     new_file_id as new_part_id,
 )
-from switchboard.models import InvalidName, normalize_room
+from switchboard.models import LOOK_COLORS, InvalidName, look_field, normalize_room, parse_look
 from switchboard.redact import notice as redact_notice
 from switchboard.reviews import ReviewError
 from switchboard.store import Conflict
@@ -2487,6 +2487,43 @@ def install(app: FastAPI, state: "BrokerState") -> None:
             return _ok(state.service.member_detail(slug, name))
         except ServiceError as e:
             return _svc_err(e)
+
+    # An agent's colour and letters (#1281, §29.12): an admin's, by the rule of the avatar uploads, for a room
+    # they can see. No agent has a way here: these are the web session's routes alone.
+    def set_look(request: Request, slug: str, name: str, look: str | None) -> Response:
+        w = who(request)
+        if w is None or w.must_reset:
+            return unauthorized()
+        if not w.is_admin:
+            return _err(403, "forbidden", "only an admin changes an agent's look")
+        try:
+            room = state.service.room_for(slug, viewer(request))
+            state.service.set_look(room, name, look, w.name)
+            return _ok(look_field(look))
+        except ServiceError as e:
+            return _svc_err(e)
+
+    @app.put("/api/rooms/{slug}/members/{name}/look")
+    async def member_look_set(request: Request, slug: str, name: str) -> Response:
+        w = who(request)
+        if w is None or w.must_reset:
+            return unauthorized()
+        if not w.is_admin:  # before the body is read, as the uploads do
+            return _err(403, "forbidden", "only an admin changes an agent's look")
+        try:
+            look = parse_look(await _json_body(request))
+        except ServiceError as e:
+            return _svc_err(e)
+        if look is None:
+            colours = ", ".join(LOOK_COLORS)
+            return _err(
+                400, "bad_request", f"pick a colour ({colours}) and one or two letters (A to Z, 0 to 9)"
+            )
+        return set_look(request, slug, name, look)
+
+    @app.delete("/api/rooms/{slug}/members/{name}/look")
+    async def member_look_clear(request: Request, slug: str, name: str) -> Response:
+        return set_look(request, slug, name, None)
 
     # Remove a member that is not connected (#814, §49.14): a person on their own agents, an admin on any.
     @app.post("/api/rooms/{slug}/members/{name}/remove")

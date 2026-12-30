@@ -385,18 +385,20 @@ ROOM_LIVE_CLAIMS = text(
     " FROM claims c JOIN memberships m ON m.id=c.membership_id"
     " WHERE c.room_id=:room AND c.expires_at>:now AND m.left_at IS NULL ORDER BY c.key"
 )
-MESSAGE_BY_ID = text("SELECT * FROM messages WHERE id=:id")
-HISTORY_LAST = text(
-    "SELECT * FROM (SELECT * FROM messages WHERE room_id=:room ORDER BY id DESC LIMIT :n) AS t ORDER BY id"
-)
-HISTORY_AFTER = text("SELECT * FROM messages WHERE room_id=:room AND id>:after ORDER BY id LIMIT :n")
+# the reads the page is sent also say the sender's look (#1281), in the one statement
+_LOOK = "(SELECT look FROM memberships WHERE id={}.sender_membership_id) AS sender_look"
+_SEEN = f"SELECT *, {_LOOK.format('messages')} FROM messages"
+MESSAGE_BY_ID = text(f"{_SEEN} WHERE id=:id")
+HISTORY_LAST = text(f"SELECT * FROM ({_SEEN} WHERE room_id=:room ORDER BY id DESC LIMIT :n) AS t ORDER BY id")
+HISTORY_AFTER = text(f"{_SEEN} WHERE room_id=:room AND id>:after ORDER BY id LIMIT :n")
 CHAT_BEFORE = text(
     "SELECT * FROM (SELECT * FROM messages WHERE room_id=:room AND kind='chat' AND id<:before"
     " ORDER BY id DESC LIMIT :n) AS t ORDER BY id"
 )
 # the Mentions filter (§64): SQLite's instr is Postgres's strpos
 _ADDRESSED = (
-    "SELECT m.*, EXISTS (SELECT 1 FROM messages p WHERE p.id=m.reply_to AND p.room_id=m.room_id"
+    "SELECT m.*, " + _LOOK.format("m") + ", EXISTS (SELECT 1 FROM messages p WHERE p.id=m.reply_to"
+    "  AND p.room_id=m.room_id"
     "  AND p.sender_kind='human' AND lower(p.sender_name)=:me) AS to_me"
     " FROM messages m WHERE m.room_id=:room AND m.id<:before"
     " AND m.kind='chat' AND (m.mentions!='[]' OR m.reply_to IS NOT NULL)"
@@ -412,7 +414,7 @@ ROOM_ADDRESSED = PerEngine(
 # the Files filter (§64): SQLite's CROSS JOIN makes it start from the room's files (files_room); Postgres
 # has no CROSS JOIN with ON, and plans the join itself
 _WITH_FILES = (
-    "SELECT m.* FROM files f {join} messages m ON m.id=f.message_id"
+    "SELECT m.*, " + _LOOK.format("m") + " FROM files f {join} messages m ON m.id=f.message_id"
     " WHERE f.room_id=:room AND f.state='stored' AND f.message_id<:before AND m.room_id=:room"
     " GROUP BY m.id ORDER BY m.id DESC LIMIT :n"
 )
@@ -431,8 +433,8 @@ COUNT_MESSAGES = {
 LAST_MESSAGE_ID = text("SELECT COALESCE(MAX(id), 0) FROM messages WHERE room_id=:room")
 MESSAGE_IN_ROOM = text("SELECT 1 FROM messages WHERE id=:id AND room_id=:room")
 HISTORY_AROUND = text(
-    "SELECT * FROM (SELECT * FROM messages WHERE room_id=:room AND id<=:id ORDER BY id DESC LIMIT :before)"
-    " AS a UNION ALL SELECT * FROM (SELECT * FROM messages WHERE room_id=:room AND id>:id ORDER BY id"
+    f"SELECT * FROM ({_SEEN} WHERE room_id=:room AND id<=:id ORDER BY id DESC LIMIT :before)"
+    f" AS a UNION ALL SELECT * FROM ({_SEEN} WHERE room_id=:room AND id>:id ORDER BY id"
     " LIMIT :after) AS b ORDER BY id"
 )
 CHAT_IN_ROOM = text("SELECT 1 FROM messages WHERE id=:id AND room_id=:room AND kind='chat'")
@@ -634,12 +636,13 @@ _HOME_LINES = (
     " d AS (SELECT MAX(id) AS id FROM w WHERE sender_kind='agent' AND ts>=:ds"
     "  AND head!=:board AND {find}(ment, :mention)=0 AND {find}(ment, '\"humans\"')=0"
     "  GROUP BY sender_name)"
-    " SELECT 'q' AS tag, m.*, q.to_me FROM q JOIN messages m ON m.id=q.id"
-    " UNION ALL SELECT 'd', m.*, 0 FROM d JOIN messages m ON m.id=d.id"
+    " SELECT 'q' AS tag, m.*, {look}, q.to_me FROM q JOIN messages m ON m.id=q.id"
+    " UNION ALL SELECT 'd', m.*, {look}, 0 FROM d JOIN messages m ON m.id=d.id"
     " ORDER BY 2"
 )
 HOME_LINES = PerEngine(
-    sqlite=text(_HOME_LINES.format(find="instr")), postgresql=text(_HOME_LINES.format(find="strpos"))
+    sqlite=text(_HOME_LINES.format(find="instr", look=_LOOK.format("m"))),
+    postgresql=text(_HOME_LINES.format(find="strpos", look=_LOOK.format("m"))),
 )
 HOME_SEEN_MARKS = text("SELECT room_id, seen_id FROM home_seen WHERE person_key=:person")
 HOME_SNOOZES = text("SELECT room_id, review_id, snoozed_at FROM home_snoozes WHERE person_key=:person")
@@ -654,7 +657,7 @@ LIVE_CLAIMS = text(
     " ORDER BY c.room_id, c.key"
 )
 LIVE_MEMBERS = text(
-    "SELECT m.id AS membership_id, m.room_id, m.screen_name, p.harness, p.status, p.host,"
+    "SELECT m.id AS membership_id, m.room_id, m.screen_name, m.look, p.harness, p.status, p.host,"
     " p.status_line FROM memberships m JOIN participants p ON p.id=m.participant_id"
     " WHERE m.left_at IS NULL AND (p.status='busy' OR m.id IN"
     "  (SELECT c.membership_id FROM claims c WHERE c.expires_at>:now))"
@@ -662,7 +665,7 @@ LIVE_MEMBERS = text(
 )
 ROOM_MEMBER_COUNTS = text("SELECT room_id, COUNT(*) FROM memberships WHERE left_at IS NULL GROUP BY room_id")
 AGENT_SESSIONS = text(
-    "SELECT m.id AS membership_id, m.room_id, m.participant_id, m.screen_name, p.harness, p.status,"
+    "SELECT m.id AS membership_id, m.room_id, m.participant_id, m.screen_name, m.look, p.harness, p.status,"
     " p.status_at, p.status_line, p.status_line_at, p.host, p.last_seen, p.last_say_at,"
     " p.hooks_seen_at FROM memberships m JOIN participants p ON p.id=m.participant_id"
     " WHERE m.left_at IS NULL ORDER BY m.room_id, m.joined_at, m.id"
@@ -670,7 +673,8 @@ AGENT_SESSIONS = text(
 
 # pinned decisions (§48)
 PINS = text(
-    "SELECT m.*, p.pinned_by, p.pinned_at FROM pins p JOIN messages m ON m.id=p.message_id"
+    "SELECT m.*, " + _LOOK.format("m") + ", p.pinned_by, p.pinned_at FROM pins p"
+    " JOIN messages m ON m.id=p.message_id"
     " WHERE p.room_id=:room ORDER BY m.id"
 )
 PIN_EXISTS = text("SELECT 1 FROM pins WHERE room_id=:room AND message_id=:message")
@@ -687,7 +691,7 @@ ACTIVE_NAMES = text(
 ROOM_AGENT_NAMES_EVER = text("SELECT DISTINCT screen_name FROM memberships WHERE room_id=:room")
 MEMBERS = text(
     "SELECT m.id AS membership_id, m.participant_id, m.room_id, m.screen_name,"
-    " m.held, m.quiet, m.listen, m.call_voice, m.joined_at, p.harness, p.status, p.tier,"
+    " m.held, m.quiet, m.listen, m.call_voice, m.look, m.joined_at, p.harness, p.status, p.tier,"
     " p.tier_note, p.away,"
     " p.status_line, p.status_line_at,"
     " p.approval_mode, p.host,"
@@ -704,6 +708,12 @@ MEMBERS = text(
     " WHERE m.room_id=:room AND m.left_at IS NULL ORDER BY m.joined_at, m.id"
 )
 MEMBERSHIP_SET_CALL_VOICE = text("UPDATE memberships SET call_voice=:voice WHERE id=:id")
+# an agent's look (#1281) on its membership and on this room's earlier ones of the same name, harness and
+# device, so the lines from before a restart match
+MEMBERSHIP_SET_LOOK = text(
+    "UPDATE memberships SET look=:look WHERE room_id=:room AND screen_name=:name AND participant_id IN"
+    " (SELECT id FROM participants WHERE harness=:harness AND host=:host)"
+)
 CLAIMS_ELSEWHERE = text(
     "SELECT c.key, c.membership_id, m.screen_name, c.expires_at, c.note, c.room_id, p.host"
     " FROM claims c JOIN memberships m ON m.id=c.membership_id"
@@ -922,8 +932,8 @@ PARTICIPANT_END = text(
 # memberships
 MEMBERSHIP_INSERT = text(
     "INSERT INTO memberships(room_id, participant_id, screen_name,"
-    " joined_at, join_msg_id, join_code_hash, quiet) VALUES(:room, :participant, :name, :now, :last, :code,"
-    " :quiet) RETURNING id"
+    " joined_at, join_msg_id, join_code_hash, quiet, look) VALUES(:room, :participant, :name, :now, :last,"
+    " :code, :quiet, :look) RETURNING id"
 )
 MEMBERSHIP_BY_ID = text("SELECT * FROM memberships WHERE id=:id")
 # the version seen only rises (SQLite's two-argument MAX is a CASE on both)
@@ -939,6 +949,10 @@ MEMBERSHIP_ACTIVE_BY_NAME = text(
 )
 MEMBERSHIPS_OF_PARTICIPANT = text(
     "SELECT * FROM memberships WHERE participant_id=:participant AND left_at IS NULL ORDER BY id"
+)
+MEMBERSHIP_OWN_LAST_LOOK = text(
+    "SELECT look FROM memberships WHERE room_id=:room AND participant_id=:participant"
+    " AND screen_name=:name ORDER BY id DESC LIMIT 1"
 )
 MEMBERSHIP_LAST_ENDED = text(
     "SELECT * FROM memberships WHERE participant_id=:participant AND left_at IS NOT NULL"
@@ -1713,8 +1727,8 @@ def _usage_review_events(rooms: int, boards: int) -> PerEngine:
 @functools.cache
 def _usage_agents(n: int) -> TextClause:
     return text(
-        "SELECT m.room_id AS room_id, m.screen_name AS name, p.harness AS harness, p.host AS host"
-        " FROM memberships m JOIN participants p ON p.id = m.participant_id"
+        "SELECT m.room_id AS room_id, m.screen_name AS name, p.harness AS harness, p.host AS host,"
+        " m.look AS look FROM memberships m JOIN participants p ON p.id = m.participant_id"
         f" WHERE m.room_id IN ({_marks('r', n)}) ORDER BY m.id"
     )
 
@@ -2780,7 +2794,7 @@ class Store:
         opening, closing = markers(nonce)
         rows = self.con.execute(
             "SELECT m.id, m.room_id, m.ts, m.sender_name, m.sender_kind, m.sender_harness, m.sender_host,"
-            " snippet(messages_fts, 0, ?, ?, '\u2026', ?) "
+            f" snippet(messages_fts, 0, ?, ?, '\u2026', ?), {_LOOK.format('m')} "
             f"{base}{page_where} ORDER BY f.rowid DESC LIMIT ?",
             (opening, closing, SNIPPET_TOKENS, *page_args, limit + 1),
         ).fetchall()
@@ -2795,6 +2809,7 @@ class Store:
                 "sender_harness": r[5],
                 "host": r[6],
                 "snippet": r[7] or "",
+                "look": r[8],
             }
             for r in rows[:limit]
         ]
@@ -2857,7 +2872,8 @@ class Store:
             rows = self.sql.all(
                 text(
                     "SELECT m.id, m.room_id, m.ts, m.sender_name, m.sender_kind, m.sender_harness,"
-                    f" m.sender_host, m.text {base}{page_where} ORDER BY m.id DESC LIMIT :n"
+                    f" m.sender_host, m.text, {_LOOK.format('m')} {base}{page_where}"
+                    " ORDER BY m.id DESC LIMIT :n"
                 ),
                 {**params, "n": limit + 1},
             )
@@ -2874,6 +2890,7 @@ class Store:
                 "sender_harness": r[5],
                 "host": r[6],
                 "snippet": snippets.get(int(r[0]), ""),
+                "look": r[8],
             }
             for r in rows
         ]
@@ -3051,6 +3068,7 @@ class Store:
                 coordinator=None if r["coordinator"] is None else _split_actions(r["coordinator"]),
                 listen=bool(r["listen"]),
                 call_voice=r["call_voice"],
+                look=r["look"],
                 joined_at=r["joined_at"],
                 queued=r["queued"],
                 inflight=r["inflight"],
@@ -4493,6 +4511,7 @@ class Store:
         join_code_hash: str | None = None,
         quiet: bool = False,
         takes_role_of: int | None = None,
+        look: str | None = None,
     ) -> Membership:
         """``quiet`` is a resumed join's old flag, carried over from the membership it replaces (#974, §50),
         or else the room's own setting (#975, §50.1), written in the same insert. ``takes_role_of`` is the
@@ -4510,6 +4529,7 @@ class Store:
                     "last": last,
                     "code": join_code_hash,
                     "quiet": int(quiet),
+                    "look": look,
                 },
             )
             if row is None:
@@ -4520,6 +4540,22 @@ class Store:
         got = self.get_membership(mid)
         assert got is not None
         return got
+
+    def own_last_look(self, room_id: int, participant_id: int, screen_name: str) -> str | None:
+        """The look this session's own newest membership of this name in the room had (#1281)."""
+        r = self.sql.one(
+            MEMBERSHIP_OWN_LAST_LOOK, {"room": room_id, "participant": participant_id, "name": screen_name}
+        )
+        return r["look"] if r is not None else None
+
+    def set_look(self, room_id: int, screen_name: str, harness: str, host: str, look: str | None) -> None:
+        """Set or clear the look of ``screen_name``'s memberships in one room, for one harness on one
+        device (#1281, §29.12). ``look`` is ``models.parse_look``'s answer."""
+        with self.sql.tx():
+            self.sql.run(
+                MEMBERSHIP_SET_LOOK,
+                {"look": look, "room": room_id, "name": screen_name, "harness": harness, "host": host},
+            )
 
     def get_membership(self, membership_id: int) -> Membership | None:
         return cast(
@@ -5303,15 +5339,19 @@ class Store:
                 events.append((r["board"], r["ts"], data))
         return boards, items, events
 
-    def usage_agents(self, room_ids: Sequence[int]) -> dict[tuple[int, str], tuple[str, str]]:
+    def usage_agents(self, room_ids: Sequence[int]) -> dict[tuple[int, str], tuple[str, str, str | None]]:
         """The harness and host of each agent name in those rooms, the newest membership winning,
-        keyed ``(room id, lower-cased name)``: who an agent on the review figures is."""
+        keyed ``(room id, lower-cased name)``: who an agent on the review figures is, and its look (#1281)."""
         ids = _room_ids(room_ids)
         if not ids:
             return {}
-        out: dict[tuple[int, str], tuple[str, str]] = {}
+        out: dict[tuple[int, str], tuple[str, str, str | None]] = {}
         for r in self.sql.all(_usage_agents(len(ids)), _binds("r", ids)):
-            out[(int(r["room_id"]), str(r["name"]).casefold())] = (r["harness"] or "", r["host"] or "")
+            out[(int(r["room_id"]), str(r["name"]).casefold())] = (
+                r["harness"] or "",
+                r["host"] or "",
+                r["look"],
+            )
         return out
 
     # ------------------------------------------------------------------ report (§12.5, §12.6; #167)

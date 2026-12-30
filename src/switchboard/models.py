@@ -202,6 +202,39 @@ class Room:
         return self.budget_on and self.budget_remaining <= 0
 
 
+# An agent's look (#1281, DESIGN.md §29.12): a colour from this fixed list and one or two letters, which an
+# admin gives one agent in one room. Stored as ``<colour>:<letters>``; the CHECK on ``memberships.look``
+# holds only that shape, so another colour here is never a migration.
+LOOK_COLORS = ("blue", "teal", "green", "olive", "orange", "red", "pink", "violet")
+_LOOK_LETTERS_RE = re.compile(r"[A-Za-z0-9]{1,2}")
+
+
+def parse_look(value: object) -> str | None:
+    """The stored form of a look, from the stored text (``teal:DL``) or a sent ``{"color", "letters"}``:
+    letters in upper case. Anything else is None, no look, never an error (fail closed)."""
+    colour: object = None
+    letters: object = None
+    if isinstance(value, str):
+        colour, _, letters = value.partition(":")
+    elif isinstance(value, dict):
+        colour, letters = value.get("color"), value.get("letters")
+    if not isinstance(colour, str) or colour not in LOOK_COLORS:
+        return None
+    if not isinstance(letters, str) or not _LOOK_LETTERS_RE.fullmatch(letters):
+        return None
+    return f"{colour}:{letters.upper()}"
+
+
+def look_field(stored: object) -> dict[str, dict[str, str]]:
+    """``{"look": {"color", "letters"}}`` for what the page is sent, or ``{}``: the key is there only when a
+    look is set."""
+    got = parse_look(stored)
+    if got is None:
+        return {}
+    colour, _, letters = got.partition(":")
+    return {"look": {"color": colour, "letters": letters}}
+
+
 @dataclass(frozen=True)
 class Message:
     id: int
@@ -220,6 +253,8 @@ class Message:
     # call (§54) has the host that heard it, so the page can say "via <host>".
     sender_host: str | None = None
     sender_person_id: int | None = None  # a human sender other than the owner (schema v4, §32.2)
+    # the sender's membership's look as stored (#1281), in the reads the page is sent; None elsewhere
+    sender_look: str | None = None
 
     @classmethod
     def from_row(cls, r: sqlite3.Row) -> "Message":
@@ -242,6 +277,7 @@ class Message:
             mentions=list(mentions),
             sender_host=r["sender_host"] if "sender_host" in r.keys() else None,
             sender_person_id=r["sender_person_id"] if "sender_person_id" in r.keys() else None,
+            sender_look=r["sender_look"] if "sender_look" in r.keys() else None,
         )
 
 
@@ -378,6 +414,8 @@ class Member:
     # the avatar a cloud agent shows in place of the cloud tile (#1072): a harness's slot, from where its
     # token's connector sign-in answered; None for every other member. A picture only
     avatar: str | None = None
+    # the colour and letters an admin gave it (#1281, §29.12), as stored; None: its harness's icon
+    look: str | None = None
     # a cloud agent's waiting messages as a neutral line (§8.5, §49.16), and what its connection said it is
     # (a claim, cut to 80): ``shown_as`` is the harness a Claude Code client name shows it as, label and tile
     # only (the tier stays cloud). None for every other member
@@ -753,6 +791,7 @@ class Membership:
     listen_call_id: int | None = None
     listen_wakes: int = 0
     call_voice: str | None = None  # the Kokoro voice a person pinned for its lines on calls (§52.6)
+    look: str | None = None  # ``<colour>:<letters>``, the tile an admin gave it (#1281, §29.12)
 
     @classmethod
     def from_row(cls, r: sqlite3.Row) -> "Membership":
