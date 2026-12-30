@@ -11,20 +11,27 @@
 # A round that runs out starts the next; a server that can't be reached (restarting, or a proxy
 # that cut the wait) is tried again, a little later each time. The token reaches curl on its stdin,
 # never its command line, where other processes could read it.
-# With no typed token (the agent signed in through the browser, and Claude Code keeps that token to itself)
-# it presents the listener key that bin/headers made for this Claude Code instead (docs/DESIGN.md §49.11):
-# a bearer for this one route, for one session. A resumed session's listener starts before the connection
-# has told the server about the key, so at SessionStart it waits up to a minute (SWITCHBOARD_LISTEN_GRACE_S) for
-# the key's file and, while the server answers unknown_key, asks again every second. A reconnect that never
-# reached the server (it was down or restarting) leaves a key the server never learned, so after every round the
-# server authenticated (200, 408, 409, 410) the listener keeps the key it presented in listener-keyok<n>-<pid>
-# (0600, written by a rename), and a round refused unknown_key tries that recorded key at once. When no key works
-# and there is a recorded key, a Stop's listener too asks again every second for up to a minute (the connection's
-# own request may claim the new key a moment later), then wakes the session once, saying to reconnect switchboard
-# in Claude Code, and so does SessionStart past its grace: a listener that stops without a word leaves the session
-# deaf (#436). With no recorded key (this Claude Code never had a key the server accepted, as when its person never
-# signed in) nothing wakes the session: a Stop's listener ends at once and SessionStart's after its minute, each with
-# a line in listen.log, since a wake would start a turn in a session nobody asked to be reachable.
+# In the plugin it presents the listener key that bin/headers made for this Claude Code (docs/DESIGN.md §49.11):
+# a bearer for this one route, for one session, which the server records for whichever token the connection really
+# used, so it names the right device even when a token is typed and the agent also signed in through the browser
+# (the server takes the sign-in first, and Claude Code keeps that token to itself, #1278). A typed token is the
+# backup. With no key file it is presented (a SessionStart's listener gives the helper, which may still be running,
+# 10 seconds at most to write one first). With a key refused (401 or 403) it is presented in the same round, and its
+# answer stands. A resumed session's listener starts before the connection has told the server about the key, so
+# with no typed token, at SessionStart it waits up to a minute (SWITCHBOARD_LISTEN_GRACE_S) for the key's file and,
+# while the server answers unknown_key, asks again every second. A reconnect that never reached the server (it was
+# down or restarting) leaves a key the server never learned, so after every round the server authenticated (200,
+# 408, 409, 410) with a key the listener keeps that key in listener-keyok<n>-<pid> (0600, written by a rename),
+# never a typed token, and a round refused unknown_key tries that recorded key at once. When no key works, there is
+# no typed token and there is a recorded key, a Stop's listener too asks again every second for up to a minute (the
+# connection's own request may claim the new key a moment later), then wakes the session once, saying to reconnect
+# switchboard in Claude Code, and so does SessionStart past its grace: a listener that stops without a word leaves
+# the session deaf (#436). With no recorded key (this Claude Code never had a key the server accepted, as when its
+# person never signed in) nothing wakes the session: a Stop's listener ends at once and SessionStart's after its
+# minute, each with a line in listen.log, since a wake would start a turn in a session nobody asked to be reachable.
+# With a typed token the same waits apply when the newest key was refused unknown_key and the token's answer is 409
+# nothing (the key may be about to be claimed), and giving up there is a line in listen.log. Hooks set up by hand
+# (no CLAUDE_PLUGIN_DATA) with a token in the environment read no key file.
 # Up to three switchboards (docs/DESIGN.md §49.18, #1082, #1121): "listen 2" and "listen 3" are the same listener for
 # the plugin's second and third slots (their SWITCHBOARD_URL_2 and _3 addresses, the "second agent token" and "third
 # agent token" settings, the switchboard-2 and switchboard-3 MCP entries). Each slot runs one listener, each its own
@@ -108,9 +115,11 @@ body=$(mktemp) || exit 0
 code="$body.code"
 trap 'rm -f "$body" "$code"' EXIT
 trap 'exit 0' HUP INT TERM
-# no typed token: the key bin/headers made for this Claude Code stands in for it
+# the key bin/headers made for this Claude Code comes first in the plugin, and stands in where no token is typed;
+# a typed token is the backup. Hooks set up by hand with a token read no key file
+typed=$token
 keyfile=
-if [ -z "$token" ]; then
+if [ -z "$typed" ] || [ -n "${CLAUDE_PLUGIN_DATA:-}" ]; then
   [ -n "$dir" ] || exit 0
   keyfile="$dir/$keyname$owner"
 fi
@@ -157,18 +166,22 @@ again=0
 backoff=1
 rounds=0
 first=$(date +%s)
+key=
 if [ -n "$keyfile" ]; then
-  until token=$(read_key); do
+  file_wait=$grace # with a typed token to fall back on, the file is waited for only briefly
+  [ -z "$typed" ] || [ "$file_wait" -le 10 ] || file_wait=10
+  until key=$(read_key); do
     # the helper runs as Claude Code connects the server, which can be just after this hook starts
-    if [ "$event" = SessionStart ] && [ $(($(date +%s) - first)) -lt "$grace" ] && active; then
+    if [ "$event" = SessionStart ] && [ $(($(date +%s) - first)) -lt "$file_wait" ] && active; then
       sleep 1
     else
+      [ -z "$typed" ] || break
       logline nokey "no listener key in $keyfile"
       exit 0
     fi
   done
 fi
-if [ -n "$keyfile" ]; then
+if [ -z "$typed" ]; then
   fix='Sign in to switchboard again from Claude Code (/mcp, then Authenticate).'
   [ -z "$n" ] || fix="Sign in to the $word switchboard again from Claude Code (/mcp, then switchboard-$n, then Authenticate)."
 else
@@ -256,23 +269,38 @@ outage_limit=120
 while active; do
   rounds=$((rounds + 1))
   began=$(date +%s)
-  if [ -n "$keyfile" ]; then k=$(read_key) && token=$k; fi # a reconnect makes a new key: the newest one
+  if [ -n "$keyfile" ]; then k=$(read_key) && key=$k; fi # a reconnect makes a new key: the newest one
   recorded= # the last key the server accepted from this Claude Code, if it ever accepted one
   [ -z "$keyfile" ] || recorded=$(read_key "$okfile") || recorded=
   sent_again=$again
-  post_round "$token"
-  if [ -n "$recorded" ] && [ "$status" = 401 ] && unknown_key && [ "$recorded" != "$token" ]; then
-    # the newest key never reached the server: the last one it accepted may still be good
-    keep=$(cat "$body")
-    post_round "$recorded"
-    case $status in
-      401 | 403) status=401; printf '%s' "$keep" >"$body" ;; # no key works: the newest's refusal is the answer
-      *) token=$recorded ;;
-    esac
+  used=${key:-$typed} # the bearer whose answer stands
+  post_round "$used"
+  unknown= # whether the newest key was one the server doesn't know
+  if [ -n "$key" ]; then
+    if [ "$status" = 401 ] && unknown_key; then unknown=1; fi
+    if [ -n "$unknown" ] && [ -n "$recorded" ] && [ "$recorded" != "$key" ]; then
+      # the newest key never reached the server: the last one it accepted may still be good
+      keep=$(cat "$body")
+      post_round "$recorded"
+      case $status in
+        401 | 403) status=401; printf '%s' "$keep" >"$body" ;; # no key works: the newest's refusal is the answer
+        *) key=$recorded; used=$recorded ;;
+      esac
+    fi
+    if [ -n "$typed" ]; then
+      case $status in
+        401 | 403) used=$typed; post_round "$typed" ;; # no key works: the typed token, in the same round
+      esac
+    fi
   fi
-  [ "$status" = 401 ] || refused_since=
+  # the typed token doesn't have the session, and the key that may name its device isn't claimed yet
+  pending=
+  if [ -n "$unknown" ] && [ "$used" = "$typed" ] && [ "$status" = 409 ]; then
+    case $(cat "$body") in *'"error": "nothing"'* | *'"error":"nothing"'*) pending=1 ;; esac
+  fi
+  [ "$status" = 401 ] || [ -n "$pending" ] || refused_since=
   if checked; then # the server knew the key (or the token): keep the key, and a later refusal is told again
-    [ -z "$keyfile" ] || record_key "$token"
+    [ -z "$keyfile" ] || [ "$used" = "$typed" ] || record_key "$used" # only ever a key
     [ -n "$dir" ] && rm -f "$dir/stopped$n-$sid" 2>/dev/null
   fi
   # The broker has already acknowledged a wake by the time its text arrives.
@@ -323,11 +351,25 @@ while active; do
       ;;
     409) # busy (a turn is running: its next Stop listens) or taken over by a newer listener or
       # another hook of the session, which is every turn's ordinary end: only a refusal is logged
+      if [ -n "$pending" ]; then # asked again as an unknown key is, within the same limits
+        if [ -n "$recorded" ] || [ "$event" = SessionStart ]; then
+          now=$(date +%s)
+          refused_since=${refused_since:-$now}
+          if [ $((now - refused_since)) -lt "$grace" ]; then
+            again=$sent_again
+            sleep 1
+            continue
+          fi
+        fi
+        logline 409 "not listening: the session isn't on the typed token's device (or is in no room there), and \
+switchboard doesn't know the listener key: $said"
+        exit 0
+      fi
       case $said in *'"not_idle"'*) logline 409 "$said" ;; esac
       exit 0
       ;;
     401) # with a key: not known yet is asked again, for a minute; then, and for any other refusal, it is told
-      if [ -n "$keyfile" ]; then
+      if [ -z "$typed" ]; then # with a typed token, a refusal here is the token's own
         case $said in
           *'"unknown_key"'*)
             # With no recorded key this Claude Code never had a key the server accepted (its person may never
@@ -353,7 +395,7 @@ it while it is idle: switchboard didn't recognize its listener key. Reconnect sw
       stopped
       ;;
     403) # a key is for one session: a round for another (after /clear) is a refusal to log, not to wake for
-      if [ -n "$keyfile" ]; then
+      if [ -z "$typed" ]; then
         case $said in *'"wrong_session"'*) logline "$status" "$said"; exit 0 ;; esac
       fi
       stopped

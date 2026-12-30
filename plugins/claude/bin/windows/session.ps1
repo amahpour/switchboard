@@ -7,12 +7,14 @@
 # quickly (within 1 s for a SessionEnd): a server that can't be reached changes nothing here. The
 # token goes to the server in a request header built here, never on a command line, where other
 # processes could read it.
-# With no typed token (the agent signed in through the browser) it presents the listener key that
-# bin/headers.cmd made for this Claude Code (docs/DESIGN.md section 49.11), once and with no waiting: a
-# SessionStart can come before the connection has told the server about the key, and the listener
-# (listen.ps1), which does wait for it, reports the session then; the server takes a key for one session only.
-# When the server doesn't know the newest key (a reconnect that never reached it), it presents the last key the
-# server accepted, which the listener keeps in listener-keyok<n>-<pid> (section 49.11), once, at once.
+# In the plugin it presents the listener key that bin/headers.cmd made for this Claude Code (docs/DESIGN.md section
+# 49.11), which names the device the connection signed in as, even when a token is typed too (#1278): once and with
+# no waiting, since a SessionStart can come before the connection has told the server about the key, and the listener
+# (listen.ps1), which does wait for it, reports the session then; the server takes a key for one session only. Then
+# the last key the server accepted, which the listener keeps in listener-keyok<n>-<pid> (section 49.11), then the
+# typed token, each once, moving on only after a 401 or 403. With no typed token the recorded key is tried only for
+# a newest key the server doesn't know (a reconnect that never reached it). With no key file the typed token is
+# presented. Hooks set up by hand (no CLAUDE_PLUGIN_DATA) with a token in the environment read no key file.
 # It runs under Windows PowerShell 5.1, which ships with Windows, and under PowerShell 7. Keep this
 # file ASCII: 5.1 reads a file without a byte-order mark as ANSI.
 $ErrorActionPreference = 'Stop'
@@ -63,18 +65,21 @@ function ReadKey([string]$path) { # the key in a key file, if it holds one (sbl_
         if ($text -cmatch '^sbl_[0-9a-f]{64}\z') { $text } else { '' }
     } catch { '' }
 }
-$ok = '' # the last key the server accepted, tried when it doesn't know the newest
-if (-not $token) { # no typed token: the key bin/headers.cmd made for this Claude Code, in the plugin's data folder
+$typed = $token
+$key = ''
+$ok = '' # the last key the server accepted
+if (-not $typed -or $env:CLAUDE_PLUGIN_DATA) { # the key bin/headers.cmd made for this Claude Code
     $profile_dir = [Environment]::GetFolderPath('UserProfile')
     $dir = First $env:CLAUDE_PLUGIN_DATA $(if ($profile_dir) { Join-Path (Join-Path $profile_dir '.cache') 'switchboard' })
-    if (-not $dir -or $env:CLAUDE_PID -cnotmatch '^[0-9]{1,9}\z') { exit 0 }
-    $text = ReadKey (Join-Path $dir "$keyname$env:CLAUDE_PID")
-    if (-not $text) { exit 0 }
-    $token = $text
-    $okName = ($keyname -replace '^listener-key', 'listener-keyok') + $env:CLAUDE_PID
-    $ok = ReadKey (Join-Path $dir $okName)
-    if ($ok -ceq $text) { $ok = '' }
+    if ($dir -and $env:CLAUDE_PID -cmatch '^[0-9]{1,9}\z') { $key = ReadKey (Join-Path $dir "$keyname$env:CLAUDE_PID") }
+    if ($key) {
+        $okName = ($keyname -replace '^listener-key', 'listener-keyok') + $env:CLAUDE_PID
+        $ok = ReadKey (Join-Path $dir $okName)
+        if ($ok -ceq $key) { $ok = '' }
+    }
 }
+$token = First $key $typed
+if (-not $token) { exit 0 }
 $body = '{{"event": "{0}", "session_id": "{1}", "source": "{2}", "reason": "{3}", "permission_mode": "{4}"}}' -f
     $event, $sid, (Plain 'source'), (Plain 'reason'), (Plain 'permission_mode')
 # Claude Code gives SessionEnd hooks as little as 1.5 s (2.1.299), and starting PowerShell takes a third of
@@ -90,23 +95,21 @@ $handler = New-Object Net.Http.HttpClientHandler
 $handler.AllowAutoRedirect = $false # a redirect would carry the token to wherever it points; curl doesn't follow one either
 $client = New-Object Net.Http.HttpClient $handler
 $client.Timeout = [TimeSpan]::FromSeconds($limit)
-$override = '' # the recorded key, while it is being tried in place of the newest
-function Post { # the response; a refused or failed request is an exit 0 in the caller
+function Post([string]$bearer) { # the response; a refused or failed request is an exit 0 in the caller
     $req = New-Object Net.Http.HttpRequestMessage ([Net.Http.HttpMethod]::Post), "$url/mcp/session"
-    $auth = "Bearer $token"
-    if ($override) { $auth = "Bearer $override" }
-    [void]$req.Headers.TryAddWithoutValidation('Authorization', $auth)
+    [void]$req.Headers.TryAddWithoutValidation('Authorization', "Bearer $bearer")
     [void]$req.Headers.TryAddWithoutValidation('User-Agent', 'switchboard-claude-plugin')
     $req.Headers.ExpectContinue = $false
     $req.Content = New-Object Net.Http.StringContent $body, (New-Object Text.UTF8Encoding $false), 'application/json'
     $client.SendAsync($req).Result
 }
 try {
-    $res = Post
-    if ($ok -and [int]$res.StatusCode -eq 401 -and $res.Content.ReadAsStringAsync().Result.Contains('"unknown_key"')) {
-        $override = $ok
-        $res = Post
+    $res = Post $token
+    if ($ok -and (([int]$res.StatusCode -eq 401 -and $res.Content.ReadAsStringAsync().Result.Contains('"unknown_key"')) -or
+            ($typed -and [int]$res.StatusCode -in 401, 403))) {
+        $res = Post $ok
     }
+    if ($key -and $typed -and [int]$res.StatusCode -in 401, 403) { $res = Post $typed }
     if (-not $res.IsSuccessStatusCode) { exit 0 }
     $out = $res.Content.ReadAsByteArrayAsync().Result
 } catch { exit 0 }

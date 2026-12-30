@@ -59,6 +59,7 @@ HEADER = "X-Switchboard-Listener"
 VERSION_HEADER = "X-Switchboard-Plugin-Version"  # the plugin's own version, sent whatever else happens (#789)
 UNKNOWN = '{"error": "unknown_key", "message": "the listener key was not accepted"}'
 REVOKED = '{"error": "revoked", "message": "the listener key was not accepted"}'
+REFUSED = '{"error": "unauthorized", "message": "an agent token is needed"}'
 WRONG = '{"error": "wrong_session", "message": "the listener key is for another session"}'
 TIMEOUT = '{"error": "timeout", "message": "nothing yet: listen again"}'  # the server's own 408
 NOTHING = '{"error": "nothing", "message": "nothing to wake for"}'  # and its 409s
@@ -473,29 +474,22 @@ def test_the_command_for_the_helper_runs_in_sh_and_names_the_plugins_own_folders
 
 # ----------------------------------------------------------------------------------- the listener
 @pytest.mark.usefixtures("impl")
-def test_with_no_typed_token_the_listener_presents_the_key_and_a_typed_token_still_wins(
-    tmp_path: Path,
-) -> None:
-    """Without a token the listener reads the key from its file and sends it as the bearer, for the one route
-    it uses; with a token typed in the plugin's settings it sends that, exactly as before, key file or not.
-    Fails if the key is used when a token is set, or isn't used when none is."""
+def test_the_listener_presents_the_key_with_or_without_a_typed_token(tmp_path: Path) -> None:
+    """In the plugin the listener reads the key from its file and sends it as the bearer, for the one route it
+    uses, whether or not a token is typed in the settings: the server records the key for the token the
+    connection really used, which a typed one need not be (#1278). Fails if a typed token hides the key."""
     data = tmp_path / "data"
     put_key(data)
-    stub = Stub([(200, "a message")])
-    try:
-        r = run_listen(None, NO_TOKEN, SESSION_1, url=stub.url, data=data)
-    finally:
-        stub.close()
-    assert (r.returncode, r.stderr) == (2, "a message"), r
-    [(method, path, headers, _)] = stub.requests
-    assert (method, path) == ("POST", "/mcp/listen")
-    assert headers["Authorization"] == f"Bearer {KEY}" and headers["X-Switchboard-Session"] == SESSION_1
-    stub = Stub([(200, "a message")])
-    try:
-        r = run_listen(None, TOKEN, SESSION_1, url=stub.url, data=data)
-    finally:
-        stub.close()
-    assert r.returncode == 2 and stub.requests[0][2]["Authorization"] == f"Bearer {TOKEN}"
+    for token in (NO_TOKEN, TOKEN):
+        stub = Stub([(200, "a message")])
+        try:
+            r = run_listen(None, token, SESSION_1, url=stub.url, data=data)
+        finally:
+            stub.close()
+        assert (r.returncode, r.stderr) == (2, "a message"), r
+        [(method, path, headers, _)] = stub.requests
+        assert (method, path) == ("POST", "/mcp/listen")
+        assert headers["Authorization"] == f"Bearer {KEY}" and headers["X-Switchboard-Session"] == SESSION_1
 
 
 def test_the_listener_keeps_the_key_and_the_token_off_every_command_line(
@@ -514,8 +508,9 @@ def test_the_listener_keeps_the_key_and_the_token_off_every_command_line(
     monkeypatch.setenv("PATH", f"{shim}:{os.environ['PATH']}")
     data = tmp_path / "data"
     put_key(data)
-    for token in (NO_TOKEN, TOKEN):
-        stub = Stub([(200, "a message")])
+    wake = (200, "a message")
+    for token, replies in ((NO_TOKEN, [wake]), (TOKEN, [(401, UNKNOWN), wake])):
+        stub = Stub(replies)  # a refused key, so that the typed token reaches curl too
         try:
             assert run_listen(None, token, SESSION_1, url=stub.url, data=data).returncode == 2
         finally:
@@ -1001,12 +996,12 @@ def test_the_listener_takes_the_newest_key_each_round(tmp_path: Path) -> None:
 # --------------------------------------------------------------------------------- the session report
 @pytest.mark.usefixtures("impl")
 def test_the_session_script_presents_the_key_for_no_typed_token(tmp_path: Path) -> None:
-    """Without a token the report of a session's start and end carries the key as the bearer, with the
-    event and the session's id and nothing else; with a token typed, it sends that. Fails if the key isn't
-    used where there is no token, is used where there is one, or anything but the usual fields are sent."""
+    """The report of a session's start and end carries the key as the bearer, with the event and the
+    session's id and nothing else, with a token typed or not (#1278). Fails if the key isn't used, or anything
+    but the usual fields are sent."""
     data = tmp_path / "data"
     put_key(data)
-    for token, bearer in ((NO_TOKEN, KEY), (TOKEN, TOKEN)):
+    for token in (NO_TOKEN, TOKEN):
         stub = Stub([(200, "{}")])
         try:
             r = run_session(
@@ -1017,7 +1012,7 @@ def test_the_session_script_presents_the_key_for_no_typed_token(tmp_path: Path) 
         assert (r.returncode, r.stdout, r.stderr) == (0, "", ""), r
         [(method, path, headers, body)] = stub.requests
         assert (method, path) == ("POST", "/mcp/session")
-        assert headers["Authorization"] == f"Bearer {bearer}"
+        assert headers["Authorization"] == f"Bearer {KEY}"
         assert json.loads(body) == {
             "event": "SessionEnd",
             "session_id": SESSION_1,
@@ -1052,7 +1047,7 @@ def test_the_session_script_sends_nothing_without_a_key_it_can_use(tmp_path: Pat
 def test_the_session_script_falls_back_to_the_recorded_key_when_the_newest_is_unknown(tmp_path: Path) -> None:
     """A SessionStart or SessionEnd report whose newest key the server doesn't know (401 ``unknown_key``)
     presents the recorded key at once, once, and its answer is used. No second try for another refusal
-    (revoked), for a recorded key that is the newest, or for a typed token. Fails if the report is lost
+    (revoked), or for a recorded key that is the newest, when no token is typed. Fails if the report is lost
     to a key the server never learned, or the script asks more than twice."""
     data = tmp_path / "data"
     put_key(data)
@@ -1067,7 +1062,6 @@ def test_the_session_script_falls_back_to_the_recorded_key_when_the_newest_is_un
     for held, token, first in (
         (OLD, NO_TOKEN, REVOKED),
         (KEY, NO_TOKEN, UNKNOWN),
-        (OLD, TOKEN, UNKNOWN),
     ):
         put_ok(data, held)
         stub = Stub([(401, first), (200, "never read")])
@@ -1250,3 +1244,289 @@ def test_the_helper_sends_the_plugins_version_with_the_key_hash_and_without_it(t
     assert got[VERSION_HEADER] == plugin_version() and HASH_RE.fullmatch(got[HEADER]), r.stdout
     assert only_the_version() == json.dumps({VERSION_HEADER: plugin_version()}) + "\n"
     assert re.fullmatch(r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}", plugin_version())
+
+
+# ---------------------------------------------------------------------- a typed token and a sign-in (#1278)
+def bearers(stub: Stub) -> list[str]:
+    return [req[2]["Authorization"].removeprefix("Bearer ") for req in stub.requests]
+
+
+@pytest.mark.usefixtures("impl")
+def test_a_session_signed_in_as_another_device_than_the_typed_tokens_is_woken_and_goes_offline(
+    build: InProcBroker, tmp_path: Path
+) -> None:
+    """The bug (#1278), the whole way: the connection is signed in as laptop, so the session is laptop's, and
+    desktop's token is typed in the settings. The listener presents the key, which the server has for laptop:
+    a mention wakes the session, and the session report takes it offline. Fails if the typed token is
+    presented first: desktop has no such session, so the listener ends without a word and nobody is told."""
+    data = tmp_path / "plugin-data"
+    claude, _token = signed_in(build, data)
+    typed = make_token(build, "desktop")
+    assert claude.call("join", room="#build", screen_name="claude-1")["ok"]
+    claude.call("read", room="#build")
+    pid = participant(build, "claude-1").id
+    with ThreadPoolExecutor(1) as pool:
+        waking = pool.submit(run_listen, build, typed, SESSION_1, data=data)
+        until(lambda: waking.done() or parked(build, pid), timeout=30)
+        assert not waking.done(), (waking.result(), listen_log(data))
+        build.call("human.say", {"room": "#build", "text": "@claude-1 wake up"})
+        r = waking.result(60)
+    assert r.returncode == 2 and "wake up" in r.stderr, r
+    r = run_session(build, typed, SESSION_1, "SessionEnd", data=data, owner=ME, reason="logout")
+    assert (r.returncode, r.stdout, r.stderr) == (0, "", ""), r
+    until(lambda: participant(build, "claude-1").status == "offline")
+
+
+@pytest.mark.usefixtures("impl")
+def test_a_typed_token_of_the_same_device_is_woken_once_by_one_message(
+    build: InProcBroker, tmp_path: Path
+) -> None:
+    """The setup of someone who only typed a token: the helper's key is claimed by that token's own
+    connection, so presenting the key changes nothing they see. One message wakes the session once, with
+    nothing logged. Fails if the wake is lost, doubled or comes with a notice."""
+    data = tmp_path / "plugin-data"
+    claude, token = signed_in(build, data)
+    assert claude.call("join", room="#build", screen_name="claude-1")["ok"]
+    claude.call("read", room="#build")
+    pid = participant(build, "claude-1").id
+    with ThreadPoolExecutor(1) as pool:
+        waking = pool.submit(run_listen, build, token, SESSION_1, data=data)
+        until(lambda: waking.done() or parked(build, pid), timeout=30)
+        build.call("human.say", {"room": "#build", "text": "@claude-1 just the once"})
+        r = waking.result(60)
+    assert r.returncode == 2 and r.stderr.count("just the once") == 1, r
+    assert listen_log(data) == []
+
+
+def a_wait_writes_the_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, data: Path) -> None:
+    """Stand in for the listener's one-second wait with one that first writes the key file, as a helper that
+    is still running would: a listener that waits for the file then presents the key, and one that doesn't
+    presents the token, with no timing to get wrong."""
+    if CURRENT_IMPL[0] == "sh":
+        tools = tmp_path / "tools"
+        tools.mkdir()
+        (tools / "sleep").write_text(
+            f"#!/bin/sh\n[ \"$1\" != 1 ] || printf '%s\\n' {KEY} >'{key_file(data)}'\n"
+            f'exec {shutil.which("sleep")} "$@"\n'
+        )
+        (tools / "sleep").chmod(0o755)
+        monkeypatch.setenv("PATH", f"{tools}:{os.environ['PATH']}")
+        return
+    plugin = tmp_path / "plugin"
+    shutil.copytree(CLAUDE_PLUGIN, plugin)
+    script = plugin / "bin" / "windows" / "listen.ps1"
+    after = "$ErrorActionPreference = 'Stop'\n"
+    assert script.read_text().count(after) == 1
+    wait = (
+        f"function Start-Sleep {{ [IO.File]::WriteAllText('{key_file(data)}', '{KEY}'); "
+        "Microsoft.PowerShell.Utility\\Start-Sleep -Milliseconds 100 }\n"
+    )
+    script.write_text(script.read_text().replace(after, after + wait))
+    monkeypatch.setattr(test_agent_plugins, "script_run", partial(script_run, plugin=plugin))
+
+
+@pytest.mark.usefixtures("impl")
+@pytest.mark.parametrize(
+    "event,source,sent",
+    [("Stop", "", TOKEN), ("SessionStart", "startup", KEY), ("SessionStart", "resume", KEY)],
+)
+def test_with_a_typed_token_only_a_session_start_waits_for_the_key_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, event: str, source: str, sent: str
+) -> None:
+    """With no key file yet and a typed token, a Stop's listener presents the token at once, and a
+    SessionStart's waits for the helper, which may still be running, and presents its key. Fails if a Stop
+    waits, or a SessionStart doesn't."""
+    data = tmp_path / "data"
+    data.mkdir()
+    a_wait_writes_the_key(tmp_path, monkeypatch, data)
+    stub = Stub([(200, "a message")])
+    try:
+        r = run_listen(None, TOKEN, SESSION_1, url=stub.url, data=data, event=event, source=source)
+    finally:
+        stub.close()
+    assert (r.returncode, r.stderr) == (2, "a message"), r
+    assert bearers(stub) == [sent]
+
+
+@pytest.mark.usefixtures("impl")
+@pytest.mark.parametrize("grace", [1, 600])
+def test_a_session_start_with_no_key_file_presents_the_typed_token_after_a_short_wait(
+    tmp_path: Path, grace: int
+) -> None:
+    """A machine whose helper makes no key: the wait for the file ends at the grace or at 10 seconds,
+    whichever
+    is shorter, and the typed token is presented. Fails if the listener gives up, or waits the whole grace
+    (the run's own safety timeout then ends the test)."""
+    data = tmp_path / "data"
+    data.mkdir()
+    stub = Stub([(200, "a message")])
+    try:
+        r = run_listen(
+            None, TOKEN, SESSION_1, url=stub.url, data=data, event="SessionStart", source="startup",
+            grace_s=grace,
+        )  # fmt: skip
+    finally:
+        stub.close()
+    assert (r.returncode, r.stderr) == (2, "a message"), r
+    assert bearers(stub) == [TOKEN] and listen_log(data) == []
+
+
+@pytest.mark.usefixtures("impl")
+@pytest.mark.parametrize("why", list(REFUSALS))
+def test_a_refused_key_is_followed_by_the_typed_token_in_the_same_round(tmp_path: Path, why: str) -> None:
+    """A key the server refuses, however it does, leaves the typed token, presented in the same round: it
+    parks
+    (here a round that ran out, then a wake), and is never recorded as a key. Fails if the refusal ends the
+    listener, delays it, or the token is written to listener-keyok."""
+    data = tmp_path / "data"
+    put_key(data)
+    stub = Stub([REFUSALS[why], (408, TIMEOUT), REFUSALS[why], (200, "woken by the token")])
+    try:
+        r = run_listen(None, TOKEN, SESSION_1, url=stub.url, data=data)
+    finally:
+        stub.close()
+    assert (r.returncode, r.stderr) == (2, "woken by the token"), r
+    assert bearers(stub) == [KEY, TOKEN, KEY, TOKEN] and stub.again == ["0", "0", "1", "1"]
+    assert listen_log(data) == [] and not ok_file(data).exists()
+
+
+@pytest.mark.usefixtures("impl")
+@pytest.mark.parametrize("why", list(REFUSALS))
+def test_a_refused_key_and_a_refused_typed_token_give_the_tokens_notice_once(
+    tmp_path: Path, why: str
+) -> None:
+    """When nothing works, the token's answer stands, with the notice a refused token has: check the plugin
+    settings, told once. Fails if the key's refusal or the sign-in's wording takes its place, or every Stop
+    wakes the session."""
+    data = tmp_path / "data"
+    put_key(data)
+    put_ok(data, OLD)
+    results = []
+    for _ in range(2):
+        # the recorded key is tried too, for a newest key the server doesn't know
+        keys = [REFUSALS[why], (401, UNKNOWN)] if why == "unknown_key" else [REFUSALS[why]]
+        stub = Stub([*keys, (401, REFUSED)])
+        try:
+            results.append(run_listen(None, TOKEN, SESSION_1, url=stub.url, data=data))
+        finally:
+            stub.close()
+        assert bearers(stub) == ([KEY, OLD, TOKEN] if why == "unknown_key" else [KEY, TOKEN])
+    first, again = results
+    assert first.returncode == 2 and "Check the plugin settings" in first.stderr, first
+    assert "401 (unauthorized)" in first.stderr and "Authenticate" not in first.stderr, first.stderr
+    assert (again.returncode, again.stderr) == (0, ""), again
+
+
+@pytest.mark.usefixtures("impl")
+@pytest.mark.parametrize("event,source", [("SessionStart", "resume"), ("Stop", "")])
+def test_a_key_about_to_be_claimed_is_asked_again_though_the_typed_token_has_nothing(
+    tmp_path: Path, event: str, source: str
+) -> None:
+    """The newest key is unknown and the typed token's device has no such session (409 ``nothing``): the
+    signed-in connection may be about to claim the key, so the listener asks again, as a first round each
+    time, and is woken once it is claimed. Fails if that 409 ends the listener."""
+    data = tmp_path / "data"
+    put_key(data)
+    recorded = event == "Stop"  # a Stop's asks again only where there is a recorded key
+    if recorded:
+        put_ok(data, OLD)
+    keys, sent = [(401, UNKNOWN)] * (1 + recorded), [KEY] + [OLD] * recorded
+    stub = Stub([*keys, (409, NOTHING), *keys, (409, NOTHING), (200, "claimed now")])
+    try:
+        r = run_listen(None, TOKEN, SESSION_1, url=stub.url, data=data, event=event, source=source)
+    finally:
+        stub.close()
+    assert (r.returncode, r.stderr) == (2, "claimed now"), r
+    assert bearers(stub) == [*sent, TOKEN, *sent, TOKEN, KEY]
+    assert set(stub.again) == {"0"} and listen_log(data) == []
+
+
+@pytest.mark.usefixtures("impl")
+@pytest.mark.parametrize(
+    "event,source,recorded",
+    [("SessionStart", "startup", False), ("Stop", "", True), ("Stop", "", False)],
+)
+def test_a_key_never_claimed_with_nothing_for_the_typed_token_ends_with_one_log_line(
+    tmp_path: Path, event: str, source: str, recorded: bool
+) -> None:
+    """The same, with a key that is never claimed: after the grace (a Stop with no recorded key has none) the
+    listener ends quietly, with one line that says the session isn't on the typed token's device. Fails if it
+    wakes the session, never ends, or leaves no line."""
+    data = tmp_path / "data"
+    put_key(data)
+    if recorded:
+        put_ok(data, OLD)
+    stub = Stub([*[(401, UNKNOWN)] * (1 + recorded), (409, NOTHING)] * 30)
+    try:
+        # fmt: off
+        r = run_listen(None, TOKEN, SESSION_1, url=stub.url, data=data,
+                       event=event, source=source, grace_s=2)
+        # fmt: on
+    finally:
+        stub.close()
+    assert (r.returncode, r.stderr) == (0, ""), r
+    asked = bearers(stub).count(TOKEN)
+    assert asked == 1 if (event, recorded) == ("Stop", False) else 2 <= asked < 10
+    [line] = listen_log(data)
+    assert "status=409" in line and "isn't on the typed token's device" in line, line
+
+
+@pytest.mark.usefixtures("impl")
+def test_a_busy_session_ends_the_listener_though_the_key_is_unknown(tmp_path: Path) -> None:
+    """409 ``not_idle`` is an ordinary end, not a key about to be claimed. Fails if it is asked again."""
+    data = tmp_path / "data"
+    put_key(data)
+    stub = Stub([(401, UNKNOWN), (409, NOT_IDLE), (200, "never read")])
+    try:
+        # fmt: off
+        r = run_listen(None, TOKEN, SESSION_1, url=stub.url, data=data,
+                       event="SessionStart", source="resume")
+        # fmt: on
+    finally:
+        stub.close()
+    assert (r.returncode, r.stderr) == (0, ""), r
+    assert bearers(stub) == [KEY, TOKEN] and "not_idle" in listen_log(data)[-1]
+
+
+@pytest.mark.usefixtures("impl")
+def test_the_session_script_tries_the_newest_key_the_recorded_one_then_the_typed_token(
+    tmp_path: Path,
+) -> None:
+    """A report moves on only after a 401 or 403, each credential once: a refused newest key, a refused
+    recorded one, then the typed token. Anything else ends it. Fails if the token goes first, is never
+    reached, or a server's error moves it on."""
+    data = tmp_path / "data"
+    put_key(data)
+    put_ok(data, OLD)
+    for replies, sent in (
+        ([(401, UNKNOWN), (401, REVOKED), (200, "context")], [KEY, OLD, TOKEN]),
+        ([(403, WRONG), (403, WRONG), (200, "context")], [KEY, OLD, TOKEN]),
+        ([(401, REVOKED), (200, "context")], [KEY, OLD]),
+        ([(502, ""), (200, "context")], [KEY]),
+    ):
+        stub = Stub(list(replies))
+        try:
+            r = run_session(None, TOKEN, SESSION_1, "SessionStart", url=stub.url, data=data, owner=ME)
+        finally:
+            stub.close()
+        assert (r.returncode, r.stderr, bearers(stub)) == (0, "", sent), (replies, r)
+        assert r.stdout == ("context\n" if len(sent) > 1 else ""), r
+
+
+@pytest.mark.usefixtures("impl")
+def test_hooks_set_up_by_hand_read_no_key_file(tmp_path: Path) -> None:
+    """Hooks written by hand have no plugin data folder: the token is theirs, and a key file a plugin left in
+    the user's cache folder is not read, even when the token is refused, and nothing waits. Fails if a key is
+    presented."""
+    home = tmp_path / "home"
+    put_key(home / ".cache" / "switchboard")
+    stub = Stub([(401, REFUSED), (401, REFUSED)])
+    try:
+        r = run_listen(
+            None, TOKEN, SESSION_1, url=stub.url, home=home, event="SessionStart", source="startup"
+        )
+        run_session(None, TOKEN, SESSION_1, "SessionEnd", url=stub.url, home=home, owner=ME)
+    finally:
+        stub.close()
+    assert r.returncode == 2 and "Check the plugin settings" in r.stderr, r
+    assert bearers(stub) == [TOKEN, TOKEN]
