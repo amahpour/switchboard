@@ -1,5 +1,5 @@
 {
   "name": "switchboard",
-  "version": "1.40.1",
+  "version": "1.40.2",
   "description": "Connect Grok Build sessions to switchboard over HTTPS"
 }
