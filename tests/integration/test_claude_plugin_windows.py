@@ -291,8 +291,11 @@ def test_the_cmd_file_starts_the_powershell_script_and_returns_its_code(name: st
     ]
 
 
-# what holds a typed token or a listener key in the PowerShell scripts
-CREDENTIAL = re.compile(r"\$(token|typed|used|bearer|key|recorded|ok|newest)(?![A-Za-z0-9_])")
+# what holds a typed token or a listener key in the PowerShell scripts, whose names ignore case: any name that
+# starts with "token", and these whole names ($keyfile and $okName hold no key)
+CREDENTIAL = re.compile(
+    r"\$\{?(token|(typed|used|bearer|key|recorded|ok|newest)(?![A-Za-z0-9_]))", re.IGNORECASE
+)
 
 
 def code_lines(path: Path) -> list[str]:
@@ -388,7 +391,8 @@ def test_the_powershell_scripts_keep_the_token_off_every_command_line(name: str)
         "$recorded = ''",
         "if ($keyfile) { $recorded = ReadKey $okfile }",
         "if ($key) {",
-        "if ($unknown -and $recorded -and $recorded -cne $key) {",
+        "if (($unknown -or ($typed -and $answer.Status -cin '401', '403')) "
+        "-and $recorded -and $recorded -cne $key) {",
         "$second = Round $again $recorded",
         "if (($recorded -or $event -ceq 'SessionStart') -and "
         "($now - $refusedSince).TotalSeconds -lt $grace) {",
@@ -404,7 +408,10 @@ def test_the_powershell_scripts_keep_the_token_off_every_command_line(name: str)
         "$res = Post $ok",
         "$token = First $key $typed",
         "if (-not $token) { exit 0 }",
-        "function Post([string]$bearer) {",
+        "function Send([string]$bearer) {",
+        "function Post([string]$bearer) { (Send $bearer).Result }",
+        "if ($event -ceq 'SessionEnd' -and $key -and $typed -and [int]$res.StatusCode -in 401, 403) {",
+        "$left = @(if ($ok) { Send $ok }) + @(Send $typed)",
         "[void]$req.Headers.TryAddWithoutValidation('Authorization', \"Bearer $bearer\")",
         "$res = Post $token",
         "($typed -and [int]$res.StatusCode -in 401, 403))) {",

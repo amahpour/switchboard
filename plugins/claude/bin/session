@@ -84,6 +84,14 @@ post() { # the bearer $1: the status, and the answer in $reply
 }
 refused() { case $status in 401 | 403) return 0 ;; esac; return 1; }
 status=$(post "$token")
+if [ "$event" = SessionEnd ] && [ -n "$key" ] && [ -n "$typed" ] && refused; then
+  # a quit has time for one more answer, not for two: what is left goes at once, and only the device that has the
+  # session acts on it
+  { [ -z "$ok" ] || post "$ok"; } >/dev/null &
+  post "$typed" >/dev/null &
+  wait
+  exit 0
+fi
 if [ -n "$ok" ]; then
   if { [ "$status" = 401 ] && grep -q '"unknown_key"' "$reply" 2>/dev/null; } || { [ -n "$typed" ] && refused; }; then
     status=$(post "$ok")

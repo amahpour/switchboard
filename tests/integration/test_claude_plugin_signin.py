@@ -1283,7 +1283,8 @@ def test_a_typed_token_of_the_same_device_is_woken_once_by_one_message(
 ) -> None:
     """The setup of someone who only typed a token: the helper's key is claimed by that token's own
     connection, so presenting the key changes nothing they see. One message wakes the session once, with
-    nothing logged. Fails if the wake is lost, doubled or comes with a notice."""
+    nothing logged, and it was the key that the server took (it is recorded). Fails if the typed token is
+    presented first, or the wake is lost, doubled or comes with a notice."""
     data = tmp_path / "plugin-data"
     claude, token = signed_in(build, data)
     assert claude.call("join", room="#build", screen_name="claude-1")["ok"]
@@ -1295,7 +1296,7 @@ def test_a_typed_token_of_the_same_device_is_woken_once_by_one_message(
         build.call("human.say", {"room": "#build", "text": "@claude-1 just the once"})
         r = waking.result(60)
     assert r.returncode == 2 and r.stderr.count("just the once") == 1, r
-    assert listen_log(data) == []
+    assert listen_log(data) == [] and ok_file(data).read_text() == key_file(data).read_text()
 
 
 def a_wait_writes_the_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, data: Path) -> None:
@@ -1312,17 +1313,51 @@ def a_wait_writes_the_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, data:
         (tools / "sleep").chmod(0o755)
         monkeypatch.setenv("PATH", f"{tools}:{os.environ['PATH']}")
         return
+    put_first_in_the_powershell_listener(
+        tmp_path,
+        monkeypatch,
+        f"function Start-Sleep {{ [IO.File]::WriteAllText('{key_file(data)}', '{KEY}'); "
+        "Microsoft.PowerShell.Utility\\Start-Sleep -Milliseconds 100 }\n",
+    )
+
+
+def put_first_in_the_powershell_listener(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str) -> None:
+    """Run a copy of the plugin whose ``listen.ps1`` starts with ``text``: functions that stand in for the
+    commands of the same names."""
     plugin = tmp_path / "plugin"
     shutil.copytree(CLAUDE_PLUGIN, plugin)
     script = plugin / "bin" / "windows" / "listen.ps1"
     after = "$ErrorActionPreference = 'Stop'\n"
     assert script.read_text().count(after) == 1
-    wait = (
-        f"function Start-Sleep {{ [IO.File]::WriteAllText('{key_file(data)}', '{KEY}'); "
-        "Microsoft.PowerShell.Utility\\Start-Sleep -Milliseconds 100 }\n"
-    )
-    script.write_text(script.read_text().replace(after, after + wait))
+    script.write_text(script.read_text().replace(after, after + text))
     monkeypatch.setattr(test_agent_plugins, "script_run", partial(script_run, plugin=plugin))
+
+
+def a_clock_that_only_waits_move(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Stand in for the listener's clock and its one-second waits: a wait takes no time and moves the clock on
+    by a second. Returns the file with a line for each wait, so a limit is counted and never measured."""
+    waits = tmp_path / "waits"
+    waits.write_text("")
+    if CURRENT_IMPL[0] == "sh":
+        tools = tmp_path / "tools"
+        tools.mkdir()
+        for name, fake in (
+            ("sleep", f"[ \"$1\" != 1 ] || {{ echo 1 >>'{waits}'; exit 0; }}"),
+            ("date", f"[ \"$1\" != +%s ] || {{ echo $((1000 + $(wc -l <'{waits}'))); exit 0; }}"),
+        ):
+            (tools / name).write_text(f'#!/bin/sh\n{fake}\nexec {shutil.which(name)} "$@"\n')
+            (tools / name).chmod(0o755)
+        monkeypatch.setenv("PATH", f"{tools}:{os.environ['PATH']}")
+        return waits
+    put_first_in_the_powershell_listener(
+        tmp_path,
+        monkeypatch,
+        "$script:clock = [datetime]'2026-01-01'\n"
+        "function Get-Date { $script:clock }\n"
+        "function Start-Sleep([int]$Seconds) { $script:clock = $script:clock.AddSeconds($Seconds); "
+        f"[IO.File]::AppendAllText('{waits}', \"$Seconds`n\") }}\n",
+    )
+    return waits
 
 
 @pytest.mark.usefixtures("impl")
@@ -1349,15 +1384,16 @@ def test_with_a_typed_token_only_a_session_start_waits_for_the_key_file(
 
 
 @pytest.mark.usefixtures("impl")
-@pytest.mark.parametrize("grace", [1, 600])
+@pytest.mark.parametrize("grace,seconds", [(3, 3), (600, 10)])
 def test_a_session_start_with_no_key_file_presents_the_typed_token_after_a_short_wait(
-    tmp_path: Path, grace: int
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, grace: int, seconds: int
 ) -> None:
     """A machine whose helper makes no key: the wait for the file ends at the grace or at 10 seconds,
-    whichever is shorter, and the typed token is presented. Fails if the listener gives up, or waits the
-    whole grace (the run's own safety timeout then ends the test)."""
+    whichever is shorter, and the typed token is presented. Fails if the listener gives up, doesn't wait, or
+    waits any longer."""
     data = tmp_path / "data"
     data.mkdir()
+    waits = a_clock_that_only_waits_move(tmp_path, monkeypatch)
     stub = Stub([(200, "a message")])
     try:
         r = run_listen(
@@ -1368,6 +1404,59 @@ def test_a_session_start_with_no_key_file_presents_the_typed_token_after_a_short
         stub.close()
     assert (r.returncode, r.stderr) == (2, "a message"), r
     assert bearers(stub) == [TOKEN] and listen_log(data) == []
+    assert waits.read_text().split() == ["1"] * seconds
+
+
+@pytest.mark.usefixtures("impl")
+@pytest.mark.parametrize("why", list(REFUSALS))
+def test_a_refused_newest_key_is_followed_by_the_recorded_one_before_a_typed_token(
+    tmp_path: Path, why: str
+) -> None:
+    """With a token typed, any refusal of the newest key leaves the last key the server accepted, as in the
+    session script: it can still name the device the tools use, which the typed token need not. Fails if the
+    listener goes on to the token, whose device may not have the session."""
+    data = tmp_path / "data"
+    put_key(data)
+    put_ok(data, OLD)
+    stub = Stub([REFUSALS[why], (200, "woken by the recorded key")])
+    try:
+        r = run_listen(None, TOKEN, SESSION_1, url=stub.url, data=data)
+    finally:
+        stub.close()
+    assert (r.returncode, r.stderr) == (2, "woken by the recorded key"), r
+    assert bearers(stub) == [KEY, OLD]
+
+
+@pytest.mark.usefixtures("impl")
+@pytest.mark.parametrize("before", [[], [(401, UNKNOWN)]], ids=["the newest key", "the recorded key"])
+def test_a_listener_a_newer_one_replaced_presents_nothing_more(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, before: list[tuple[int, str]]
+) -> None:
+    """A newer listener starts while this one waits for a key's refusal. Another first round from this one
+    would take over the newer one's park and then be cancelled itself, which leaves the session with no
+    listener. Fails if the recorded key or the typed token is presented after that refusal."""
+    data = tmp_path / "data"
+    put_key(data)
+    put_ok(data, OLD)
+    if CURRENT_IMPL[0] == "sh":  # the watcher's kill comes too late here, as when the request is already out
+        (tmp_path / "tools").mkdir()
+        shell = tmp_path / "tools" / "sh"
+        shell.write_text(f"#!/bin/sh\ntrap '' TERM\nexec {shutil.which('sh')} \"$@\"\n")
+        shell.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{shell.parent}:{os.environ['PATH']}")
+    stub = Stub([*before, None, (200, "never read")], release_reply=(401, UNKNOWN))
+    held = len(before) + 1
+    try:
+        with ThreadPoolExecutor(1) as pool:
+            older = pool.submit(run_listen, None, TOKEN, SESSION_1, url=stub.url, data=data)
+            until(lambda: older.done() or len(stub.requests) == held, timeout=30)
+            (data / f"listening-{SESSION_1}").write_text("1")  # what a newer listener leaves: its own pid
+            stub.release.set()
+            r = older.result(60)
+    finally:
+        stub.close()
+    assert (r.returncode, r.stderr) == (0, ""), r
+    assert bearers(stub) == [KEY, OLD][:held]
 
 
 @pytest.mark.usefixtures("impl")
@@ -1401,14 +1490,12 @@ def test_a_refused_key_and_a_refused_typed_token_give_the_tokens_notice_once(
     put_ok(data, OLD)
     results = []
     for _ in range(2):
-        # the recorded key is tried too, for a newest key the server doesn't know
-        keys = [REFUSALS[why], (401, UNKNOWN)] if why == "unknown_key" else [REFUSALS[why]]
-        stub = Stub([*keys, (401, REFUSED)])
+        stub = Stub([REFUSALS[why], (401, UNKNOWN), (401, REFUSED)])
         try:
             results.append(run_listen(None, TOKEN, SESSION_1, url=stub.url, data=data))
         finally:
             stub.close()
-        assert bearers(stub) == ([KEY, OLD, TOKEN] if why == "unknown_key" else [KEY, TOKEN])
+        assert bearers(stub) == [KEY, OLD, TOKEN]
     first, again = results
     assert first.returncode == 2 and "Check the plugin settings" in first.stderr, first
     assert "401 (unauthorized)" in first.stderr and "Authenticate" not in first.stderr, first.stderr
@@ -1512,10 +1599,36 @@ def test_the_session_script_tries_the_newest_key_the_recorded_one_then_the_typed
 
 
 @pytest.mark.usefixtures("impl")
+@pytest.mark.parametrize("recorded", [False, True])
+def test_a_quit_presents_what_is_left_after_a_refused_key_at_once(tmp_path: Path, recorded: bool) -> None:
+    """Claude Code gives a quit's report about 1.5 seconds, time for two answers and not for three. After a
+    refused key the recorded key and the typed token go together: the server here answers neither until it has
+    both. Fails if one waits for the other's answer, or is not presented."""
+    data = tmp_path / "data"
+    put_key(data)
+    if recorded:
+        put_ok(data, OLD)
+    left = [OLD, TOKEN] if recorded else [TOKEN]
+    stub = Stub([(401, UNKNOWN), *[None] * len(left)])
+    try:
+        with ThreadPoolExecutor(1) as pool:
+            quitting = pool.submit(
+                run_session, None, TOKEN, SESSION_1, "SessionEnd", url=stub.url, data=data, owner=ME
+            )
+            until(lambda: quitting.done() or len(stub.requests) == 1 + len(left), timeout=30)
+            stub.release.set()
+            r = quitting.result(60)
+    finally:
+        stub.close()
+    assert (r.returncode, r.stdout, r.stderr) == (0, "", ""), r
+    assert bearers(stub)[0] == KEY and sorted(bearers(stub)[1:]) == sorted(left)
+
+
+@pytest.mark.usefixtures("impl")
 def test_hooks_set_up_by_hand_read_no_key_file(tmp_path: Path) -> None:
     """Hooks written by hand have no plugin data folder: the token is theirs, and a key file a plugin left in
-    the user's cache folder is not read, even when the token is refused, and nothing waits. Fails if a key is
-    presented."""
+    the user's cache folder is not read, even when the token is refused, and nothing waits. The same runs in
+    the plugin, with that folder as its own, do present the key. Fails if the two are treated alike."""
     home = tmp_path / "home"
     put_key(home / ".cache" / "switchboard")
     stub = Stub([(401, REFUSED), (401, REFUSED)])
@@ -1528,3 +1641,15 @@ def test_hooks_set_up_by_hand_read_no_key_file(tmp_path: Path) -> None:
         stub.close()
     assert r.returncode == 2 and "Check the plugin settings" in r.stderr, r
     assert bearers(stub) == [TOKEN, TOKEN]
+    stub = Stub([(200, "a message"), (200, "{}")])
+    try:
+        run_listen(
+            None, TOKEN, SESSION_1, url=stub.url, data=home / ".cache" / "switchboard",
+            event="SessionStart", source="startup",
+        )  # fmt: skip
+        run_session(
+            None, TOKEN, SESSION_1, "SessionEnd", url=stub.url, data=home / ".cache" / "switchboard", owner=ME
+        )
+    finally:
+        stub.close()
+    assert bearers(stub) == [KEY, KEY]

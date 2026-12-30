@@ -307,14 +307,18 @@ while (Alive) {
     $unknown = $false # whether the newest key was one the server doesn't know
     if ($key) {
         $unknown = $answer.Status -ceq '401' -and $utf8.GetString([byte[]]$answer.Body).Contains('"unknown_key"')
-        if ($unknown -and $recorded -and $recorded -cne $key) {
-            # the newest key never reached the server: the last one it accepted may still be good
+        # before each further request: a newer listener may have parked while the last one waited for its refusal, and
+        # another first round from this one would take that park over
+        if (($unknown -or ($typed -and $answer.Status -cin '401', '403')) -and $recorded -and $recorded -cne $key) {
+            if (-not (Alive)) { exit 0 }
+            # the newest key never reached the server, or is refused: the last one it accepted may still be good
             $second = Round $again $recorded
             if ($null -eq $second) { exit 0 }
             # a refusal means no key works, and the newest's refusal is the answer
             if ($second.Status -cnotin '401', '403') { $answer = $second; $key = $recorded; $used = $recorded }
         }
         if ($typed -and $answer.Status -cin '401', '403') { # no key works: the typed token, in the same round
+            if (-not (Alive)) { exit 0 }
             $used = $typed
             $answer = Round $again $used
             if ($null -eq $answer) { exit 0 }

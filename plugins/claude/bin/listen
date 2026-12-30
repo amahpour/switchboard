@@ -219,6 +219,9 @@ notice_once() {
   printf '%s\n' "$2" >&2
   exit 2
 }
+refused() { # whether the server refused the last credential
+  case $status in 401 | 403) return 0 ;; *) return 1 ;; esac
+}
 unknown_key() { # whether the server's last answer (in $body) says it doesn't know the key
   case $(cat "$body") in *'"unknown_key"'*) return 0 ;; *) return 1 ;; esac
 }
@@ -276,21 +279,29 @@ while active; do
   used=${key:-$typed} # the bearer whose answer stands
   post_round "$used"
   unknown= # whether the newest key was one the server doesn't know
+  # before each further request: a newer listener may have parked while the last one waited for its refusal, and
+  # another first round from this one would take that park over
   if [ -n "$key" ]; then
     if [ "$status" = 401 ] && unknown_key; then unknown=1; fi
-    if [ -n "$unknown" ] && [ -n "$recorded" ] && [ "$recorded" != "$key" ]; then
-      # the newest key never reached the server: the last one it accepted may still be good
+    if { [ -n "$unknown" ] || { [ -n "$typed" ] && refused; }; } &&
+      [ -n "$recorded" ] && [ "$recorded" != "$key" ]; then
+      active || exit 0
+      # the newest key never reached the server, or is refused: the last one it accepted may still be good
       keep=$(cat "$body")
+      was=$status
       post_round "$recorded"
-      case $status in
-        401 | 403) status=401; printf '%s' "$keep" >"$body" ;; # no key works: the newest's refusal is the answer
-        *) key=$recorded; used=$recorded ;;
-      esac
+      if refused; then # no key works: the newest's refusal is the answer
+        status=$was
+        printf '%s' "$keep" >"$body"
+      else
+        key=$recorded
+        used=$recorded
+      fi
     fi
-    if [ -n "$typed" ]; then
-      case $status in
-        401 | 403) used=$typed; post_round "$typed" ;; # no key works: the typed token, in the same round
-      esac
+    if [ -n "$typed" ] && refused; then # no key works: the typed token, in the same round
+      active || exit 0
+      used=$typed
+      post_round "$typed"
     fi
   fi
   # the typed token doesn't have the session, and the key that may name its device isn't claimed yet
