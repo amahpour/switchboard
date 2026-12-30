@@ -27,6 +27,9 @@ pytestmark = pytest.mark.e2e
 
 ROOM, MANY = "e2e-filters", "e2e-filters-many"
 CHATTER = WS_BACKLOG + 20  # more than the page loads, so the oldest lines are only the broker's to find
+# How long to wait for a plant of CHATTER lines: thousands of statements, each a round trip to Postgres,
+# about 2 s here on a loaded machine and over on_loop's 10 s on the nightly runner.
+PLANT_TIMEOUT_S = 60
 
 
 @pytest.fixture(scope="module")
@@ -67,11 +70,17 @@ def seed(world: UIWorld) -> dict[str, int]:
     def plant() -> None:
         store = world.broker.state.store
 
+        # one transaction: one commit for all of it, not one (and on Postgres one disk flush) a line
+        with store.sql.tx():
+            lines(store)
+
+    def lines(store: Any) -> None:
+        # each room once: a transaction caches no read, so a lookup a line would be a round trip
+        rooms = {name: store.get_room("#" + name) for name in (ROOM, MANY)}
+
         def add(room: str, key: str, name: str, kind: str, text: str, **kw: Any) -> int:
-            r = store.get_room("#" + room)
-            assert r is not None
             m = store.insert_message(
-                r.id,
+                rooms[room].id,
                 sender_name=name,
                 sender_kind=kind,
                 via={"human": "web", "agent": "mcp"}.get(kind, "meeting"),
@@ -83,14 +92,13 @@ def seed(world: UIWorld) -> dict[str, int]:
             return m.id
 
         def attach(room: str, key: str, name: str, kind: str, file: str) -> None:
-            r = store.get_room("#" + room)
-            assert r is not None
             fid = secrets.token_hex(16)
             digest = "0" * 64
             line = f"artifact: {file} | 3 | sha256:{digest} | switchboard:file/{fid}"
             mid = add(room, key, name, kind, line)
             store.file_insert(
-                file_id=fid, room_id=r.id, name=file, size=3, sha256=digest, content_type="text/plain",
+                file_id=fid, room_id=rooms[room].id, name=file, size=3, sha256=digest,
+                content_type="text/plain",
                 uploader_name=name, uploader_kind="human" if kind == "human" else "meeting", state="stored",
                 created_at=1.0, stored_at=1.0, message_id=mid,
             )  # fmt: skip
@@ -109,7 +117,7 @@ def seed(world: UIWorld) -> dict[str, int]:
         for i in range(53):
             add(MANY, f"many{i}", "claude-1", "agent", f"@alice question {i}", mentions=["alice"])
 
-    world.broker.on_loop(plant)
+    world.broker.on_loop(plant, timeout=PLANT_TIMEOUT_S)
     world._filter_ids = ids  # type: ignore[attr-defined]
     return ids
 
@@ -292,13 +300,14 @@ def test_a_live_reply_to_an_older_message_of_mine_shows_under_mentions(ui: UI) -
         store = ui.world.broker.state.store
         r = store.get_room("#" + room)
         assert r is not None
-        for i in range(CHATTER):
-            store.insert_message(
-                r.id, sender_name="codex-1", sender_kind="agent", via="mcp", text=f"chatter {i}",
-                sender_harness="codex",
-            )  # fmt: skip
+        with store.sql.tx():  # one commit, as in seed()
+            for i in range(CHATTER):
+                store.insert_message(
+                    r.id, sender_name="codex-1", sender_kind="agent", via="mcp", text=f"chatter {i}",
+                    sender_harness="codex",
+                )  # fmt: skip
 
-    ui.world.broker.on_loop(chatter)
+    ui.world.broker.on_loop(chatter, timeout=PLANT_TIMEOUT_S)
     try:
         page = ui.open(room)
         expect(page.locator("#log .line[data-id]").last).to_contain_text(f"chatter {CHATTER - 1}")

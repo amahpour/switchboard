@@ -135,8 +135,9 @@ def test_attach_and_drop_post_a_card_that_downloads(ui: UI, hosted: tuple[InProc
     )
     expect(page.locator("#held .held-name")).to_have_text("notes.txt")
     expect(page.locator("#held .held-size")).to_have_text("19 bytes")
-    page.click("#send")
-    card = page.locator("#log .md-artifact").first
+    # by this message's own row: the module's tests share #files, so it holds their cards too
+    row = _send(page)
+    card = row.locator(".md-artifact")
     expect(card).to_be_visible()
     expect(card.locator(".md-artifact-name")).to_have_text("notes.txt")
     link = card.locator("a.md-file")
@@ -163,9 +164,9 @@ def test_attach_and_drop_post_a_card_that_downloads(ui: UI, hosted: tuple[InProc
             new DragEvent('drop', {bubbles: true, cancelable: true, dataTransfer: dt}));
         }"""
     )
-    page.click("#send")
-    expect(page.locator("#log .md-artifact")).to_have_count(2)
-    expect(page.locator("#log .md-artifact").nth(1).locator(".md-artifact-name")).to_have_text("dropped.txt")
+    dropped = _send(page).locator(".md-artifact")
+    expect(dropped.locator(".md-artifact-name")).to_have_text("dropped.txt")
+    expect(row.locator(".md-artifact")).to_have_count(1)  # the drop made a message of its own
 
     page.emulate_media(color_scheme="dark")
     dark = card.evaluate("el => getComputedStyle(el).backgroundColor")
@@ -176,7 +177,9 @@ def test_attach_and_drop_post_a_card_that_downloads(ui: UI, hosted: tuple[InProc
     assert dark != light
 
     phone = open_room(ui, hosted, **PHONE)
-    expect(phone.locator("#log .md-artifact").first).to_be_visible()
+    expect(
+        phone.locator(f'#log .line[data-id="{row.get_attribute("data-id")}"] .md-artifact')
+    ).to_be_visible()
     expect(phone.locator("#attach-btn")).to_be_visible()
     expect(phone.locator("#mention-btn")).to_be_visible()  # the box is as wide as the phone (#1263)
     no_horizontal_scroll(phone)
