@@ -12012,8 +12012,6 @@
     return kind + '_' + (period === 'week' ? 'week' : 'today');
   }
 
-  // One row per agent, its rooms folded together, for the period; busiest first, and an agent with nothing in
-  // the period is left out.
   // The look of a row that folds an agent's rooms (§29.12): the one its rooms gave it, a room with none not
   // counting. Two rooms that differ leave the harness's icon, whatever a later room says.
   function foldLook(row, from) {
@@ -12023,6 +12021,8 @@
     else if (row.lookSeen !== key) { row.lookSeen = null; delete row.look; }
   }
 
+  // One row per agent, its rooms folded together, for the period; busiest first, and an agent with nothing in
+  // the period is left out.
   function usageAgentRows(data, period) {
     const byKey = new Map();
     for (const a of Array.isArray(data.agents) ? data.agents : []) {
