@@ -1064,3 +1064,23 @@ def test_an_agent_with_a_look_wears_its_colour_and_letters_with_its_harness_in_t
     assert dialogs["codex"]["clear"] == []
     assert dialogs["codex"]["names"] == "Blue Teal Green Olive Orange Red Pink Violet".split()
     assert out["plainButtons"] == 0
+
+
+def test_a_usage_row_of_several_rooms_wears_the_look_they_gave_it() -> None:
+    """#1281: a Usage row, in Agents and in Reviews, shows the look its rooms gave the agent, a room with none
+    not counting and in either order; the harness's icon when two differ, whatever a third says; and only the
+    rows of the period shown are counted. Fails if the rows drop the look or take the first room's."""
+    out = run("usage_looks")
+    teal, codex = "avatar look c-teal", "avatar h-codex"
+    today = {
+        "one": teal,
+        "agree": teal,
+        "differ": codex,
+        "with_without": teal,
+        "without_with": teal,
+        "then_agrees": codex,
+        "earlier": teal,  # the room that gave another look was not active today
+    }
+    assert out["today"] == {"agents": today, "reviews": today}
+    week = {**today, "earlier": codex}
+    assert out["week"] == {"agents": week, "reviews": week}

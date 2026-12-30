@@ -191,6 +191,9 @@ function makeWorld(rooms) {
         return [200, { boards: Array.isArray(b) ? b : b ? [b] : [] }];
       };
     }
+    if (method === 'GET' && url.indexOf('/api/usage') === 0) {
+      return function () { return [200, server.usage || { agents: [], reviews: { agents: [] }, rooms: [] }]; };
+    }
     if (method === 'GET' && url === '/api/home') {
       return function () {
         server.homeGets += 1;
@@ -871,6 +874,48 @@ const SCENARIOS = {
     click(memberButton(plain.w, 'claude-1'));
     await settle();
     out.plainButtons = findAll(plain.w.$('insp-body'), function (n) { return n.id === 'insp-look'; }).length;
+    return out;
+  },
+
+  // Usage folds an agent's rooms into one row (#1281): the look they gave it, none when two differ, counting only
+  // the rows of the period shown. Both of its lists, today and then the last 7 days.
+  async usage_looks() {
+    const w = makeWorld([{ id: 1, name: '#build', created_at: 100 }]);
+    const teal = { color: 'teal', letters: 'TL' };
+    const pink = { color: 'pink', letters: 'PK' };
+    // name -> its rows, one a room: [look, woken today]
+    const cases = { one: [[teal, true]], agree: [[teal, true], [teal, true]], differ: [[teal, true], [pink, true]],
+      with_without: [[teal, true], [null, true]], without_with: [[null, true], [teal, true]],
+      then_agrees: [[teal, true], [pink, true], [teal, true]], earlier: [[teal, true], [pink, false]] };
+    const agents = [], reviews = [];
+    for (const name of Object.keys(cases)) {
+      cases[name].forEach(function (c, i) {
+        const base = Object.assign({ name: name, harness: 'codex', host: '', room: '#r' + i }, c[0] ? { look: c[0] } : {});
+        const n = c[1] ? 1 : 0;
+        agents.push(Object.assign({ wakes_today: n, wakes_week: 1, posts_today: 0, posts_week: 0 }, base));
+        const win = { raised: n, confirmed: 0, dropped: 0 };
+        reviews.push(Object.assign({ today: win, week: { raised: 1, confirmed: 0, dropped: 0 } }, base));
+      });
+    }
+    w.server.usage = { agents: agents, reviews: { agents: reviews }, rooms: [] };
+    await boot(w);
+    click(w.$('usage-nav'));
+    await settle();
+    w.$('usage').querySelector = function () { return null; };  // the switch looks for itself, to keep the focus
+    const tiles = function (id) {
+      const list = findAll(w.$('usage'), function (n) { return n.id === id; })[0];
+      const out = {};
+      for (const li of list.children) {
+        const tile = findAll(li, function (n) { return n.classList && n.classList.contains('avatar'); })[0];
+        const name = findAll(li, function (n) { return n.classList && n.classList.contains('usage-agent-name'); })[0];
+        out[name.textContent.split(' ')[0]] = tile.className;
+      }
+      return out;
+    };
+    const out = { today: { agents: tiles('usage-agents'), reviews: tiles('usage-reviews') } };
+    click(findAll(w.$('usage'), function (n) { return n.attrs && n.attrs['data-period'] === 'week'; })[0]);
+    await settle();
+    out.week = { agents: tiles('usage-agents'), reviews: tiles('usage-reviews') };
     return out;
   },
 

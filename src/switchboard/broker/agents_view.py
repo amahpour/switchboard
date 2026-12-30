@@ -16,7 +16,7 @@ from typing import Any
 from switchboard.broker import cloud_agents
 from switchboard.delivery import rules
 from switchboard.envelope import clean, first_line
-from switchboard.models import Room, look_field
+from switchboard.models import Room, look_field, one_look
 from switchboard.store import STATUS_LINE_STALE_S
 
 STUCK_S = (
@@ -100,7 +100,7 @@ def build(state: Any, rooms: list[Room], now: float) -> dict[str, Any]:
                     if first["harness"] == cloud_agents.HARNESS
                     else {}
                 ),
-                **look_field(first["look"]),
+                **look_field(one_look(m["look"] for _, m in in_rooms)),  # its rooms, folded (§29.12)
                 "owner": owners[key],
                 "host": first["host"],
                 "state": st,

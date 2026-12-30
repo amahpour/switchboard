@@ -533,21 +533,38 @@
         if (!settings) {
           cancel.addEventListener('click', function () { dlg.close('cancel'); });
           // the look dialog's Save and clear: the request first, and a refusal is said here, with the dialog open
+          // one request at a time, and its answer acts only while this form is the one on the page: #app-dialog is
+          // shared, so after Cancel or Esc it may hold another dialog
+          let lookBusy = false;
+          const stillHere = function () { return dlg.open && form.parentNode === dlg; };
+          const lookOff = function (off) {
+            action.disabled = off;
+            if (removeBtn) removeBtn.disabled = off;
+          };
           const saveLook = async function (look) {
+            if (lookBusy) return;
             lookError.textContent = '';
             if (look && !LOOK_LETTERS.test(look.letters)) {  // said here, without a request the broker would refuse
               lookError.textContent = 'Letters: one or two of A to Z or 0 to 9.';
               return;
             }
-            action.disabled = true;
+            const had = document.activeElement;  // a button turned off loses the focus
+            lookBusy = true;
+            lookOff(true);
             try {
               await options.save(look);
+              if (!stillHere()) return;
               answer = true;
-              if (dlg.open) dlg.close('action');
+              dlg.close('action');
             } catch (e) {
-              lookError.textContent = String(e.message || e);
+              const why = String(e.message || e);
+              if (!stillHere()) { options.lost(why); return; }
+              lookBusy = false;
+              lookOff(false);
+              lookError.textContent = why;
+              const at = document.activeElement;
+              if (had && had.focus && (!at || at === document.body || at === dlg)) had.focus();
             }
-            action.disabled = false;
           };
           if (removeBtn) {
             removeBtn.type = 'button';
@@ -563,7 +580,7 @@
           });
           form.addEventListener('submit', function (ev) {
             ev.preventDefault();
-            if (options.kind === 'look') { if (!action.disabled) saveLook(lookValue()); return; }
+            if (options.kind === 'look') { saveLook(lookValue()); return; }
             if (options.kind === 'room' || options.kind === 'rename') {
               const room = validName();
               if (!room) return;
@@ -4580,22 +4597,49 @@
 
   // A look that changed on a members frame (#1281): the tiles already on the page follow, with no reload. Only for a
   // member that was here before with another look, so a new holder of a name leaves the old lines as the broker has
-  // them. The lines, pins and filtered rows keep the new value for their next drawing; the tiles on screen are
-  // repainted in place, so nothing moves under the reader.
+  // them. Every copy of the room's messages the page keeps takes the new value for its next drawing: the live
+  // lines, the pins, a filtered log's rows and the window around a search result. The tiles on screen are
+  // repainted in place, so nothing moves under the reader. Usage is redrawn from its own rows; Home asks the
+  // broker again on the same frame (scheduleHome), and a search's hits draw no tile.
   function applyLooks(r, before, now) {
     let pins = false;
     for (const m of now) {
       const old = before.find(function (x) { return x.name === m.name && (x.host || '') === (m.host || '') && x.harness === m.harness; });
       if (!old || lookKey(old) === lookKey(m)) continue;
       const filtered = state.filter && state.filter.room === r.name ? state.filter.msgs : [];
-      for (const x of r.msgs.concat(filtered, r.pins || [])) {
+      const around = state.around && state.around.room === r.name ? state.around.msgs : [];
+      for (const x of r.msgs.concat(filtered, around, r.pins || [])) {
         if (x.sender_kind !== 'agent' || x.from !== m.name || (x.host || '') !== (m.host || '') || x.harness !== m.harness) continue;
         if (m.look) x.look = m.look; else delete x.look;
       }
       pins = true;
       if (r.name === state.active) repaintTiles($('log'), m);
+      usageLooks(r, m);
     }
     if (pins && r.name === state.active) renderPins();
+  }
+
+  // The Usage page's rows of one agent in one room take its new look, and the page is drawn again if it is up.
+  function usageLooks(r, m) {
+    const data = state.usageData;
+    if (!data) return;
+    const rows = (Array.isArray(data.agents) ? data.agents : [])
+      .concat(data.reviews && Array.isArray(data.reviews.agents) ? data.reviews.agents : []);
+    for (const x of rows) {
+      if (x.room !== r.name || String(x.name).toLowerCase() !== m.name.toLowerCase() || x.harness !== m.harness
+        || (x.host || '') !== (m.host || '')) continue;
+      if (m.look) x.look = m.look; else delete x.look;
+    }
+    if (state.usage) redrawUsage();
+  }
+
+  // Draw Usage again with the keyboard left where it was: the period switch, or a room's link.
+  function redrawUsage() {
+    const root = $('usage');
+    const list = function () { return Array.from(root.querySelectorAll('button, a')); };
+    const at = list().indexOf(document.activeElement);
+    renderUsage();
+    if (at >= 0 && list()[at]) list()[at].focus();
   }
 
   function repaintTiles(node, m) {
@@ -10397,8 +10441,16 @@
       initial: current || { color: LOOK_COLORS.find(function (c) { return used.indexOf(c) < 0; }) || LOOK_COLORS[0], letters: lettersFor(m.name) },
       clearLabel: current ? 'Use the ' + harnessOf(avatarOf(m))[1] + ' icon' : null,
       save: function (look) { return look ? api('PUT', path, look) : api('DELETE', path); },
+      lost: function (why) { lookNotSaved('Look of ' + m.name + ' in ' + r.name + ' not saved: ' + why); },
       action: 'Save',
     });
+  }
+
+  // A refusal that came after its dialog was closed: a line in the log, as other actions say theirs, or a
+  // notice where no log is on screen (Home, Usage, a board).
+  function lookNotSaved(text) {
+    if ($('log').offsetParent !== null) renderLocal(text, true);
+    else openDialog({ kind: 'notice', title: 'Look not changed', body: text, action: 'Close' });
   }
 
   // The room's hands-free call settings (§52.3). Only what changed is sent, as the commands a person would type.
@@ -11962,6 +12014,15 @@
 
   // One row per agent, its rooms folded together, for the period; busiest first, and an agent with nothing in
   // the period is left out.
+  // The look of a row that folds an agent's rooms (§29.12): the one its rooms gave it, a room with none not
+  // counting. Two rooms that differ leave the harness's icon, whatever a later room says.
+  function foldLook(row, from) {
+    const key = lookKey(from);
+    if (!key) return;
+    if (row.lookSeen === undefined) { row.lookSeen = key; row.look = from.look; }
+    else if (row.lookSeen !== key) { row.lookSeen = null; delete row.look; }
+  }
+
   function usageAgentRows(data, period) {
     const byKey = new Map();
     for (const a of Array.isArray(data.agents) ? data.agents : []) {
@@ -11973,6 +12034,7 @@
         row = { name: String(a.name || ''), host: a.host || '', harness: a.harness || '', wakes: 0, posts: 0, rooms: [] };
         byKey.set(key, row);
       }
+      foldLook(row, a);
       row.wakes += wakes;
       row.posts += posts;
       if (typeof a.room === 'string' && !row.rooms.includes(a.room)) row.rooms.push(a.room);
@@ -11996,6 +12058,7 @@
         row = { name: String(a.name || ''), host: a.host || '', harness: a.harness || '', raised: 0, confirmed: 0, dropped: 0 };
         byKey.set(key, row);
       }
+      foldLook(row, a);
       row.raised += raised;
       row.confirmed += whole(w.confirmed);
       row.dropped += whole(w.dropped);

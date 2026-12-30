@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from switchboard.models import LOOK_COLORS, look_field, parse_look
+from switchboard.models import LOOK_COLORS, look_field, one_look, parse_look
 
 CSS = Path(__file__).resolve().parents[2] / "src" / "switchboard" / "web" / "static" / "style.css"
 EIGHT = ("blue", "teal", "green", "olive", "orange", "red", "pink", "violet")
@@ -91,3 +91,27 @@ def test_each_colour_has_its_class() -> None:
     css = CSS.read_text(encoding="utf-8")
     for name in EIGHT:
         assert f".c-{name} {{ --look-bg: var(--look-{name}); }}" in css
+
+
+@pytest.mark.parametrize(
+    ("rooms", "shown"),
+    [
+        ((), None),
+        ((None,), None),
+        (("teal:DL",), "teal:DL"),
+        (("teal:DL", "teal:dl"), "teal:DL"),
+        (("teal:DL", "pink:DL"), None),
+        (("teal:DL", "teal:DX"), None),
+        (("teal:DL", None), "teal:DL"),
+        ((None, "teal:DL"), "teal:DL"),
+        (("teal:DL", "pink:DL", "teal:DL"), None),
+        (("nonsense", "teal:DL"), "teal:DL"),
+    ],
+)
+def test_a_row_of_several_rooms_wears_the_look_they_gave_it(
+    rooms: tuple[str | None, ...], shown: str | None
+) -> None:
+    """A row that folds an agent's rooms (§29.12) shows the one look they gave it; a room with none doesn't
+    count, two that differ give the harness's icon whatever comes after, and a value nobody knows is no look.
+    Fails if the first or last room wins, or a room without a look hides another's."""
+    assert one_look(rooms) == shown

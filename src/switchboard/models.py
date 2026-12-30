@@ -8,6 +8,7 @@ import hashlib
 import json
 import re
 import sqlite3
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -223,6 +224,13 @@ def parse_look(value: object) -> str | None:
     if not isinstance(letters, str) or not _LOOK_LETTERS_RE.fullmatch(letters):
         return None
     return f"{colour}:{letters.upper()}"
+
+
+def one_look(stored: Iterable[object]) -> str | None:
+    """The look of a row that folds an agent's rooms (§29.12): the one those rooms gave it, a room with none
+    not counting. Two that differ give None: the harness's icon."""
+    got = {look for value in stored if (look := parse_look(value)) is not None}
+    return got.pop() if len(got) == 1 else None
 
 
 def look_field(stored: object) -> dict[str, dict[str, str]]:

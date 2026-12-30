@@ -328,6 +328,29 @@ def test_one_room_only(broker: InProcBroker) -> None:
     assert member(broker)["look"] == TEAL and "look" not in member(broker, room="docs")
 
 
+def test_homes_agent_row_folds_its_rooms_into_one_look(broker: InProcBroker) -> None:
+    """One session in two rooms is one row of Home's agents (§29.12): the look one room gave it, though the
+    other gave none, in either order; the harness's icon when the two differ. Fails if the row takes its first
+    room's look."""
+    agent = session(broker)
+    join(agent)
+    join(agent, room="#docs")
+    other = PATH.replace("/build/", "/docs/")
+
+    def row() -> Any:
+        agents = broker.web.get("/api/home").json()["agents"]
+        return next(a for a in agents if a["name"] == "planner").get("look")
+
+    for one, two in ((PATH, other), (other, PATH)):
+        assert put(broker, TEAL, one).status_code == 200
+        assert row() == TEAL
+        assert put(broker, TEAL, two).status_code == 200
+        assert row() == TEAL
+        assert put(broker, {"color": "pink", "letters": "QZ"}, two).status_code == 200
+        assert row() is None
+        assert (clear(broker, one).status_code, clear(broker, two).status_code) == (200, 200)
+
+
 def test_nothing_an_agent_is_sent_mentions_it(broker: InProcBroker) -> None:
     """No tool, join text, who(), read(), search, history or hook answer says the colour or the letters, and
     no tool sets them. Fails if the look reaches what an agent reads."""
