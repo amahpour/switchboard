@@ -10465,7 +10465,7 @@
     const used = r.members.filter(function (x) { return x.name !== m.name; }).map(function (x) { return (lookOf(x) || {}).color; });
     const path = '/api/rooms/' + encodeURIComponent(r.slug) + '/members/' + encodeURIComponent(m.name) + '/look';
     await openDialog({
-      kind: 'look', title: 'Look of ' + m.name, body: 'A colour and letters for its tile in ' + r.name + '.',
+      kind: 'look', title: 'Look of ' + m.name, body: 'A colour and letters for its tile.',
       note: 'Shown in every room this agent is in.',
       agent: m,
       initial: current || { color: LOOK_COLORS.find(function (c) { return used.indexOf(c) < 0; }) || LOOK_COLORS[0], letters: lettersFor(m.name) },
