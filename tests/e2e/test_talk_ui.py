@@ -242,6 +242,7 @@ def test_the_sheets_own_check_does_not_undo_read_aloud_off(ui: UI, lands: str) -
         wait_js(page, "() => window.__meReceived")  # the held answer is from before the save
         off.click()
         expect(on).to_be_enabled()  # the save is done
+        assert page.evaluate("() => window.__meApplied") == ("while" in lands)  # the order this case names
         page.evaluate("() => window.__releaseMe()")
         wait_js(page, "() => window.__meApplied")
         expect(off).to_have_attribute("aria-pressed", "true")
@@ -253,6 +254,57 @@ def test_the_sheets_own_check_does_not_undo_read_aloud_off(ui: UI, lands: str) -
         expect(on).to_have_attribute("aria-pressed", "false")
     finally:
         ui.world.put("/api/me/preferences", {"read_aloud": True})
+
+
+def held(page: Page, url: str) -> list[Route]:
+    """Requests to ``url`` wait in the list this returns, until a test lets one go on (``continue_()``)."""
+    out: list[Route] = []
+    page.route(url, lambda route: out.append(route))
+    return out
+
+
+def test_a_save_that_lands_in_a_reopened_settings_sheet_shows_there(ui: UI) -> None:
+    """Off is being saved when Settings is closed and opened again, and the save lands then. The open sheet
+    shows Off. Fails if the answer marks the buttons of the sheet that was closed: the new one said On."""
+    page = ui.open(None, init_script=STUB)
+    saves = held(page, "**/api/me/preferences")
+    off = page.locator("#settings-aloud-off")
+    try:
+        page.click("#me-settings")
+        page.click("#settings-tab-appearance")
+        with page.expect_request("**/api/me/preferences"):
+            off.click()
+        page.keyboard.press("Escape")
+        expect(page.locator("#app-dialog")).to_be_hidden()
+        with page.expect_response("**/api/me"):
+            page.click("#me-settings")
+        page.click("#settings-tab-appearance")
+        expect(off).to_have_attribute("aria-pressed", "false")
+        saves[0].continue_()
+        expect(off).to_have_attribute("aria-pressed", "true")
+        expect(page.locator("#settings-aloud-on")).to_have_attribute("aria-pressed", "false")
+    finally:
+        ui.world.put("/api/me/preferences", {"read_aloud": True})
+
+
+def test_a_theme_chosen_meanwhile_keeps_the_newer_read_aloud_choice(ui: UI) -> None:
+    """A theme is chosen here while Settings' own check is out, then another browser chooses Off, and the
+    check's answer says so. Both choices show. Fails if the theme's save, older than that answer, brings
+    every other setting back with it."""
+    page = ui.open(None, init_script=STUB)
+    checks = held(page, "**/api/me")
+    try:
+        with page.expect_request("**/api/me"):
+            page.click("#me-settings")
+        page.click("#settings-tab-appearance")
+        page.click("#settings-theme-dark")
+        expect(page.locator("#settings-theme-dark")).to_have_attribute("aria-pressed", "true")
+        ui.world.put("/api/me/preferences", {"read_aloud": False})
+        checks[0].continue_()
+        expect(page.locator("#settings-aloud-off")).to_have_attribute("aria-pressed", "true")
+        expect(page.locator("#settings-theme-dark")).to_have_attribute("aria-pressed", "true")
+    finally:
+        ui.world.put("/api/me/preferences", {"read_aloud": True, "theme": "system"})
 
 
 def test_settings_shows_a_read_aloud_choice_made_in_another_browser(ui: UI) -> None:

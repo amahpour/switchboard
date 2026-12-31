@@ -5790,20 +5790,27 @@
     if ((state.me || {}).can_set_icons) buildAgentIcons(panel);
   }
 
+  function readsAloud() { return ((state.me || {}).preferences || {}).read_aloud !== false; }
+
+  // The pair on the page, by id: a save or a check may land after its sheet was closed and opened again.
+  function markReadAloud() {
+    for (const [id, value] of [['settings-aloud-on', true], ['settings-aloud-off', false]]) {
+      const option = $(id);
+      if (option) option.setAttribute('aria-pressed', String(value === readsAloud()));
+    }
+  }
+
   // Whether the reply to a message they spoke is read aloud (§65.4), on every browser of theirs
   function buildReadAloud(panel) {
     const choices = el('div', 'settings-theme-options');
     choices.setAttribute('role', 'group');
     choices.setAttribute('aria-label', 'Read replies aloud');
-    const now = function () { return ((state.me || {}).preferences || {}).read_aloud !== false; };
-    const mark = function () {
-      for (const b of choices.children) b.setAttribute('aria-pressed', String((b.id === 'settings-aloud-on') === now()));
-    };
     for (const [value, label] of [[true, 'On'], [false, 'Off']]) {
       const option = btn('settings-theme-option', label);
       option.id = 'settings-aloud-' + (value ? 'on' : 'off');
+      option.setAttribute('aria-pressed', String(value === readsAloud()));
       option.addEventListener('click', async function () {
-        if (value === now()) return;
+        if (value === readsAloud()) return;
         for (const button of panel.querySelectorAll('button')) button.disabled = true;
         try {
           const result = await api('PUT', '/api/me/preferences', { read_aloud: value });
@@ -5816,13 +5823,12 @@
         } catch (e) {
           $('settings-error').textContent = String(e.message || e);
         } finally {
-          mark();
+          markReadAloud();
           for (const button of panel.querySelectorAll('button')) button.disabled = false;
         }
       });
       choices.append(option);
     }
-    mark();
     panel.append(el('span', 'settings-label', 'Read replies aloud'), choices,
       el('p', 'fine', 'After you send a message you spoke with Talk, the reply is read to you.'));
   }
@@ -7467,7 +7473,7 @@
     const rulesAtOpen = (((state.me || {}).preferences || {}).room_rules || '');
     const budgetAtOpen = ((state.me || {}).preferences || {}).budget_per_hour;
     const hopsAtOpen = ((state.me || {}).preferences || {}).hop_limit;
-    const aloudAtOpen = ((state.me || {}).preferences || {}).read_aloud !== false;
+    const aloudAtOpen = readsAloud();
     if (phone()) setNav(false);
     openDialog({ kind: 'settings', title: 'Settings', group: group, build: buildSettings }).then(function () {
       // a new agent token is shown on this sheet only: closed, it's gone from the page too
@@ -7484,7 +7490,7 @@
       }
       // A selection made while GET was in flight is newer than its response.
       if ((((state.me || {}).preferences || {}).theme || 'system') !== themeAtOpen) {
-        me.preferences = state.me.preferences;
+        me.preferences.theme = state.me.preferences.theme;
       } else if (me.preferences.theme !== themeAtOpen) {
         document.documentElement.dataset.theme = me.preferences.theme;
         if (whiteboard) whiteboard.theme();
@@ -7523,14 +7529,7 @@
         const input = $('settings-hops');
         if (input && input.value === numStr(hopsAtOpen)) input.value = numStr(me.preferences.hop_limit);
       }
-      if ((((state.me || {}).preferences || {}).read_aloud !== false) !== aloudAtOpen) {
-        me.preferences.read_aloud = state.me.preferences.read_aloud;
-      } else if ((me.preferences.read_aloud !== false) !== aloudAtOpen) {
-        for (const [id, on] of [['settings-aloud-on', !aloudAtOpen], ['settings-aloud-off', aloudAtOpen]]) {
-          const button = $(id);
-          if (button) button.setAttribute('aria-pressed', String(on));
-        }
-      }
+      if (readsAloud() !== aloudAtOpen) me.preferences.read_aloud = readsAloud();
       if ($('settings-budget')) {
         $('settings-budget-source').textContent =
           wakeSourceText($('settings-budget').value, me.wake_defaults.budget_per_hour, '/hour');
@@ -7538,6 +7537,7 @@
           wakeSourceText($('settings-hops').value, me.wake_defaults.hop_limit, '');
       }
       state.me = me;
+      markReadAloud();
       renderSettingsAccount();
     }, function () {});
     // openDialog starts on the next microtask, after the preceding modal closed.
