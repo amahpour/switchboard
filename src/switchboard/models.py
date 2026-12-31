@@ -204,8 +204,8 @@ class Room:
 
 
 # An agent's look (#1281, DESIGN.md §29.12): a colour from this fixed list and one or two letters, which an
-# admin gives one agent in one room. Stored as ``<colour>:<letters>``; the CHECK on ``memberships.look``
-# holds only that shape, so another colour here is never a migration.
+# admin gives one agent, in every room it is in. Stored as ``<colour>:<letters>``; the CHECK on
+# ``memberships.look`` holds only that shape, so another colour here is never a migration.
 LOOK_COLORS = ("blue", "teal", "green", "olive", "orange", "red", "pink", "violet")
 _LOOK_LETTERS_RE = re.compile(r"[A-Za-z0-9]{1,2}")
 
@@ -227,8 +227,9 @@ def parse_look(value: object) -> str | None:
 
 
 def one_look(stored: Iterable[object]) -> str | None:
-    """The look of a row that folds an agent's rooms (§29.12): the one those rooms gave it, a room with none
-    not counting. Two that differ give None: the harness's icon."""
+    """The look of a row that folds one session's rooms (§29.12), where it may use another name, so be another
+    agent, in each: the one they give it, a room with none not counting. Two that differ give None: the
+    harness's icon."""
     got = {look for value in stored if (look := parse_look(value)) is not None}
     return got.pop() if len(got) == 1 else None
 

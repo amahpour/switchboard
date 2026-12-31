@@ -827,9 +827,11 @@ class RoomService:
         return self.message_frames(msgs)
 
     def set_look(self, room: Room, name: str, look: str | None, by: str) -> None:
-        """Give the agent ``name`` in ``room`` its colour and letters, or take them away (#1281, §29.12).
-        An admin's act, which the route checked; ``look`` is ``parse_look``'s answer. Setting what it has
-        already writes no event and sends no frame."""
+        """Give the agent ``name``, found in ``room``, its colour and letters, or take them away (#1281,
+        §29.12): in every room, since a look is its name, harness and device's. An admin's act, which the
+        route checked; ``look`` is ``parse_look``'s answer. One event, in ``room``; a members frame to every
+        room the agent is in now, which only that room's own viewers get. Setting what it has already writes
+        no event and sends no frame."""
         m = self.store.active_membership_by_name(room.id, name.lower())
         p = self.store.get_participant(m.participant_id) if m is not None else None
         if m is None or p is None:
@@ -837,7 +839,7 @@ class RoomService:
         if m.look == look:
             return
         with self.store.tx():
-            self.store.set_look(room.id, m.screen_name, p.harness, p.host, look)
+            self.store.set_look(m.screen_name, p.harness, p.host, look)
             self.store.add_event(
                 "look",
                 room_id=room.id,
@@ -845,7 +847,8 @@ class RoomService:
                 participant_id=p.id,
                 data={"by": by, "agent": m.screen_name, "old": m.look, "new": look},
             )
-        self.hub.members_changed(room.name)
+        for name_of_room in self.store.agent_rooms(m.screen_name, p.harness, p.host):
+            self.hub.members_changed(name_of_room)
 
     def members(self, name: str) -> list[dict[str, Any]]:
         room = self.room(name)

@@ -1066,21 +1066,29 @@ def test_an_agent_with_a_look_wears_its_colour_and_letters_with_its_harness_in_t
     assert out["plainButtons"] == 0
 
 
-def test_a_usage_row_of_several_rooms_wears_the_look_they_gave_it() -> None:
-    """#1281: a Usage row, in Agents and in Reviews, shows the look its rooms gave the agent, a room with none
-    not counting and in either order; the harness's icon when two differ, whatever a third says; and only the
-    rows of the period shown are counted. Fails if the rows drop the look or take the first room's."""
+def test_a_changed_look_reaches_rooms_the_frame_is_not_for() -> None:
+    """#1281: a look is the agent's in every room. A members frame of #ops, where it is, repaints its old line
+    in #build, on screen, which it has left, and #docs, not on screen, draws with it too; cleared, both lose
+    it. The same name on another device keeps the harness's tile. An agent first seen in #ops with its look
+    already set, or already cleared, changes them too. Fails if only that room changes, or only a member
+    seen before counts."""
+    out = run("agent_look_rooms")
+    plain, teal = "avatar h-claude", "avatar look c-teal"
+    assert out["before"] == [plain, plain]
+    assert out["shown"] == out["notShown"] == [teal, plain]
+    assert out["cleared"] == out["clearedOther"] == [plain, plain]
+    assert out["firstSeen"] == out["firstSeenOther"] == ["avatar look c-pink", plain]
+    assert out["firstSeenCleared"] == out["firstSeenClearedOther"] == [plain, plain]
+
+
+def test_a_usage_row_of_several_rooms_wears_its_agents_look() -> None:
+    """#1281: a Usage row, in Agents and in Reviews, is one name, harness and device and wears that agent's
+    look; a members frame of any room changes it, though none of the row's rooms sent it, and not the same
+    name's row on another device. Fails if the rows drop the look or a change waits for the row's own room."""
     out = run("usage_looks")
-    teal, codex = "avatar look c-teal", "avatar h-codex"
-    today = {
-        "one": teal,
-        "agree": teal,
-        "differ": codex,
-        "with_without": teal,
-        "without_with": teal,
-        "then_agrees": codex,
-        "earlier": teal,  # the room that gave another look was not active today
-    }
-    assert out["today"] == {"agents": today, "reviews": today}
-    week = {**today, "earlier": codex}
-    assert out["week"] == {"agents": week, "reviews": week}
+
+    def rows(cls: str) -> list[str]:
+        return sorted([f"planner {cls}", "planner@desk avatar h-codex", "scribe avatar h-codex"])
+
+    assert out["first"] == {"agents": rows("avatar look c-teal"), "reviews": rows("avatar look c-teal")}
+    assert out["changed"] == {"agents": rows("avatar look c-pink"), "reviews": rows("avatar look c-pink")}

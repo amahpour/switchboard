@@ -58,33 +58,28 @@ def counts_on(store: Store, rooms: Sequence[Room], offset_raw: str | None) -> di
         "week": store.usage_span(ids, since=w0, until=w1),
     }
     boards, items, events = store.usage_reviews(ids, since=week, until=now)
-    agents = store.usage_agents(ids)
+    agents, looks = store.usage_agents(ids)
     page["reviews"] = review_stats.shape(
         rooms,
         boards,
         [item for _, item in items],
         {item.id: board for board, item in items},
         events,
-        {key: (harness, host) for key, (harness, host, _) in agents.items()},
+        agents,
         now=now,
         today_start=today,
         week_start=week,
     )
     _avatars(store, rooms, page)
-    _looks(rooms, page, agents)
+    _looks(page, looks)
     return page
 
 
-def _looks(
-    rooms: Sequence[Room], page: dict[str, Any], agents: dict[tuple[int, str], tuple[str, str, str | None]]
-) -> None:
-    """An agent's look on its rows, the agents' and the reviewers' (#1281, §29.12): its newest membership's
-    in that room, on a row of the same harness (and device, where the row says one)."""
-    by_name = {r.name: r.id for r in rooms if isinstance(r, Room)}
+def _looks(page: dict[str, Any], looks: dict[tuple[str, str, str], str]) -> None:
+    """An agent's look on its rows, the agents' and the reviewers' (#1281, §29.12): it is its name, harness
+    and device's, so it is the same on every room's row, a room it was never looked at in included."""
     for row in [*page["agents"], *page["reviews"]["agents"]]:
-        got = agents.get((by_name.get(row["room"], -1), str(row["name"]).casefold()))
-        if got and row["harness"] == got[0] and row.get("host", got[1]) == got[1]:
-            row.update(look_field(got[2]))
+        row.update(look_field(looks.get((str(row["name"]).casefold(), row["harness"], row["host"]))))
 
 
 def _avatars(store: Store, rooms: Sequence[Room], page: dict[str, Any]) -> None:

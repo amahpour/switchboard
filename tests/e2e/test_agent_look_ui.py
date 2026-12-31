@@ -159,8 +159,9 @@ def test_an_admin_sets_it_by_keyboard_a_second_page_follows_and_clearing_brings_
 
 def test_the_dialog_fits_a_phone_at_the_larger_text_size(ui: UI, world: UIWorld) -> None:
     """At 390 px and Larger the dialog is inside the window with Save and Cancel in view, nothing scrolls
-    sideways, and each colour and button is at least 44 px. Fails if the eight swatches don't wrap, or a
-    target shrinks on touch."""
+    sideways, and each colour and button is at least 44 px. The line that says the look is for every room is
+    whole, in the window, and in the dialog's accessible description. Fails if the eight swatches don't wrap,
+    a target shrinks on touch, or the line is missing, cut or not read with the dialog."""
     room = "look-phone"
     a_room(world, room)
     world.put("/api/me/preferences", {"text_size": "larger"})
@@ -171,6 +172,11 @@ def test_the_dialog_fits_a_phone_at_the_larger_text_size(ui: UI, world: UIWorld)
     open_details(page, "dispatch-linux", phone=True)
     page.click("#insp-look")
     expect(page.locator("#app-dialog-look-letters")).to_be_visible()
+    note = page.locator("#app-dialog-note")
+    expect(note).to_have_text("Shown in every room this agent is in.")
+    expect(note).to_be_in_viewport(ratio=1)
+    said = re.compile("Shown in every room this agent is in")
+    expect(page.locator("#app-dialog")).to_have_accessible_description(said)
     wait_js(
         page,
         """() => {
@@ -186,6 +192,73 @@ def test_the_dialog_fits_a_phone_at_the_larger_text_size(ui: UI, world: UIWorld)
             && buttons.every(inside) && f.scrollWidth <= f.clientWidth;
         }""",
     )
+
+
+def test_a_look_set_in_one_room_changes_the_tiles_of_another_live(ui: UI, world: UIWorld) -> None:
+    """#1281: a look is the agent's in every room. A page reading room A, scrolled to the top with the
+    composer focused, gets a look an admin sets in room B's dialog: its lines, reply preview, Members,
+    pins and Inspector change, nothing scrolls and the focus stays. A page on a room the agent has left, and
+    Home, change too. Cleared in B, A loses it. Fails if only the room it was set in changes."""
+    name, a, b, left = "wanderer", "look-two-a", "look-two-b", "look-two-left"
+    for room in (a, b, left):
+        world.create_room(room)
+        world.add_agents(f"#{room}", (name,))
+    first = world.agent_say(f"#{a}", name, "Report 0: the build is green.")
+    for n in range(1, 30):
+        world.agent_say(f"#{a}", name, f"Report {n}: the build is green.")
+    world.agent_say(f"#{a}", name, "As I said at the start.", reply_to=first)
+    world.agent_say(f"#{b}", name, "Report from the second room.")
+    world.agent_say(f"#{left}", name, "Report before I left.")
+    world.command(a, f"/pin {first}")
+    for room in (a, b, left):
+        world.set_member_harness(f"#{room}", name, "codex")
+    world.command(left, f"/remove {name}")
+
+    here = ui.open(a)
+    gone = ui.open(left)
+    home = ui.open(a)
+    home.click("#home-nav")
+    home_tile = home.locator("#home li", has_text=name).locator(".avatar:not(.look-badge)").first
+    expect(home_tile).to_have_class(re.compile(r"\bh-codex\b"))
+    open_details(here, name)
+    member, _ = tiles(here, name)
+    lines = here.locator(f'#log .line.k-chat[data-from^="{name}"] > .avatar')
+    preview = here.locator("#log .reply-to .avatar")
+    inspector = here.locator("#insp-body .avatar.lg").first
+    left_line = gone.locator(f'#log .line.k-chat[data-from^="{name}"] > .avatar')
+    expect(here.locator(f'#log .line.k-chat[data-from^="{name}"]')).to_have_count(31)
+    expect(lines.first).to_have_class("avatar h-codex")
+    expect(left_line).to_have_class("avatar h-codex")
+    here.locator("#log").hover()
+    here.evaluate("document.getElementById('log').scrollTop = 0")
+    wait_js(here, "() => document.getElementById('log').scrollTop === 0")
+    here.locator("#input").focus()
+
+    there = ui.open(b)
+    open_look(there, name)
+    there.get_by_role("radio", name="Teal").check()
+    there.locator("#app-dialog-look-letters").fill("WD")
+    there.locator("#app-dialog-look-letters").press("Enter")
+    expect(there.locator("#app-dialog")).to_be_hidden()
+
+    for tile in (member, lines.first, lines.last, inspector, left_line):
+        expect(tile).to_have_class(re.compile(r"\blook c-teal\b"))
+    expect(preview).to_have_class("avatar look c-teal mini")
+    expect(home_tile).to_have_class(re.compile(r"\blook c-teal\b"))
+    here.click("#pins-toggle")
+    expect(here.locator("#pins-list .avatar")).to_have_class("avatar look c-teal mini")
+    here.click("#pins-toggle")
+    here.locator("#input").focus()
+    wait_js(here, "() => document.getElementById('log').scrollTop === 0")
+
+    assert world.web is not None
+    path = f"/api/rooms/{b}/members/{name}/look"
+    assert world.web.delete(path, headers=world.broker.write_headers()).status_code == 200
+    for tile in (member, lines.first, inspector, left_line):
+        expect(tile).to_have_class(re.compile(r"\bh-codex\b"))
+    expect(preview).to_have_class("avatar h-codex mini")
+    expect(here.locator("#input")).to_be_focused()
+    wait_js(here, "() => document.getElementById('log').scrollTop === 0")
 
 
 # ------------------------------------------------------------------ the letters stay clear (F1)
@@ -408,13 +481,10 @@ def test_one_request_at_a_time_and_the_focus_comes_back(ui: UI, world: UIWorld, 
 
 
 # ------------------------------------------------------------------ Usage, and a search result (F5, F6, F9)
-def test_usage_wears_the_look_its_rooms_gave_in_both_lists_and_follows_a_change(
-    ui: UI, world: UIWorld
-) -> None:
-    """Usage folds one agent's rooms into one row, in Agents and in Reviews. The row wears the look those
-    rooms gave it, a room with none not counting; two rooms that differ give the harness's icon; and a look
-    changed while the page is open shows at once. Fails if the rows drop the look, take the first room's, or
-    wait for the next visit."""
+def test_usage_wears_the_agents_look_in_both_lists_and_follows_a_change(ui: UI, world: UIWorld) -> None:
+    """Usage folds one agent's rooms into one row, in Agents and in Reviews. The row wears the agent's look,
+    set through either room, and a change made while the page is open shows at once. Fails if the rows drop
+    the look, keep one room's, or wait for the next visit."""
     name = "usage-twin"
     rooms = ("look-usage-a", "look-usage-b")
     for room in rooms:
@@ -438,11 +508,12 @@ def test_usage_wears_the_look_its_rooms_gave_in_both_lists_and_follows_a_change(
         for tile in tiles_on_usage:
             expect(tile).to_have_class(cls)
 
-    wear("avatar look c-teal")  # one room has it, the other none
-    world.put(b, {"color": "teal", "letters": "UT"})
-    wear("avatar look c-teal")  # two that agree
-    world.put(b, {"color": "pink", "letters": "UT"})
-    wear("avatar h-codex")  # two that differ
+    wear("avatar look c-teal")
+    world.put(b, {"color": "pink", "letters": "UT"})  # through the other room: the one look changes
+    wear("avatar look c-pink")
+    assert world.web is not None
+    assert world.web.delete(a, headers=world.broker.write_headers()).status_code == 200
+    wear("avatar h-codex")
     world.put(b, {"color": "teal", "letters": "UT"})
     wear("avatar look c-teal")
     page.reload()

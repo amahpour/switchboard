@@ -100,7 +100,9 @@ def build(state: Any, rooms: list[Room], now: float) -> dict[str, Any]:
                     if first["harness"] == cloud_agents.HARNESS
                     else {}
                 ),
-                **look_field(one_look(m["look"] for _, m in in_rooms)),  # its rooms, folded (§29.12)
+                # folded, because this row is one session: it may go by another name in another room, which by
+                # the look's rule (name, harness, device) is another agent with a look of its own (§29.12)
+                **look_field(one_look(m["look"] for _, m in in_rooms)),
                 "owner": owners[key],
                 "host": first["host"],
                 "state": st,

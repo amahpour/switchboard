@@ -1,6 +1,7 @@
 """An agent's colour and letters over the web API (#1281, DESIGN.md §29.12): an admin sets, changes and
-clears them for one agent in one room; every place the page is sent the agent carries ``look``; a restart
-keeps it and a new holder of the name has none; and nothing an agent is sent mentions it.
+clears them for one agent (its name, harness and device) through any room it is in, and every room has them;
+every place the page is sent the agent carries ``look``; a restart keeps it and another agent has none; and
+nothing an agent is sent mentions it.
 
 The agents are Codex sessions over HTTPS (``test_agents_http``), and the hosted broker's people are
 ``test_people``'s."""
@@ -15,17 +16,21 @@ from typing import Any
 import httpx
 import pytest
 from conftest import InProcBroker, cookie_of, ws_connect
-from test_agents_http import THREAD_A, THREAD_B, Codex, make_token
+from test_agents_http import HOSTED, THREAD_A, THREAD_B, Codex, make_token
+from test_agents_http_claude import Claude
 from test_people import join_as_bob, set_up
+from test_public_url import ws as public_ws
 
-from switchboard.broker import usage
 from switchboard.config import Config
+from switchboard.models import session_key as make_session_key
 
 pytest_plugins = ("test_people",)  # makes its hosted fixture available to this module
 
 FAST = Config(human_name="alice").with_delivery(quiet_s=0.0, max_hold_s=0.0, rate_limit_s=0)
 CODE = re.compile(r"\byk:j[0-9a-f]{16}\b")
 TEAL = {"color": "teal", "letters": "QZ"}
+PINK = {"color": "pink", "letters": "P"}
+THREAD_C = "33333333-3333-4333-8333-333333333333"  # a third Codex thread: one on another device
 PATH = "/api/rooms/build/members/planner/look"
 
 
@@ -33,7 +38,7 @@ PATH = "/api/rooms/build/members/planner/look"
 def broker(tmp_home) -> Iterator[InProcBroker]:
     b = InProcBroker(tmp_home, FAST).start()
     web = b.web_client()
-    for room in ("#build", "#docs"):
+    for room in ("#build", "#docs", "#ops", "#qa", "#web"):
         assert web.post("/api/rooms", json={"name": room}, headers=b.write_headers()).status_code == 200
     b.web = web
     b.token = make_token(b, "laptop")
@@ -45,8 +50,8 @@ def broker(tmp_home) -> Iterator[InProcBroker]:
     b.stop()
 
 
-def session(b: InProcBroker) -> Codex:
-    c = Codex(b, b.token)
+def session(b: InProcBroker, token: str | None = None) -> Codex:
+    c = Codex(b, token or b.token)
     assert c.start().status_code == 200
     b.agents.append(c)
     return c
@@ -270,12 +275,13 @@ def test_a_finished_turn_card_and_a_reviewer_row_carry_the_look(broker: InProcBr
     assert [c["who"] for c in turns()] == ["planner"] and "look" not in turns()[0]
     assert put(broker, TEAL).status_code == 200
     assert turns()[0]["look"] == TEAL
-    # the review figures' rows are keyed by room and name, with no host
-    room = broker.on_loop(broker.state.store.get_room, "#build")
-    page = {"agents": [], "reviews": {"agents": [{"room": "#build", "name": "planner", "harness": "codex"}]}}
-    agents = broker.on_loop(broker.state.store.usage_agents, [room.id])
-    usage._looks([room], page, agents)
-    assert page["reviews"]["agents"][0]["look"] == TEAL
+    # a review board in a room the look was not set through: the reviewer's row there
+    join(agent, room="#docs")
+    board = dict(room="#docs", action="open", url="https://example.com/shop/pull/7", head="4f2c9e1a7b30")
+    assert agent.call("review", THREAD_A, **board)["ok"]
+    assert agent.call("review", THREAD_A, room="#docs", action="raise", title="Discount after tax")["ok"]
+    rows = broker.web.get("/api/usage").json()["reviews"]["agents"]
+    assert [(r["room"], r["name"], r.get("look")) for r in rows] == [("#docs", "planner", TEAL)]
 
 
 def test_a_restart_keeps_the_look_and_a_new_holder_of_the_name_has_none(broker: InProcBroker) -> None:
@@ -318,35 +324,190 @@ def test_the_same_session_back_keeps_it_and_another_name_has_none(broker: InProc
     assert "look" not in member(broker, "planner-3")
 
 
-def test_one_room_only(broker: InProcBroker) -> None:
-    """A look is one agent's in one room: the same session in another room has none. Fails if the update
-    reaches across rooms."""
+def seen_in(b: InProcBroker, room: str) -> dict[str, list[Any]]:
+    """Every look ``planner`` is sent with for the room ``room``, surface by surface."""
+    get = lambda path, **params: b.web.get(path, params=params or None).json()  # noqa: E731
+    lines = [m for m in get(f"/api/rooms/{room}/messages")["messages"] if m["from"] == "planner"]
+    home = get("/api/home")
+    mine = ("name", "agent", "from", "who")
+
+    def of_planner(rows: list[dict[str, Any]]) -> list[Any]:
+        here = [r for r in rows if r.get("room") == f"#{room}"]
+        return [r.get("look") for r in here if any(r.get(k) == "planner" for k in mine)]
+
+    return {
+        "member": [member(b, room=room).get("look")],
+        "lines": [m.get("look") for m in lines if m["kind"] == "chat"],
+        "pins": [p.get("look") for r in get("/api/rooms")["rooms"] if r["name"] == f"#{room}"
+                 for p in r["pins"]],
+        "home cards": of_planner(home["waiting"] + home["done"] + home["live"]),
+        "home agents": [a.get("look") for a in home["agents"] if a["name"] == "planner"],
+        "usage": of_planner(get("/api/usage")["agents"]),
+        "search": [h.get("look") for h in get("/api/search", q="parser")["hits"]
+                   if h["room"] == f"#{room}" and h["from"] == "planner"],
+    }  # fmt: skip
+
+
+def test_set_in_one_room_shows_in_every_room_and_cleared_in_another_is_gone_in_the_first(
+    broker: InProcBroker,
+) -> None:
+    """One agent in #build and #docs, with lines from before the change in both, one of them pinned in #docs,
+    and lines it left behind in #ops. Set through #build: #docs has it on the member, the lines from before
+    and after, its pin, Home, Usage and search, and so do the lines in the room it left. Cleared through
+    #docs: gone in #build. Fails if the look stays in the room it was set in."""
     agent = session(broker)
-    join(agent)
+    for room in ("#build", "#docs", "#ops"):
+        join(agent, room=room)
+        say(agent, f"@alice is the parser in {room} right?", room=room)
+    assert agent.call("hook", THREAD_A, event="UserPromptSubmit", session_id=THREAD_A) is not None
+    assert agent.call("leave", THREAD_A, room="#ops")["ok"]
+    first = next(
+        m
+        for m in broker.web.get("/api/rooms/docs/messages").json()["messages"]
+        if m["from"] == "planner" and m["kind"] == "chat"
+    )
+    assert broker.web.post(
+        "/api/rooms/docs/command", json={"text": f"/pin {first['id']}"}, headers=broker.write_headers()
+    ).is_success
+
+    before = seen_in(broker, "docs")
+    assert all(before[k] for k in before), before  # every surface has something to carry it
+    assert all(look is None for got in before.values() for look in got), before
+    assert put(broker, TEAL).status_code == 200
+    say(agent, "the parser again, after", room="#docs")
+    after = seen_in(broker, "docs")
+    assert len(after["lines"]) == 2
+    assert all(after[k] and set(map(json.dumps, after[k])) == {json.dumps(TEAL)} for k in after), after
+    left = broker.web.get("/api/rooms/ops/messages").json()["messages"]
+    assert [m.get("look") for m in left if m["from"] == "planner" and m["kind"] == "chat"] == [TEAL]
+
+    assert clear(broker, PATH.replace("/build/", "/docs/")).status_code == 200
+    for room in ("build", "docs"):
+        gone = seen_in(broker, room)
+        assert all(look is None for got in gone.values() for look in got), (room, gone)
+
+
+def test_a_new_session_of_the_same_agent_has_it_and_another_agent_has_none(broker: InProcBroker) -> None:
+    """The same name, harness and device is the same agent: a session never seen before has the look at its
+    first join of another room. The name on another device, on another harness, or another name, is another
+    agent and has none. Fails if the join copies by room or session, or by the name alone."""
+    join(session(broker))
+    assert put(broker, TEAL).status_code == 200
+    join(session(broker), THREAD_B, room="#docs")
+    assert member(broker, room="docs")["look"] == TEAL
+    join(session(broker, make_token(broker, "desktop")), THREAD_C, room="#ops")
+    assert "look" not in member(broker, room="ops")
+    claude = Claude(broker, broker.token, "11111111-2222-4333-8444-555555555555")
+    broker.agents.append(claude)
+    assert claude.call("join", room="#qa", screen_name="planner")["ok"]
+    assert (member(broker, room="qa")["harness"], member(broker, room="qa").get("look")) == ("claude", None)
+    join(session(broker), THREAD_B, "scribe", room="#web")
+    assert "look" not in member(broker, "scribe", room="web")
+
+
+def test_a_cleared_look_comes_back_from_no_old_membership(broker: InProcBroker) -> None:
+    """Set while the agent is in two rooms, then it leaves one and the look is cleared. Joining again, that
+    room or a new one, and a restart with the resume code, give none. Fails if the clear skips ended
+    memberships, so that a later join copies an old row's."""
+    agent = session(broker)
+    code = CODE.search(join(agent)).group(0)
     join(agent, room="#docs")
     assert put(broker, TEAL).status_code == 200
-    assert member(broker)["look"] == TEAL and "look" not in member(broker, room="docs")
+    assert agent.call("leave", THREAD_A, room="#docs")["ok"]
+    assert clear(broker).status_code == 200
+    join(agent, room="#docs")
+    join(agent, room="#ops")
+    for room in ("docs", "ops"):
+        assert "look" not in member(broker, room=room), room
+    assert agent.call("leave", THREAD_A, room="#build")["ok"]
+    new = session(broker)
+    join(new, THREAD_B, resume=code)
+    assert "look" not in member(broker)
 
 
-def test_homes_agent_row_folds_its_rooms_into_one_look(broker: InProcBroker) -> None:
-    """One session in two rooms is one row of Home's agents (§29.12): the look one room gave it, though the
-    other gave none, in either order; the harness's icon when the two differ. Fails if the row takes its first
-    room's look."""
+def test_a_restart_or_a_new_session_carries_a_look_set_before_it(broker: InProcBroker) -> None:
+    """The look outlives every membership's end: all left, a new session of the same agent joins a room it was
+    never in and has it. Fails if only an active membership is copied from."""
     agent = session(broker)
     join(agent)
-    join(agent, room="#docs")
-    other = PATH.replace("/build/", "/docs/")
+    assert put(broker, TEAL).status_code == 200
+    assert agent.call("leave", THREAD_A, room="#build")["ok"]
+    join(session(broker), THREAD_B, room="#web")
+    assert member(broker, room="web")["look"] == TEAL
+
+
+def test_one_event_and_a_frame_to_each_room_the_agent_is_in_now(broker: InProcBroker) -> None:
+    """In #build and #docs, gone from #ops, and another agent in #qa: a change made through #docs is one event
+    there and a members frame to #build and #docs only; the same again is neither. Fails if a room misses the
+    change, a room without the agent is told, or each room logs its own event."""
+    agent = session(broker)
+    for room in ("#build", "#docs", "#ops"):
+        join(agent, room=room)
+    assert agent.call("leave", THREAD_A, room="#ops")["ok"]
+    join(session(broker), THREAD_B, "helper", room="#qa")
+    docs = PATH.replace("/build/", "/docs/")
+    frames = frames_sent(broker)
+    assert put(broker, TEAL, docs).status_code == 200
+    assert sorted(frames) == ["#build", "#docs"]
+    logged = broker.on_loop(lambda: broker.state.store.recent_events(kinds=["look"], limit=50))
+    there = broker.on_loop(broker.state.store.get_room, "#docs")
+    assert [(e.room_id, e.data["new"]) for e in logged] == [(there.id, "teal:QZ")]
+    frames.clear()
+    assert put(broker, TEAL).status_code == 200  # through the other room: already set
+    assert put(broker, TEAL, docs).status_code == 200
+    assert frames == [] and len(events(broker)) == 1
+
+
+def test_the_store_matches_a_name_without_case_and_usage_keeps_an_earlier_holders_look(
+    broker: InProcBroker,
+) -> None:
+    """Names compare without case in the set, the rooms and the join's copy, on both engines. Where another
+    harness's session holds the name in a room later, Usage still knows the earlier agent's look. Fails if a
+    stored capital is missed, or the newest holder of a name hides an earlier one's look."""
+
+    def work() -> None:
+        store = broker.state.store
+        room, docs = store.get_room("#build"), store.get_room("#docs")
+
+        def joined(harness: str, sid: str, name: str, room_id: int) -> Any:
+            key = make_session_key(harness, "laptop", sid)
+            p = store.upsert_participant(harness, key, session_id=sid, host="laptop")
+            return store.create_membership(room_id, p.id, name)
+
+        first = joined("codex", "one", "Planner", room.id)
+        store.set_look("planner", "codex", "laptop", "teal:QZ")
+        assert store.get_membership(first.id).look == "teal:QZ"
+        assert store.agent_rooms("PLANNER", "codex", "laptop") == ["#build"]
+        assert joined("codex", "two", "planner", docs.id).look == "teal:QZ"
+        store.end_membership(first.id, "left")
+        assert joined("claude", "three", "planner", room.id).look is None
+        who, looks = store.usage_agents([room.id])
+        assert who[(room.id, "planner")] == ("claude", "laptop")
+        assert looks == {("planner", "codex", "laptop"): "teal:QZ"}
+
+    broker.on_loop(work)
+
+
+def test_homes_agent_row_folds_the_names_one_session_goes_by(broker: InProcBroker) -> None:
+    """One session in two rooms under two names is one row of Home's agents, and two agents by the look's rule
+    (§29.12): the row shows the look one of its names has, and the harness's icon when the two differ. Fails
+    if the row takes its first room's look."""
+    agent = session(broker)
+    join(agent)
+    join(agent, name="scribe", room="#docs")
+    other = "/api/rooms/docs/members/scribe/look"
 
     def row() -> Any:
         agents = broker.web.get("/api/home").json()["agents"]
-        return next(a for a in agents if a["name"] == "planner").get("look")
+        assert len(agents) == 1
+        return agents[0].get("look")
 
     for one, two in ((PATH, other), (other, PATH)):
         assert put(broker, TEAL, one).status_code == 200
         assert row() == TEAL
         assert put(broker, TEAL, two).status_code == 200
         assert row() == TEAL
-        assert put(broker, {"color": "pink", "letters": "QZ"}, two).status_code == 200
+        assert put(broker, PINK, two).status_code == 200
         assert row() is None
         assert (clear(broker, one).status_code, clear(broker, two).status_code) == (200, 200)
 
@@ -411,5 +572,78 @@ def test_only_an_admin_and_only_in_a_room_they_can_see(hosted: InProcBroker) -> 
         r = call(admin, "PUT", path, TEAL)
         assert r.status_code == 404 and "no agent called planner" in r.json()["message"]
     finally:
+        bob.close()
+        admin.close()
+
+
+def test_a_private_room_the_admin_is_not_in_wears_it_and_is_never_named(
+    hosted: InProcBroker, caplog: pytest.LogCaptureFixture
+) -> None:
+    """bob's agent is in #build and in bob's private #secret. The admin sets its look through #build: it
+    applies in #secret, and bob, following that room alone, gets the change live. Nothing the admin is
+    answered or sent, and nothing logged, names #secret. Fails if the change stops at the rooms the admin
+    sees, or tells them of one they don't."""
+    admin = set_up(hosted)
+    bob = join_as_bob(hosted, admin)
+    agent = None
+    socks = []
+    try:
+        assert bob.post("/api/rooms", {"name": "#secret", "private": True}).status_code == 200
+        assert admin.post("/api/rooms", {"name": "#build"}).status_code == 200
+        person = hosted.on_loop(hosted.state.store.person_named, "bob")
+        agent = Codex(hosted, make_token(hosted, "laptop", person.id))
+        # the public URL's Host, as its proxy forwards it
+        url = f"http://127.0.0.1:{hosted.port}"
+        agent.c = httpx.Client(base_url=url, timeout=30.0, headers={"host": HOSTED})
+        assert agent.start().status_code == 200
+        for room in ("#build", "#secret"):
+            join(agent, room=room)
+        say(agent, "private line", room="#secret")
+
+        def follow(who: Any, rooms: list[str]) -> Any:
+            sock = public_ws(hosted, who.cookies["switchboard_session"])
+            socks.append(sock)
+            sock.send(json.dumps({"t": "hello", "rooms": rooms, "after": {}}))
+            return sock
+
+        def until(sock: Any, want: Any) -> tuple[dict[str, Any], list[str]]:
+            seen: list[str] = []
+            while True:
+                raw = sock.recv(timeout=10)
+                seen.append(raw)
+                got = json.loads(raw)
+                if want(got):
+                    return got, seen
+
+        members_of = lambda room: lambda f: f.get("t") == "members" and f.get("room") == room  # noqa: E731
+        theirs = follow(bob, ["#secret"])
+        until(theirs, members_of("#secret"))
+        mine = follow(admin, ["#build", "#secret"])
+        until(mine, members_of("#build"))
+
+        def look_of(f: dict[str, Any]) -> Any:
+            return next(m for m in f["members"] if m["name"] == "planner").get("look")
+
+        caplog.clear()
+        caplog.set_level("DEBUG", logger="switchboard")
+        path = "/api/rooms/build/members/planner/look"
+        r = admin.c.request("PUT", path, json=TEAL, headers=admin.headers(True))
+        admin.take(r)
+        assert (r.status_code, r.json()) == (200, {"look": TEAL})
+        live, _ = until(theirs, lambda f: members_of("#secret")(f) and look_of(f) == TEAL)
+        lines = bob.get("/api/rooms/secret/messages").json()["messages"]
+        assert [m.get("look") for m in lines if m["text"] == "private line"] == [TEAL]
+        _, seen = until(mine, lambda f: members_of("#build")(f) and look_of(f) == TEAL)
+        # a line posted after the change: every frame the admin was sent before it has been read
+        assert admin.post("/api/rooms/build/say", {"text": "marker"}).status_code == 200
+        _, rest = until(mine, lambda f: f.get("t") == "msg" and f["msg"]["text"] == "marker")
+        pages = [admin.get(p).text for p in ("/api/rooms", "/api/home", "/api/usage", "/api/closed")]
+        pages.append(admin.get("/api/search?q=private").text)
+        assert "secret" not in "\n".join([r.text, *seen, *rest, *pages, caplog.text])
+    finally:
+        for sock in socks:
+            sock.close()
+        if agent is not None:
+            agent.c.close()
         bob.close()
         admin.close()

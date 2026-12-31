@@ -877,45 +877,96 @@ const SCENARIOS = {
     return out;
   },
 
-  // Usage folds an agent's rooms into one row (#1281): the look they gave it, none when two differ, counting only
-  // the rows of the period shown. Both of its lists, today and then the last 7 days.
+  // A look is one agent's in every room (#1281): a members frame of a room it is in changes its lines in the room
+  // shown and in one that isn't, both rooms it has left, and leaves the same name on another device alone. So does the first frame that has it.
+  async agent_look_rooms() {
+    const w = makeWorld([{ id: 1, name: '#build', created_at: 100 }, { id: 2, name: '#docs', created_at: 101 },
+      { id: 3, name: '#ops', created_at: 102 }]);
+    w.location.hash = '#build';
+    const ws = await boot(w);
+    const agent = Object.assign({}, MEMBERS[0], { name: 'scout', host: '', harness: 'claude' });
+    ws.deliver({ t: 'members', room: '#ops', members: [agent] });
+    for (const room of ['#build', '#docs']) {
+      ws.deliver({ t: 'members', room: room, members: [] });  // it has left both
+      const id = room === '#build' ? 10 : 20;
+      ws.deliver({ t: 'msg', room: room, msg: chat(id, 'scout', 'mine') });
+      ws.deliver({ t: 'msg', room: room, msg: chat(id + 1, 'scout', 'another device', { host: 'desk' }) });
+    }
+    await settle();
+    const tiles = function () {
+      return findAll(w.$('log'), function (n) {
+        return n.classList && n.classList.contains('avatar') && !n.classList.contains('look-badge') &&
+          !n.classList.contains('human') && !n.classList.contains('sys');
+      }).map(function (n) { return n.className; });
+    };
+    const change = async function (look) {
+      ws.deliver({ t: 'members', room: '#ops', members: [Object.assign({}, agent, look ? { look: look } : {})] });
+      await settle();
+    };
+    const show = async function (room) {
+      click(findAll(w.$('tabs'), function (n) { return n.tag === 'button' && n.dataset.room === room; })[0]);
+      await settle();
+      return tiles();
+    };
+    const out = { before: tiles() };
+    await change({ color: 'teal', letters: 'SC' });
+    out.shown = tiles();
+    out.notShown = await show('#docs');
+    await change(null);
+    out.cleared = tiles();
+    out.clearedOther = await show('#build');
+    // it leaves #ops and is back with a look set before this page heard it had joined: no change to see, only the look
+    ws.deliver({ t: 'members', room: '#ops', members: [] });
+    await change({ color: 'pink', letters: 'SC' });
+    out.firstSeen = tiles();
+    out.firstSeenOther = await show('#docs');
+    ws.deliver({ t: 'members', room: '#ops', members: [] });
+    await change(null);  // and back again, cleared meanwhile
+    out.firstSeenCleared = tiles();
+    out.firstSeenClearedOther = await show('#build');
+    return out;
+  },
+
+  // Usage folds an agent's rooms into one row (#1281). A row is one name, harness and device, so one agent, whose
+  // look every room's row carries; a change on a members frame of any room reaches its rows and no other agent's.
+  // Both of its lists.
   async usage_looks() {
     const w = makeWorld([{ id: 1, name: '#build', created_at: 100 }]);
+    w.location.hash = '#build';
     const teal = { color: 'teal', letters: 'TL' };
-    const pink = { color: 'pink', letters: 'PK' };
-    // name -> its rows, one a room: [look, woken today]
-    const cases = { one: [[teal, true]], agree: [[teal, true], [teal, true]], differ: [[teal, true], [pink, true]],
-      with_without: [[teal, true], [null, true]], without_with: [[null, true], [teal, true]],
-      then_agrees: [[teal, true], [pink, true], [teal, true]], earlier: [[teal, true], [pink, false]] };
+    // [name, host, look]: each in two rooms the page doesn't have
+    const who = [['planner', '', teal], ['planner', 'desk', null], ['scribe', '', null]];
     const agents = [], reviews = [];
-    for (const name of Object.keys(cases)) {
-      cases[name].forEach(function (c, i) {
-        const base = Object.assign({ name: name, harness: 'codex', host: '', room: '#r' + i }, c[0] ? { look: c[0] } : {});
-        const n = c[1] ? 1 : 0;
-        agents.push(Object.assign({ wakes_today: n, wakes_week: 1, posts_today: 0, posts_week: 0 }, base));
-        const win = { raised: n, confirmed: 0, dropped: 0 };
-        reviews.push(Object.assign({ today: win, week: { raised: 1, confirmed: 0, dropped: 0 } }, base));
-      });
+    for (const c of who) {
+      for (const room of ['#r0', '#r1']) {
+        const base = Object.assign({ name: c[0], harness: 'codex', host: c[1], room: room }, c[2] ? { look: c[2] } : {});
+        agents.push(Object.assign({ wakes_today: 1, wakes_week: 1, posts_today: 0, posts_week: 0 }, base));
+        const win = { raised: 1, confirmed: 0, dropped: 0 };
+        reviews.push(Object.assign({ today: win, week: win }, base));
+      }
     }
     w.server.usage = { agents: agents, reviews: { agents: reviews }, rooms: [] };
-    await boot(w);
+    const ws = await boot(w);
+    const member = Object.assign({}, MEMBERS[0], { name: 'planner', host: '', harness: 'codex', look: teal });
+    ws.deliver({ t: 'members', room: '#build', members: [member] });
     click(w.$('usage-nav'));
     await settle();
     w.$('usage').querySelector = function () { return null; };  // the switch looks for itself, to keep the focus
+    w.$('usage').querySelectorAll = function () { return []; };  // and so does a redraw
     const tiles = function (id) {
       const list = findAll(w.$('usage'), function (n) { return n.id === id; })[0];
-      const out = {};
-      for (const li of list.children) {
+      return list.children.map(function (li) {
         const tile = findAll(li, function (n) { return n.classList && n.classList.contains('avatar'); })[0];
         const name = findAll(li, function (n) { return n.classList && n.classList.contains('usage-agent-name'); })[0];
-        out[name.textContent.split(' ')[0]] = tile.className;
-      }
-      return out;
+        return name.textContent.split(' · ')[0] + ' ' + tile.className;
+      }).sort();
     };
-    const out = { today: { agents: tiles('usage-agents'), reviews: tiles('usage-reviews') } };
-    click(findAll(w.$('usage'), function (n) { return n.attrs && n.attrs['data-period'] === 'week'; })[0]);
+    const both = function () { return { agents: tiles('usage-agents'), reviews: tiles('usage-reviews') }; };
+    const out = { first: both() };
+    ws.deliver({ t: 'members', room: '#build',
+      members: [Object.assign({}, member, { look: { color: 'pink', letters: 'PK' } })] });
     await settle();
-    out.week = { agents: tiles('usage-agents'), reviews: tiles('usage-reviews') };
+    out.changed = both();
     return out;
   },
 
