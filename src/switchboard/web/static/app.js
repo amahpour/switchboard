@@ -5806,7 +5806,8 @@
         if (value === now()) return;
         for (const button of panel.querySelectorAll('button')) button.disabled = true;
         try {
-          state.me.preferences = (await api('PUT', '/api/me/preferences', { read_aloud: value })).preferences;
+          const result = await api('PUT', '/api/me/preferences', { read_aloud: value });
+          state.me.preferences = result.preferences;  // read after the await, as keepWebhook says
           if (!value) {
             state.aloud = null;
             talk.hush();
@@ -7466,6 +7467,7 @@
     const rulesAtOpen = (((state.me || {}).preferences || {}).room_rules || '');
     const budgetAtOpen = ((state.me || {}).preferences || {}).budget_per_hour;
     const hopsAtOpen = ((state.me || {}).preferences || {}).hop_limit;
+    const aloudAtOpen = ((state.me || {}).preferences || {}).read_aloud !== false;
     if (phone()) setNav(false);
     openDialog({ kind: 'settings', title: 'Settings', group: group, build: buildSettings }).then(function () {
       // a new agent token is shown on this sheet only: closed, it's gone from the page too
@@ -7520,6 +7522,14 @@
       } else if (me.preferences.hop_limit !== hopsAtOpen) {
         const input = $('settings-hops');
         if (input && input.value === numStr(hopsAtOpen)) input.value = numStr(me.preferences.hop_limit);
+      }
+      if ((((state.me || {}).preferences || {}).read_aloud !== false) !== aloudAtOpen) {
+        me.preferences.read_aloud = state.me.preferences.read_aloud;
+      } else if ((me.preferences.read_aloud !== false) !== aloudAtOpen) {
+        for (const [id, on] of [['settings-aloud-on', !aloudAtOpen], ['settings-aloud-off', aloudAtOpen]]) {
+          const button = $(id);
+          if (button) button.setAttribute('aria-pressed', String(on));
+        }
       }
       if ($('settings-budget')) {
         $('settings-budget-source').textContent =
