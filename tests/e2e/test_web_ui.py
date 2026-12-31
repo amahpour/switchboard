@@ -5763,9 +5763,17 @@ def test_a_card_shows_live_whether_the_agent_it_waits_on_is_working(ui: UI) -> N
 
     ui.world.broker.on_loop(busy)
     show_board(calm)
-    still = calm.locator('#board .board-card[data-item="F4"] .board-pulse')
-    expect(still).to_have_text("working")
-    assert still.evaluate("e => getComputedStyle(e, '::before').animationName") == "none"
+    pulse = '#board .board-card[data-item="F4"] .board-pulse'
+    expect(calm.locator(pulse)).to_have_text("working")
+    # found and read in one step in the page: each members frame draws the board again, and an element that
+    # was replaced after the locator found it has no style ("")
+    name = wait_js(
+        calm,
+        """s => { const e = document.querySelector(s);
+                  return e && getComputedStyle(e, '::before').animationName; }""",
+        pulse,
+    )
+    assert name == "none"
 
 
 def test_an_agent_waiting_for_approval_shows_in_members_the_inspector_and_on_its_board_card(ui: UI) -> None:
