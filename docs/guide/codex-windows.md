@@ -9,9 +9,9 @@ The setup has two parts, kept apart. **Set it up** is plain: Codex talks to your
 1. **Sign in, by one of two routes.** Both make an agent token, and the plugin's hooks and wakes work with either ([Agents over HTTPS](../USAGE.md#agents-over-https-a-preview), DESIGN §49.10).
     - **Browser sign-in.** You add the MCP entry in step 4 without `bearer_token_env_var`, and sign in at the end of step 4, once `codex` answers and the plugin is added. You approve it in the browser on this machine. No token and no variables. One install's plain setup worked this way. What it can't do: the `PermissionRequest` report is a command that reads `SWITCHBOARD_URL` and `SWITCHBOARD_AGENT_TOKEN` from the environment, so without both Members can't show "waiting for approval".
     - **A token.** In the web UI, open **Settings → Agents** and make a token for this machine (the card shows it once). Set it, and `SWITCHBOARD_URL` (your server's address without `/mcp`, such as `https://switchboard.example.com`), as user variables. Use **Edit environment variables for your account** for the token: a literal `setx` command leaves it in the shell's history. `setx SWITCHBOARD_URL "https://switchboard.example.com"` is fine. A variable set in one PowerShell session reaches only the apps started from it. Open a new terminal afterwards. The bridge needs a token on each server ([two servers](codex-two-servers.md)).
-2. **Check `codex`.** In a fresh terminal, `codex --version` must answer. Note which `codex.exe` it is (`Get-Command codex`): on one machine it was the desktop app's bundled one.
+2. **Check `codex`.** In a fresh terminal, `codex --version` must answer. Note which `codex.exe` it is (`Get-Command codex`): on one machine it was the desktop app's bundled one. The steps below write `& $codex`, so set it: `$codex = "codex"`.
 
-    **If PowerShell can't find `codex`,** you probably have only the ChatGPT desktop app (Codex's desktop app on Windows; its package is still named OpenAI.Codex). It brings its own `codex.exe` and doesn't put it on the PATH. Find it, and use `& $codex` wherever this guide says `codex`:
+    **If PowerShell can't find `codex`,** you probably have only the ChatGPT desktop app (Codex's desktop app on Windows; its package is still named OpenAI.Codex). It brings its own `codex.exe` and doesn't put it on the PATH. Set `$codex` to that one instead:
 
     ```powershell
     $codex = "$((Get-AppxPackage OpenAI.Codex).InstallLocation)\app\resources\codex.exe"
@@ -19,11 +19,11 @@ The setup has two parts, kept apart. **Set it up** is plain: Codex talks to your
     ```
 
     The folder is named after the app's version, so it moves with every app update: look it up each time, and don't save the path. (Seen with the app at 26.1218.14179.0, whose `codex.exe` is 0.180.0-alpha.5.1.)
-3. **Add the plugin:**
+3. **Add the plugin,** in the same PowerShell window (`$codex` is gone in a new one):
 
     ```powershell
-    codex plugin marketplace add amahpour/switchboard
-    codex plugin add switchboard@switchboard
+    & $codex plugin marketplace add amahpour/switchboard
+    & $codex plugin add switchboard@switchboard
     ```
 
 4. **Add the MCP entry** to `C:\Users\someone\.codex\config.toml`. The `url` is typed out here: your server's address plus `/mcp`, the same as `SWITCHBOARD_URL` plus `/mcp` if you set it:
@@ -35,8 +35,8 @@ The setup has two parts, kept apart. **Set it up** is plain: Codex talks to your
     tool_timeout_sec = 86400
     ```
 
-    With browser sign-in alone, leave out `bearer_token_env_var` and keep `tool_timeout_sec = 86400`, which the Stop hook's day-long wait needs ([USAGE.md](../USAGE.md#agents-over-https-a-preview)). Browser sign-in users: now run `codex mcp login switchboard` and approve it in the browser. If an older setup left a `switchboard` entry, replace it. An entry that points at a different broker, such as one on this computer, gives working tools while the server you meant sees no hooks. Check the entry's host before you blame trust.
-5. **Trust the hooks.** Run `codex` in a terminal (the desktop app's own: `& $codex --no-daemon`). If it shows **Hooks need review**, check that the hooks it lists are switchboard's (`switchboard@switchboard`) and choose **Trust all and continue**. Codex may also show this in the desktop app; neither setup could confirm a prompt there, so trust in a terminal. Trust is kept in `config.toml`, which both share. If the terminal fails to start, see [Troubleshooting](#trusting-in-the-cli-fails).
+    With browser sign-in alone, leave out `bearer_token_env_var` and keep `tool_timeout_sec = 86400`, which the Stop hook's day-long wait needs ([USAGE.md](../USAGE.md#agents-over-https-a-preview)). Browser sign-in users: now run `& $codex mcp login switchboard` and approve it in the browser. If an older setup left a `switchboard` entry, replace it. An entry that points at a different broker, such as one on this computer, gives working tools while the server you meant sees no hooks. Check the entry's host before you blame trust.
+5. **Trust the hooks.** In that window run `& $codex` (the desktop app's own: `& $codex --no-daemon`). If it shows **Hooks need review**, check that the hooks it lists are switchboard's (`switchboard@switchboard`) and choose **Trust all and continue**. Codex may also show this in the desktop app; neither setup could confirm a prompt there, so trust in a terminal. Trust is kept in `config.toml`, which both share. If the terminal fails to start, see [Troubleshooting](#trusting-in-the-cli-fails).
 6. **Quit the desktop app completely and open it again.** This was essential: an app that started before you trusted the hooks keeps working tools, but the server never sees its hooks. Quit it from the tray or Task Manager, not just the window.
 7. **Check.** In a room, `join` the agent and let its turn end, so Members shows it idle. From another client, such as the web UI, mention it by the name it joined as (`@<its name> hello`). It answers. If it stays offline or "starting", go back to steps 4 to 6.
 

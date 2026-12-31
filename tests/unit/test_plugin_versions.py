@@ -201,3 +201,14 @@ def test_only_a_harness_that_always_reports_is_nagged_for_silence() -> None:
         got = pv.check(harness, None)
         assert got is not None and (got.state, got.nags, got.note) == ("unknown", False, ""), harness
     assert pv.check("claude", None).nags  # type: ignore[union-attr]
+
+
+@pytest.mark.parametrize("harness", sorted(pv.UPDATE))
+def test_who_has_room_for_the_whole_note(harness: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """/who cuts the note at ``NOTE_MAX``, and the note ends in the address of the Windows steps, so a cut
+    one is a dead link. Fails if a text outgrows it, even with the longest versions the header allows."""
+    longest = "999999.999999.999999"
+    monkeypatch.setattr(pv, "PINNED", dict.fromkeys(pv.PINNED, longest))
+    behind = pv.check(harness, "999998.999999.999999")
+    assert behind is not None and pv.UPDATE[harness] in behind.note
+    assert len(behind.note) <= pv.NOTE_MAX

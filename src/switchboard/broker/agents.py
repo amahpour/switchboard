@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from switchboard import claims, envelope, search
+from switchboard import claims, envelope, plugin_versions, search
 from switchboard.broker import cloud_agents
 from switchboard.broker import commands as cmds
 from switchboard.broker.restarts import RESTART_MESSAGE
@@ -865,7 +865,8 @@ class AgentService:
                 line += f" ({WAITING_APPROVAL_WHO})"
             lines.append(line)
             if x.plugin_note:
-                lines.append(f"  note: {envelope._word(x.name)}: {sanitize(x.plugin_note, 300)}")
+                note = sanitize(x.plugin_note, plugin_versions.NOTE_MAX)
+                lines.append(f"  note: {envelope._word(x.name)}: {note}")
         return {"room": room.name, "text": "\n".join(lines), "count": len(rows)}
 
     def rooms(self, conn: "HttpConn", params: dict[str, Any]) -> dict[str, Any]:

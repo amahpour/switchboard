@@ -24,6 +24,9 @@ HEADER = b"x-switchboard-plugin-version"
 HEADER_MAX = 32  # a longer value is no version: nothing past it is looked at
 VERSION_RE = re.compile(r"(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})")
 
+# what /who shows an agent of ``note``: whole, since it ends in the address of the steps for Windows
+NOTE_MAX = 400
+
 # the version of each plugin this server expects: its own (derived, so a release cannot leave it behind)
 PINNED = dict.fromkeys(("claude", "codex", "cursor", "devin", "opencode", "grok", "antigravity"), __version__)
 

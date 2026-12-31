@@ -82,7 +82,7 @@ def test_a_plugin_from_an_older_major_is_named_in_who_the_inspector_and_join(
     assert "older than" not in answer["text"]
     assert "claude plugin update switchboard@switchboard" in answer["text"]
     who = claude.call("who", room="#build")["text"]
-    assert "plugin=major" in who and "claude plugin update switchboard@switchboard" in who
+    assert "plugin=major" in who and plugin_versions.UPDATE["claude"] in who  # whole: it ends in an address
     member = inspector(build, "claude-1")
     assert (member["plugin_state"], member["plugin_version"]) == ("major", "0.1.0")
     assert "claude plugin update switchboard@switchboard" in member["plugin_note"]
