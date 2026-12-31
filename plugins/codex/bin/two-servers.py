@@ -43,7 +43,6 @@ import stat
 import sys
 import threading
 import time
-from collections import Counter
 from dataclasses import dataclass, field
 from itertools import islice
 from pathlib import Path
@@ -58,7 +57,6 @@ SECOND = "second_"
 HOOK = "hook"
 STOP_WAIT_S = 10.0  # each Stop request's wait_s: the broker parks that less its 5 s margin (agent_http)
 HELD_S = 4.0  # an empty Stop answer sooner than this was not held: the broker had nothing to wait for
-DISTURBED_S = 1.0  # the pause before asking again when another hook may have ended the wait
 UNKNOWN_TRIES = 3  # a server that never answered for this thread is waited for until it failed this often
 STOP_READ_S = 25.0  # a Stop request, the whole of it, that has not answered by now counts as failed
 STATUS_S = 1.8  # a status hook with no result: Codex gives the second PostToolUse group 2 s
@@ -461,10 +459,6 @@ class Bridge:
     closing: bool = False
     # (server, thread) -> whether that server held the thread's last Stop: it is in a room there
     held: dict[tuple[str, str], bool] = field(default_factory=dict)
-    # thread -> its other hooks so far (each Stop counted once), and those a broker has yet to answer: any of
-    # them can end the thread's held Stop (see _leg)
-    hooks: Counter[str] = field(default_factory=Counter)
-    hooks_open: Counter[str] = field(default_factory=Counter)
 
     @property
     def ups(self) -> tuple[Upstream, ...]:
@@ -625,15 +619,9 @@ class Bridge:
         if event not in HOOK_EVENTS:
             return answer("{}")
         meta = meta_of(meta)
-        sid = str(fields.get("session_id"))
-        self.hooks[sid] += 1
         if event == "Stop":
             return answer(await self.stop(fields, meta))
-        self.hooks_open[sid] += 1
-        try:
-            return answer(await self.status(str(event), fields, meta))
-        finally:
-            self.hooks_open[sid] -= 1
+        return answer(await self.status(str(event), fields, meta))
 
     def hook_args(self, fields: dict[str, Any], up: Upstream) -> dict[str, Any]:
         f = dict(fields)
@@ -749,38 +737,39 @@ class Bridge:
             if woke.is_set():
                 return None
         loop = asyncio.get_running_loop()
-        asked = loop.time()
-        sid = str(fields.get("session_id"))
-        before = self.hooks[sid]
-        try:
-            # The whole request has a deadline, not only each read: an SSE answer's heartbeats would reset a
-            # read timeout forever. The broker parks 5 s, but the network or a proxy can take longer, so a
-            # request cut off here can lose a message its broker already counted as delivered (DESIGN §49.19).
-            text = await asyncio.wait_for(self._hook_call(up, fields, meta, STOP_READ_S), STOP_READ_S)
-            reason = block_reason(text)
-            if reason is None and text != "{}":  # an error a restarting broker sends, or an unknown shape
-                raise Unavailable(GENERIC_ERR.format(label=up.label))
-        except Exception:  # Unavailable, or anything the answer did to the parser: this broker said nothing
-            up.failures += 1
-            return None
-        up.failures = 0
-        if reason:
-            woke.set()
-        # A broker answers ``{}`` both when a park ran out and, at once, when it holds nothing for the thread:
-        # it is in no room there, or its rooms are all paused. Only the time tells them apart (every release of
-        # this major version parks ``STOP_WAIT_S`` less 5 s). A line that delays an answer by ``HELD_S`` makes
-        # it look held: one slow answer costs one more round, and while every answer is that slow, a thread in
-        # no room waits as one in a room does.
-        if reason or loop.time() - asked >= HELD_S:
-            self.held[up.name, sid] = True
-        elif self.hooks[sid] == before and not self.hooks_open[sid]:
-            self.held[up.name, sid] = False
-        else:
-            # Another hook of this thread ran meanwhile, and a broker ends a held Stop at any hook of its
-            # session (``release_parks``). So this answer says nothing about rooms: ask again, after a pause.
-            with contextlib.suppress(asyncio.TimeoutError):
-                await asyncio.wait_for(woke.wait(), DISTURBED_S)
-        return reason
+        key = (up.name, str(fields.get("session_id")))
+        # A broker answers ``{}`` when a park ran out and, at once, when it holds nothing for the thread: it is
+        # in no room there, or its rooms are all paused. The time tells them apart (every release of this major
+        # version parks ``STOP_WAIT_S`` less 5 s). But a broker also ends a held Stop at once when another hook
+        # of the session arrives (``release_parks``), so only a second quick answer in a row counts. A line that
+        # delays every answer by ``HELD_S`` makes them all look held: a thread in no room then waits as one in a
+        # room does.
+        for again in (True, False):
+            asked = loop.time()
+            try:
+                # The whole request has a deadline, not only each read: an SSE answer's heartbeats would reset
+                # a read timeout forever. The broker parks 5 s, but the network or a proxy can take longer, so a
+                # request cut off here can lose a message its broker already counted as delivered (DESIGN
+                # §49.19).
+                text = await asyncio.wait_for(self._hook_call(up, fields, meta, STOP_READ_S), STOP_READ_S)
+                reason = block_reason(text)
+                if reason is None and text != "{}":  # an error a restarting broker sends, or an unknown shape
+                    raise Unavailable(GENERIC_ERR.format(label=up.label))
+            except (
+                Exception
+            ):  # Unavailable, or anything the answer did to the parser: this broker said nothing
+                up.failures += 1
+                return None
+            up.failures = 0
+            if reason:
+                woke.set()
+            if reason or loop.time() - asked >= HELD_S:
+                self.held[key] = True
+                return reason
+            if again and woke.is_set():
+                return None  # the other side woke the thread: nothing more to ask
+        self.held[key] = False
+        return None
 
     async def close(self) -> None:
         for t in list(self.pending.values()):

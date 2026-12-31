@@ -74,6 +74,15 @@ class Bridge:
                 self.got[msg["id"]] = msg
         return self.got.pop(rid)
 
+    def first_result(self, rids: list[int], timeout: float = READ_S) -> int:
+        """Which of these requests is answered first; its ``result`` then has the answer."""
+        deadline = time.monotonic() + timeout
+        while not any(rid in self.got for rid in rids):
+            msg = json.loads(self._line(deadline))
+            if "id" in msg:
+                self.got[msg["id"]] = msg
+        return next(rid for rid in rids if rid in self.got)
+
     def request(
         self, method: str, params: dict[str, Any] | None = None, timeout: float = READ_S
     ) -> dict[str, Any]:
