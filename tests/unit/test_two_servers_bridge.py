@@ -173,6 +173,19 @@ def test_a_server_that_is_away_does_not_keep_a_thread_it_never_held(
     assert out == "{}" and asked.count("two") == 1
 
 
+@pytest.mark.parametrize("trouble", [None, STALLED, RESTARTING])
+def test_a_quick_empty_answer_then_a_failure_uses_up_a_try(
+    monkeypatch: pytest.MonkeyPatch, trouble: str | None
+) -> None:
+    """A server that never held the thread answers quickly with nothing, and fails when it is asked again to
+    be sure, every time. The turn ends after the same few tries as for a server that only fails. Fails if the
+    first answer, which decides nothing, starts the count of tries over: the thread would look busy for a
+    day."""
+    monkeypatch.setattr(ts, "STOP_READ_S", 0.05)
+    out, asked = stop_with(monkeypatch, bridge(["say"], ["say"]), "{}", ["{}", trouble] * 20)
+    assert out == "{}" and asked.count("two") == 2 * ts.UNKNOWN_TRIES
+
+
 @pytest.mark.parametrize("trouble", [None, RESTARTING, '{"decision": "approve"}'])
 def test_a_server_the_thread_waits_on_is_waited_for_through_its_failures(
     monkeypatch: pytest.MonkeyPatch, trouble: str | None

@@ -741,7 +741,8 @@ class Bridge:
         # A broker answers ``{}`` when a park ran out and, at once, when it holds nothing for the thread: it is
         # in no room there, or its rooms are all paused. The time tells them apart (every release of this major
         # version parks ``STOP_WAIT_S`` less 5 s). But a broker also ends a held Stop at once when another hook
-        # of the session arrives (``release_parks``), so only a second quick answer in a row counts. A line that
+        # of the session arrives (``release_parks``), so only a second quick answer in a row counts, and
+        # the first says nothing yet: it doesn't clear the failures ``waits`` counts tries by. A line that
         # delays every answer by ``HELD_S`` makes them all look held: a thread in no room then waits as one in a
         # room does.
         for again in (True, False):
@@ -759,15 +760,14 @@ class Bridge:
                 # Unavailable, or anything the answer did to the parser: this broker said nothing
                 up.failures += 1
                 return None
-            up.failures = 0
             if reason:
                 woke.set()
             if reason or loop.time() - asked >= HELD_S:
-                self.held[key] = True
+                up.failures, self.held[key] = 0, True
                 return reason
             if again and woke.is_set():
                 return None  # the other side woke the thread: nothing more to ask
-        self.held[key] = False
+        up.failures, self.held[key] = 0, False
         return None
 
     async def close(self) -> None:
