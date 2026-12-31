@@ -21,7 +21,8 @@ HTTPS, one to ``SWITCHBOARD_URL`` with ``SWITCHBOARD_AGENT_TOKEN`` and one to ``
   the one broker it names and its result comes back from that broker alone, labelled with it.
 * Hooks: ``UserPromptSubmit`` and ``PostToolUse`` go to both (the first only reports status, its answer is
   never passed on). Only the broker that owns a tool gets its ``tool_response``. ``Stop`` sends paired
-  requests (``STOP_WAIT_S`` each), drains both and combines their labelled messages. A wake never cancels
+  requests (``STOP_WAIT_S`` each), drains both and combines their labelled messages. It asks again only
+  while a server is holding the thread, so a thread in no room ends its turn at once. A wake never cancels
   a request in flight. A broker that is down, errors or times out never keeps the other from waking the
   thread. A tool call is never replayed.
 * Security: a client per origin, no redirects, each token sent only to its own origin, https only (and
@@ -55,6 +56,8 @@ SUPPORTED = ("2025-06-18", "2025-03-26", "2024-11-05")
 SECOND = "second_"
 HOOK = "hook"
 STOP_WAIT_S = 10.0  # each Stop request's wait_s: the broker parks that less its 5 s margin (agent_http)
+HELD_S = 4.0  # an empty Stop answer sooner than this was not held: the broker had nothing to wait for
+UNKNOWN_TRIES = 3  # a server that never answered for this thread is waited for until it failed this often
 STOP_READ_S = 25.0  # a Stop request, the whole of it, that has not answered by now counts as failed
 STATUS_S = 1.8  # a status hook with no result: Codex gives the second PostToolUse group 2 s
 CONTEXT_S = 8.0  # a hook that may carry context: Codex gives it 10 s
@@ -270,6 +273,15 @@ def text_of(result: dict[str, Any]) -> str | None:
     return None
 
 
+def said_ok(result: dict[str, Any]) -> bool:
+    """A tool's result that says it worked. A broker's refusal is a normal result, ``{"ok": false, ...}``."""
+    try:
+        out = json.loads(text_of(result) or "")
+    except ValueError:
+        return False
+    return result.get("isError") is not True and isinstance(out, dict) and out.get("ok") is True
+
+
 def block_reason(text: str | None) -> str | None:
     """The follow-up of a Stop answer: only exactly ``{"decision": "block", "reason": str}`` (hook_replies).
     Anything else, including an unknown shape, is nothing: it is never forwarded."""
@@ -445,6 +457,8 @@ class Bridge:
     pending: dict[Any, asyncio.Task[Any]] = field(default_factory=dict)
     write_lock: threading.Lock = field(default_factory=threading.Lock)
     closing: bool = False
+    # (server, thread) -> whether that server held the thread's last Stop: it is in a room there
+    held: dict[tuple[str, str], bool] = field(default_factory=dict)
 
     @property
     def ups(self) -> tuple[Upstream, ...]:
@@ -593,6 +607,8 @@ class Bridge:
         if meta:
             body["_meta"] = meta
         result = await up.request("tools/call", body, TOOL_READ_S)
+        if real == "join" and said_ok(result):
+            self.held[(up.name, str(meta.get("threadId")))] = True  # until a Stop says otherwise
         return labelled(result, up.label)
 
     # ----------------------------------------------------------------- hooks
@@ -655,11 +671,12 @@ class Bridge:
         return json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}})
 
     async def stop(self, fields: dict[str, Any], meta: dict[str, Any]) -> str:
-        """Paired short Stop requests, both drained. Nothing from either: ask both again, until the hook's
-        own ``wait_s`` has run out. A wake never cancels a request in flight: a broker counts a message
-        delivered when it answers, so a request cut off could lose one it had already handed over. A request
-        still unanswered after ``STOP_READ_S`` is given up, and so is one in flight when Codex ends the hook
-        or the bridge exits: a message it carried can be lost then."""
+        """Paired short Stop requests, both drained. Nothing from either: ask both again while one of them
+        may still wake this thread (``waits``), until the hook's own ``wait_s`` has run out. A wake never
+        cancels a request in flight: a broker counts a message delivered when it answers, so a request cut
+        off could lose one it had already handed over. A request still unanswered after ``STOP_READ_S`` is
+        given up, and so is one in flight when Codex ends the hook or the bridge exits: a message it carried
+        can be lost then."""
         loop = asyncio.get_running_loop()
         try:
             total = float(fields.get("wait_s") or 0)
@@ -681,8 +698,15 @@ class Bridge:
                     async with asyncio.timeout(SCAN_SECONDS):
                         if await asyncio.to_thread(desktop_steered, logs, sid, started, seen):
                             return "{}"
-            if loop.time() >= deadline - STOP_WAIT_S:
+            if loop.time() >= deadline - STOP_WAIT_S or not any(self.waits(u, sid) for u in self.ups):
                 return "{}"
+
+    def waits(self, up: Upstream, sid: Any) -> bool:
+        """Whether a quiet Stop of thread ``sid`` has something to wait for on this server. The server's last
+        answer decides, so one that is down now still counts for a thread it held before. One that has never
+        answered for this thread (the bridge just started) gets a few tries and then doesn't count: a second
+        server that is away must not keep every thread's turn open."""
+        return self.held.get((up.name, str(sid)), up.failures < UNKNOWN_TRIES)
 
     async def stop_round(self, fields: dict[str, Any], meta: dict[str, Any]) -> list[str]:
         ups = self.ups
@@ -704,26 +728,47 @@ class Bridge:
         self, up: Upstream, fields: dict[str, Any], meta: dict[str, Any], woke: asyncio.Event
     ) -> str | None:
         """One broker's side of a round. A failing broker waits out its back-off before its next try, and
-        only that: the wait ends the moment the other side has woken the thread, with nothing in flight."""
-        if up.failures:
+        only that: the wait ends the moment the other side has woken the thread, with nothing in flight. One
+        this thread doesn't wait for is only tried: a server that is away delays no turn's end."""
+        if up.failures and self.waits(up, fields.get("session_id")):
             delay = min(2.0 ** min(up.failures - 1, BACKOFF_MAX_EXP), BACKOFF_MAX_S)
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(woke.wait(), delay)
             if woke.is_set():
                 return None
-        try:
-            # The whole request has a deadline, not only each read: an SSE answer's heartbeats would reset a
-            # read timeout forever. The broker parks 5 s, but the network or a proxy can take longer, so a
-            # request cut off here can lose a message its broker already counted as delivered (DESIGN §49.19).
-            text = await asyncio.wait_for(self._hook_call(up, fields, meta, STOP_READ_S), STOP_READ_S)
-        except Exception:  # Unavailable, or anything the answer did to the parser: this broker said nothing
-            up.failures += 1
-            return None
-        up.failures = 0
-        reason = block_reason(text)
-        if reason:
-            woke.set()
-        return reason
+        loop = asyncio.get_running_loop()
+        key = (up.name, str(fields.get("session_id")))
+        # A broker answers ``{}`` when a park ran out and, at once, when it holds nothing for the thread: it is
+        # in no room there, or its rooms are all paused. The time tells them apart (every release of this major
+        # version parks ``STOP_WAIT_S`` less 5 s). But a broker also ends a held Stop at once when another hook
+        # of the session arrives (``release_parks``), so only a second quick answer in a row counts, and
+        # the first says nothing yet: it doesn't clear the failures ``waits`` counts tries by. A line that
+        # delays every answer by ``HELD_S`` makes them all look held: a thread in no room then waits as one in a
+        # room does.
+        for again in (True, False):
+            asked = loop.time()
+            try:
+                # The whole request has a deadline, not only each read: an SSE answer's heartbeats would reset
+                # a read timeout forever. The broker parks 5 s, but the network or a proxy can take longer, so a
+                # request cut off here can lose a message its broker already counted as delivered (DESIGN
+                # §49.19).
+                text = await asyncio.wait_for(self._hook_call(up, fields, meta, STOP_READ_S), STOP_READ_S)
+                reason = block_reason(text)
+                if reason is None and text != "{}":  # an error a restarting broker sends, or an unknown shape
+                    raise Unavailable(GENERIC_ERR.format(label=up.label))
+            except Exception:
+                # Unavailable, or anything the answer did to the parser: this broker said nothing
+                up.failures += 1
+                return None
+            if reason:
+                woke.set()
+            if reason or loop.time() - asked >= HELD_S:
+                up.failures, self.held[key] = 0, True
+                return reason
+            if again and woke.is_set():
+                return None  # the other side woke the thread: nothing more to ask
+        up.failures, self.held[key] = 0, False
+        return None
 
     async def close(self) -> None:
         for t in list(self.pending.values()):

@@ -167,6 +167,129 @@ def test_messages_on_both_servers_at_once_both_arrive_labelled(two: Any, codex_o
     assert "second-broker-news" in under[HOSTED] and "first-broker-news" not in under[HOSTED]
 
 
+@pytest.mark.parametrize("why", ["never joined", "left", "paused"])
+def test_a_thread_with_no_room_to_wait_for_ends_its_turn(two: Any, codex_on: Any, why: str) -> None:
+    """The turn of a thread that is in no room on either server ends at once, whether it never joined or left
+    its last room, and so does one whose rooms are all paused (DESIGN §8.5). Fails if the bridge reads an
+    empty answer as a quiet room: it asked both servers again, with no pause, for the hook's whole day, and
+    Codex showed the thread as busy all that time."""
+    a, b = two
+    br = codex_on(a.base, make_token(a), b.base, make_token(b)) if why == "never joined" else None
+    br = br or joined(a, b, codex_on)
+    if why == "left":
+        assert bodies(br.call("leave", THREAD_A, room="#reviews"))["ok"]
+        assert bodies(br.call("second_leave", THREAD_A, room="#reviews"))["ok"]
+    elif why == "paused":
+        for x in (a, b):
+            x.call("human.command", {"room": "#reviews", "text": "/pause"})
+    assert br.hook(THREAD_A, 20, event="Stop", wait_s="86390") == "{}"
+
+
+def test_each_server_is_asked_twice_at_most_when_neither_holds_the_thread(codex_on: Any) -> None:
+    """Two servers that answer a Stop at once with nothing are each asked once more, to be sure, and no more.
+    Fails on the loop that sent them hundreds of requests a second."""
+    with Recorder("one") as r1, Recorder("two") as r2:
+        br = codex_on(r1.url, TOK1, r2.url, TOK2)
+        assert br.hook(THREAD_A, 20, event="Stop", wait_s="86390") == "{}"
+        assert [len(r.calls("hook")) for r in (r1, r2)] == [2, 2]
+
+
+def on_second_only(a: InProcBroker, b: InProcBroker, codex_on: Any) -> Bridge:
+    """The bridge over both brokers, with the Codex thread in #reviews on the second server only."""
+    br = codex_on(a.base, make_token(a), b.base, make_token(b))
+    assert bodies(br.call("second_join", THREAD_A, room="#reviews", screen_name="codex-1"))["ok"]
+    br.call("second_read", THREAD_A, room="#reviews")
+    return br
+
+
+def test_a_thread_in_a_room_on_one_server_waits_round_after_round(two: Any, codex_on: Any) -> None:
+    """With the thread in a room on the second server only, the first server's quick empty answer doesn't end
+    the wait: a message that comes in a later round still wakes it. Fails if one server's "nothing here" ends
+    the Stop for both."""
+    a, b = two
+    br = on_second_only(a, b, codex_on)
+    pid = pid_of(b)
+
+    def park() -> int | None:
+        return next((s.id for s in b.on_loop(b.state.engine.sinks.parks_for, pid)), None)
+
+    stop = br.send_call("hook", THREAD_A, session_id=THREAD_A, event="Stop", wait_s="86390")
+    until(lambda: park() is not None)
+    first = park()
+    until(lambda: park() not in (None, first), 30)  # the next round's
+    say(b, "later news")
+    reply = json.loads(Bridge.text(br.result(stop, 30)["result"]))
+    assert "later news" in reply["reason"]
+
+
+def test_a_wait_goes_on_when_another_hook_of_the_thread_ended_it(two: Any, codex_on: Any) -> None:
+    """The real broker ends a held Stop when another hook of the session arrives, and answers as it does for a
+    thread in no room. The thread is in a room, so the wait goes on and a message still wakes it. Fails if
+    that one answer ends the wait: nothing would wake the thread until its person typed."""
+    a, b = two
+    br = on_second_only(a, b, codex_on)
+    pid = pid_of(b)
+
+    def park() -> int | None:
+        return next((s.id for s in b.on_loop(b.state.engine.sinks.parks_for, pid)), None)
+
+    stop = br.send_call("hook", THREAD_A, session_id=THREAD_A, event="Stop", wait_s="86390")
+    until(lambda: park() is not None)
+    first = park()
+    br.hook(THREAD_A, event="PostToolUse", tool_name="shell", tool_use_id="use-1")
+    until(lambda: park() not in (None, first))
+    say(b, "still listening")
+    reply = json.loads(Bridge.text(br.result(stop, 30)["result"]))
+    assert "still listening" in reply["reason"]
+
+
+def test_two_stops_of_one_thread_leave_one_waiting(two: Any, codex_on: Any) -> None:
+    """Two Stops of one thread at a time end each other's held request. One of them ends and the other goes on
+    waiting, so a message still wakes the thread. Fails if both end (the thread is deaf), or if neither does
+    (they would ask in turn, with no pause)."""
+    a, b = two
+    br = on_second_only(a, b, codex_on)
+    stops = [
+        br.send_call("hook", THREAD_A, session_id=THREAD_A, event="Stop", wait_s="86390") for _ in range(2)
+    ]
+    ended = br.first_result(stops)
+    assert Bridge.text(br.result(ended)["result"]) == "{}"
+    until(lambda: parked(b, pid_of(b)))
+    say(b, "still listening")
+    (left,) = [rid for rid in stops if rid != ended]
+    reply = json.loads(Bridge.text(br.result(left, 30)["result"]))
+    assert "still listening" in reply["reason"]
+
+
+def test_a_thread_removed_from_its_last_room_stops_waiting(two: Any, codex_on: Any) -> None:
+    """A person removes the thread from its only room while it waits: the wait ends by itself. Fails if only a
+    leave before the Stop is noticed, and the removed thread looks busy for the rest of the day."""
+    a, b = two
+    br = on_second_only(a, b, codex_on)
+    stop = br.send_call("hook", THREAD_A, session_id=THREAD_A, event="Stop", wait_s="86390")
+    pid = pid_of(b)
+    until(lambda: parked(b, pid))
+    b.call("human.command", {"room": "#reviews", "text": "/remove codex-1"})
+    assert Bridge.text(br.result(stop, 30)["result"]) == "{}"
+
+
+def test_a_server_that_restarts_during_the_wait_still_wakes_the_thread(two: Any, codex_on: Any) -> None:
+    """The first server restarts while it holds the thread's Stop, with the thread in no room on the second.
+    The wait goes on through it, and a message after the restart wakes the thread. Fails if a restarting
+    server's error, or its silence, reads as "in no room": every upgrade would leave the thread asleep."""
+    a, b = two
+    br = codex_on(a.base, make_token(a), b.base, make_token(b))
+    assert bodies(br.call("join", THREAD_A, room="#reviews", screen_name="codex-1"))["ok"]
+    br.call("read", THREAD_A, room="#reviews")
+    stop = br.send_call("hook", THREAD_A, session_id=THREAD_A, event="Stop", wait_s="86390")
+    until(lambda: parked(a, pid_of(a)))
+    a.restart()
+    until(lambda: parked(a, pid_of(a)), 40)
+    say(a, "back again")
+    reply = json.loads(Bridge.text(br.result(stop, 30)["result"]))
+    assert "back again" in reply["reason"]
+
+
 def test_a_peer_whose_answer_is_late_is_not_cut_off_and_its_message_arrives(codex_on: Any) -> None:
     """Server one wakes the thread at once, and server two's Stop answer, with a message it counted as
     delivered when it answered, comes 9.5 s later: longer than the 8 s the bridge once gave a peer after a
