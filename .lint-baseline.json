@@ -738,12 +738,6 @@
    "tests/e2e/test_web_ui.py",
    "browser-no-wait",
    "Locator.evaluate() measures a node a redraw can replace: read it through the page",
-   "275e6f6c73c19047"
-  ],
-  [
-   "tests/e2e/test_web_ui.py",
-   "browser-no-wait",
-   "Locator.evaluate() measures a node a redraw can replace: read it through the page",
    "2889ed68eb160f27"
   ],
   [
