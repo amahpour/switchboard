@@ -4603,50 +4603,44 @@
     }
   }
 
-  // A look that changed on a members frame (#1281): what is already on the page follows, with no reload. A look is an
-  // agent's (its name in any case, harness and device) in every room, so every copy of its lines the page keeps takes
-  // the new value, rooms that aren't showing and rooms it has left included: the live lines, the pins, a filtered
-  // log's rows and the window around a search result. The tiles on screen are repainted in place, so nothing moves
-  // under the reader. Usage is redrawn from its own rows; Home asks the broker again on the same frame
-  // (scheduleHome), and a search's hits draw no tile. The change is seen as a member's look differing from what
-  // this page had for it in the frame's room.
-  function applyLooks(r, before, now) {
-    let pins = false, usage = false;
-    for (const m of now) {
-      const old = before.find(function (x) { return sameAgent(x.name, x.host, x.harness, m); });
-      if (!old || lookKey(old) === lookKey(m)) continue;
-      for (const room of state.rooms.values()) {
-        const filtered = state.filter && state.filter.room === room.name ? state.filter.msgs : [];
-        const around = state.around && state.around.room === room.name ? state.around.msgs : [];
-        for (const x of room.msgs.concat(filtered, around, room.pins || [])) {
-          if (x.sender_kind === 'agent' && sameAgent(x.from, x.host, x.harness, m)) takeLook(x, m);
-        }
+  // A members frame says the look each of its agents has now (#1281), in every room: a look is an agent's, by its name
+  // in any case, its harness and its device. So whatever the page keeps of one of them that differs takes it, with no
+  // reload, rooms that aren't showing and rooms it has left included: the live lines, the pins, a filtered log's rows,
+  // the window around a search result and Usage's rows. The kept rows are compared, not only the member with what it
+  // was: an agent this page first sees in a room may have got its look a moment before. The tiles on screen are
+  // repainted in place, so nothing moves under the reader. Usage is redrawn from its own rows; Home asks the broker
+  // again on the same frame (scheduleHome), and a search's hits draw no tile.
+  function applyLooks(before, now) {
+    const agents = new Map(now.map(function (m) { return [agentKey(m.name, m.host, m.harness), m]; }));
+    const was = new Map(before.map(function (m) { return [agentKey(m.name, m.host, m.harness), m]; }));
+    const changed = new Set();
+    for (const [key, m] of agents) if (was.has(key) && lookKey(was.get(key)) !== lookKey(m)) changed.add(m);
+    const take = function (row, name) {  // a kept row of one of them: whether its look was another
+      const m = agents.get(agentKey(name, row.host, row.harness));
+      if (!m || lookKey(row) === lookKey(m)) return false;
+      if (m.look) row.look = m.look; else delete row.look;
+      changed.add(m);
+      return true;
+    };
+    for (const room of state.rooms.values()) {
+      const filtered = state.filter && state.filter.room === room.name ? state.filter.msgs : [];
+      const around = state.around && state.around.room === room.name ? state.around.msgs : [];
+      for (const x of room.msgs.concat(filtered, around, room.pins || [])) {
+        if (x.sender_kind === 'agent') take(x, x.from);
       }
-      pins = true;
-      repaintTiles($('log'), m);
-      usage = usageLooks(m) || usage;
     }
-    if (pins) renderPins();
+    const data = state.usageData || {};
+    let usage = false;
+    for (const x of (Array.isArray(data.agents) ? data.agents : [])
+      .concat(data.reviews && Array.isArray(data.reviews.agents) ? data.reviews.agents : [])) usage = take(x, x.name) || usage;
+    for (const m of changed) repaintTiles($('log'), m);
+    if (changed.size) renderPins();
     if (usage && state.usage) redrawUsage();
   }
 
-  // Whether a name, device and harness are the member ``m``'s: one agent, by the look's rule (#1281).
-  function sameAgent(name, host, harness, m) {
-    return String(name || '').toLowerCase() === String(m.name || '').toLowerCase()
-      && (host || '') === (m.host || '') && (harness || '') === (m.harness || '');
-  }
-
-  function takeLook(x, m) { if (m.look) x.look = m.look; else delete x.look; }
-
-  // The Usage page's rows of that agent, whatever their room, take its new look. Says whether it has any.
-  function usageLooks(m) {
-    const data = state.usageData;
-    if (!data) return false;
-    const rows = (Array.isArray(data.agents) ? data.agents : [])
-      .concat(data.reviews && Array.isArray(data.reviews.agents) ? data.reviews.agents : [])
-      .filter(function (x) { return sameAgent(x.name, x.host, x.harness, m); });
-    for (const x of rows) takeLook(x, m);
-    return rows.length > 0;
+  // One agent, by the look's rule (#1281): its name in any case, its device and its harness.
+  function agentKey(name, host, harness) {
+    return [String(name || '').toLowerCase(), host || '', harness || ''].join('\u0000');
   }
 
   // Draw Usage again with the reader's place and the keyboard left where they were: the focus may be on the
@@ -4666,7 +4660,7 @@
       if (!c || !c.dataset) continue;
       if (!c.dataset.tile) { repaintTiles(c, m); continue; }
       const [name, host, harness, slot] = JSON.parse(c.dataset.tile);
-      if (!sameAgent(name, host, harness, m)) continue;
+      if (agentKey(name, host, harness) !== agentKey(m.name, m.host, m.harness)) continue;
       const extra = ['mini', 'lg'].filter(function (k) { return c.classList.contains(k); }).join(' ');
       const next = avatar(slot, 'agent', name, extra, lookOf(m));
       c.className = next.className;
@@ -4713,7 +4707,7 @@
       const heldBefore = r.members;
       r.members = f.members || [];
       notifyApprovals(r, heldBefore, r.members);
-      applyLooks(r, heldBefore, r.members);
+      applyLooks(heldBefore, r.members);
       if (f.room === state.active) {
         renderBuddies();
         if (callOf(r)) renderListenSwitches(r);  // the call bar's Listening switches: one for each agent (#1059)

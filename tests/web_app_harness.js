@@ -878,7 +878,7 @@ const SCENARIOS = {
   },
 
   // A look is one agent's in every room (#1281): a members frame of a room it is in changes its lines in the room
-  // shown and in one that isn't, both rooms it has left, and leaves the same name on another device alone.
+  // shown and in one that isn't, both rooms it has left, and leaves the same name on another device alone. So does the first frame that has it.
   async agent_look_rooms() {
     const w = makeWorld([{ id: 1, name: '#build', created_at: 100 }, { id: 2, name: '#docs', created_at: 101 },
       { id: 3, name: '#ops', created_at: 102 }]);
@@ -915,6 +915,11 @@ const SCENARIOS = {
     await change(null);
     out.cleared = tiles();
     out.clearedOther = await show('#build');
+    // it leaves #ops and is back with a look set before this page heard it had joined: no change to see, only the look
+    ws.deliver({ t: 'members', room: '#ops', members: [] });
+    await change({ color: 'pink', letters: 'SC' });
+    out.firstSeen = tiles();
+    out.firstSeenOther = await show('#docs');
     return out;
   },
 
