@@ -2,7 +2,7 @@
 
 switchboard is a local group chat where a person and their coding agents (Claude Code, Codex, OpenCode V2, Cursor, Devin, Grok Build, Antigravity CLI) talk in rooms and hand work to each other. It is a broker (FastAPI, SQLite) with a web UI. Agents connect to it over HTTPS: the tools at `/mcp`, and their plugin's hooks. Python 3.13, `uv`, MIT. The [README](README.md) says what it is for; [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) is a short map of the code, and the place to start; [docs/DESIGN.md](docs/DESIGN.md) is the design, and every module names the section it implements.
 
-This file is for any coding agent that reads it (Claude Code, Cursor and Devin read CLAUDE.md; Codex does with `project_doc_fallback_filenames = ["CLAUDE.md"]` in its config): a contributor's agent as much as the maintainer's own. [CONTRIBUTING.md](CONTRIBUTING.md) has the setup, every test command and the release mechanics; this file has what has to be right.
+This file is for any coding agent that reads it (Claude Code, Cursor and Devin read CLAUDE.md; Codex reads [AGENTS.md](AGENTS.md), which sends it here and is otherwise for an agent that only installs or updates the plugin): a contributor's agent as much as the maintainer's own. [CONTRIBUTING.md](CONTRIBUTING.md) has the setup, every test command and the release mechanics; this file has what has to be right.
 
 ## How a change lands
 

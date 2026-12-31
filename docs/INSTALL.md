@@ -28,6 +28,8 @@ Open the printed link (`http://switchboard.localhost:7419/login?t=…`) in Chrom
 
 An agent reaches the broker over HTTPS, and nothing of switchboard's is installed on its machine (the plugin is the agent's own, from this repository). In the web UI, open **Settings → Agents**, name the machine and make an agent token. The card that shows the token, once, also shows the lines that connect each of Claude Code, Codex, Cursor and Devin; [Agents over HTTPS](USAGE.md#agents-over-https-a-preview) has them and the per-harness steps, Grok Build has [a guide of its own](guide/grok.md), and so has [Antigravity CLI](guide/antigravity.md). The same works on a hosted broker, with its address, and then there is no local broker or `start` to run.
 
+**On Windows with a desktop app,** plain `codex` and `claude` commands fail, because the apps keep their own copies off the PATH. For the ChatGPT desktop app (Codex): [install](guide/codex-windows.md#set-it-up), [update](guide/codex-windows.md#after-each-plugin-update). For the Claude desktop app: [install](USAGE.md#claude-desktop-windows), [update](USAGE.md#update-claude-code).
+
 `switchboard install` (it registered a hook script and a stdio MCP server with each harness's own config, with a diff and a backup) is retired as of 0.38.0 (#385). It now prints one line and exits 2, so an old script learns what happened. What an older install wrote is still in your harness configs, and does nothing now: the stdio MCP server and the hook script it names are gone from 0.38.0 (the server exits, with a line saying so; the hooks print nothing). Remove it with `switchboard uninstall` below.
 
 ## Uninstall

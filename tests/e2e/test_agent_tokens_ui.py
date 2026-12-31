@@ -23,6 +23,13 @@ from switchboard.broker.auth import WebOrigin, sha256_hex
 
 pytestmark = pytest.mark.e2e
 
+FIND_CLAUDE = (
+    r'$claude = (Get-ChildItem "$env:LOCALAPPDATA\Claude*\claude-code\*\*\claude.exe",'
+    r' "$env:LOCALAPPDATA\Claude*\*\claude-code\*\*\claude.exe" -ErrorAction SilentlyContinue'
+    r" | Sort-Object LastWriteTime | Select-Object -Last 1).FullName"
+)
+FIND_CODEX = r'$codex = "$((Get-AppxPackage OpenAI.Codex).InstallLocation)\app\resources\codex.exe"'
+
 ADMIN_PW = "correct horse battery"
 TOKEN = re.compile(r"^sbat_[A-Za-z0-9_-]{43}$")
 
@@ -281,7 +288,8 @@ def test_connect_gives_codex_its_plugin_its_server_and_its_token(
     page.click("#agent-token-make")
     token = page.locator("#agent-token-value").inner_text()
     expect(page.locator("#agent-connect-codex")).to_have_text(
-        "codex plugin marketplace add amahpour/switchboard && codex plugin add switchboard@switchboard"
+        "codex plugin marketplace add amahpour/switchboard\ncodex plugin add switchboard@switchboard",
+        use_inner_text=True,  # two lines, not "&&": Windows PowerShell 5.1 can't read that
     )
     origin = b.state.web_origin.origin
     config = page.locator("#agent-connect-codex-config").inner_text()
@@ -333,3 +341,117 @@ def test_connect_gives_opencode_v2_its_plugin_and_environment_token(
     open_settings(page, "agents")
     expect(page.locator("#agent-connect-opencode-config")).to_have_count(0)
     revoke_all(hosted)
+
+
+def test_connect_has_the_windows_desktop_app_steps_closed_until_asked_for(
+    ui: UI, hosted: tuple[InProcBroker, str]
+) -> None:
+    """With only the Claude or ChatGPT desktop app, Windows has no claude or codex command. Each of those
+    two steps has a closed disclosure that the keyboard opens, holding the PowerShell lines, which Copy
+    copies. Fails if one starts open, a line differs, Claude's holds the token or another address, Copy's
+    redraw closes it or drops focus (from the guide's link too, when "Copied" runs out), or the Windows
+    guide link is not made like the page's other one."""
+    b, _ = hosted
+    revoke_all(hosted)
+    checked_now(hosted)
+    origin = b.state.web_origin.origin
+    page = open_page(ui, hosted, permissions=["clipboard-read", "clipboard-write"])
+    open_settings(page, "agents")
+    page.fill("#agent-token-device", "win-box")
+    page.click("#agent-token-make")
+    token = page.locator("#agent-token-value").inner_text()
+    blocks = {
+        "claude": [
+            FIND_CLAUDE,
+            "& $claude plugin marketplace add amahpour/switchboard",
+            "& $claude plugin install switchboard@switchboard",
+            f"@{{ server_url = '{origin}'; token = (Read-Host 'Agent token') }} | ConvertTo-Json"
+            " | & $claude plugin configure switchboard@switchboard --values-stdin",
+        ],
+        "codex": [
+            FIND_CODEX,
+            "& $codex plugin marketplace add amahpour/switchboard",
+            "& $codex plugin add switchboard@switchboard",
+        ],
+    }
+    names = {"claude": "Claude", "codex": "ChatGPT"}
+    for app, lines in blocks.items():
+        toggle = page.get_by_role("button", name=f"On Windows, with the {names[app]} desktop app")
+        line = page.locator(f"#agent-connect-{app}-win")
+        expect(toggle).to_have_attribute("aria-expanded", "false")
+        expect(line).to_have_count(0)
+        toggle.press("Enter")
+        expect(toggle).to_have_attribute("aria-expanded", "true")
+        expect(toggle).to_be_focused()
+        expect(line).to_be_visible()
+        assert line.inner_text().splitlines() == lines
+        assert token not in line.inner_text()
+        copy = page.locator(f"#agent-connect-{app}-win-copy")
+        copy.press("Enter")
+        expect(copy).to_have_text("Copied")  # the card was redrawn
+        expect(copy).to_be_focused()
+        expect(toggle).to_have_attribute("aria-expanded", "true")
+        assert page.evaluate("navigator.clipboard.readText()") == "\n".join(lines)
+    guide = page.locator("#agent-win-codex-body a")
+    expect(guide).to_contain_text("Windows guide")
+    expect(guide).to_have_attribute("href", "https://amahpour.github.io/switchboard/guide/codex-windows/")
+    other = page.locator("#running-release")
+    for name in ("target", "rel", "class"):
+        value = other.get_attribute(name)
+        assert value
+        expect(guide).to_have_attribute(name, value)
+    copy = page.locator("#agent-connect-codex-win-copy")
+    copy.press("Enter")
+    expect(copy).to_have_text("Copied")
+    guide.focus()
+    expect(copy).to_have_text("Copy")  # "Copied" ran out, and the card was redrawn under the link
+    expect(guide).to_be_focused()
+    toggle = page.locator("#agent-win-claude")
+    toggle.press(" ")
+    expect(toggle).to_have_attribute("aria-expanded", "false")
+    expect(toggle).to_be_focused()
+    expect(page.locator("#agent-connect-claude-win")).to_have_count(0)
+    page.keyboard.press("Escape")
+    revoke_all(hosted)
+
+
+def test_the_windows_steps_fit_a_phone_at_the_larger_text_size(
+    ui: UI, hosted: tuple[InProcBroker, str]
+) -> None:
+    """The PowerShell lines are long. Open on a 390 px phone at the Larger text size, neither the page nor
+    the token's card may scroll sideways. Fails if a line or the disclosure's title keeps its full width."""
+    b, cookie = hosted
+    revoke_all(hosted)
+    checked_now(hosted)
+    origin = b.state.web_origin.origin
+    headers = {"Origin": origin, "X-Switchboard": "1"}
+    with httpx.Client(base_url=origin, headers=headers, cookies={"switchboard_session": cookie}) as c:
+        assert c.put("/api/me/preferences", json={"text_size": "larger"}).status_code == 200
+        try:
+            page = open_page(ui, hosted, **PHONE)
+            expect(page.locator("html")).to_have_attribute("data-text-size", "larger")
+            page.click("#rooms-toggle")
+            open_settings(page, "agents")
+            page.fill("#agent-token-device", "win-phone")
+            page.press("#agent-token-device", "Enter")
+            for app in ("claude", "codex"):
+                page.press(f"#agent-win-{app}", "Enter")
+                expect(page.locator(f"#agent-connect-{app}-win")).to_be_visible()
+            wide = page.evaluate(
+                """() => {
+                  const out = [];
+                  for (let n = document.getElementById('agent-token-new'); n; n = n.parentElement) {
+                    if (n.scrollWidth > n.clientWidth) out.push(n.id || n.className || n.tagName);
+                  }
+                  for (const n of document.querySelectorAll('#agent-token-new *')) {
+                    const box = n.getBoundingClientRect();
+                    const wide = box.width && box.right > window.innerWidth;
+                    if (wide) out.push(n.id || n.className || n.tagName);
+                  }
+                  return out;
+                }"""
+            )
+            assert wide == []
+        finally:
+            assert c.put("/api/me/preferences", json={"text_size": "default"}).status_code == 200
+            revoke_all(hosted)

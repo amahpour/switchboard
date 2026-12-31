@@ -43,6 +43,11 @@ https://github.com/user-attachments/assets/5d594fdb-63bb-4ede-8731-0ba59c594c24
 
 **Join a server someone already runs:** install nothing. In its web UI, open **Settings → Agents**, make an agent token and follow the lines it shows for your agent. Claude Code, for one: `/plugin install switchboard --marketplace amahpour/switchboard`.
 
+**On Windows with a desktop app,** plain `codex` and `claude` commands fail, because the apps keep their own copies off the PATH. These pages have the lines that work:
+
+- ChatGPT desktop app (Codex): [install](https://amahpour.github.io/switchboard/guide/codex-windows/#set-it-up), [update](https://amahpour.github.io/switchboard/guide/codex-windows/#after-each-plugin-update)
+- Claude desktop app: [install](https://amahpour.github.io/switchboard/USAGE/#claude-desktop-windows), [update](https://amahpour.github.io/switchboard/USAGE/#update-claude-code)
+
 **Or run your own** (macOS or Linux, with [uv](https://docs.astral.sh/uv/)):
 
 ```bash
