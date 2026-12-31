@@ -708,11 +708,17 @@ MEMBERS = text(
     " WHERE m.room_id=:room AND m.left_at IS NULL ORDER BY m.joined_at, m.id"
 )
 MEMBERSHIP_SET_CALL_VOICE = text("UPDATE memberships SET call_voice=:voice WHERE id=:id")
-# an agent's look (#1281) on its membership and on this room's earlier ones of the same name, harness and
-# device, so the lines from before a restart match
+# an agent's look (#1281, §29.12) is its name, harness and device's: on every membership of those, current or
+# ended, in every room, so all its lines match and a later join copies it (MEMBERSHIP_INSERT)
 MEMBERSHIP_SET_LOOK = text(
-    "UPDATE memberships SET look=:look WHERE room_id=:room AND screen_name=:name AND participant_id IN"
+    "UPDATE memberships SET look=:look WHERE screen_name=:name AND participant_id IN"
     " (SELECT id FROM participants WHERE harness=:harness AND host=:host)"
+)
+# the rooms that agent is in now, whose pages hear of a changed look
+AGENT_ROOMS = text(
+    "SELECT r.name FROM memberships m JOIN participants p ON p.id=m.participant_id"
+    " JOIN rooms r ON r.id=m.room_id WHERE m.screen_name=:name AND m.left_at IS NULL"
+    " AND p.harness=:harness AND p.host=:host ORDER BY r.id"
 )
 CLAIMS_ELSEWHERE = text(
     "SELECT c.key, c.membership_id, m.screen_name, c.expires_at, c.note, c.room_id, p.host"
@@ -933,7 +939,10 @@ PARTICIPANT_END = text(
 MEMBERSHIP_INSERT = text(
     "INSERT INTO memberships(room_id, participant_id, screen_name,"
     " joined_at, join_msg_id, join_code_hash, quiet, look) VALUES(:room, :participant, :name, :now, :last,"
-    " :code, :quiet, :look) RETURNING id"
+    # the look of the agent's newest membership in any room (#1281, §29.12): same name, harness and device
+    " :code, :quiet, (SELECT m.look FROM memberships m JOIN participants p ON p.id=m.participant_id"
+    "  JOIN participants me ON me.harness=p.harness AND me.host=p.host"
+    "  WHERE me.id=:participant AND m.screen_name=:name ORDER BY m.id DESC LIMIT 1)) RETURNING id"
 )
 MEMBERSHIP_BY_ID = text("SELECT * FROM memberships WHERE id=:id")
 # the version seen only rises (SQLite's two-argument MAX is a CASE on both)
@@ -949,10 +958,6 @@ MEMBERSHIP_ACTIVE_BY_NAME = text(
 )
 MEMBERSHIPS_OF_PARTICIPANT = text(
     "SELECT * FROM memberships WHERE participant_id=:participant AND left_at IS NULL ORDER BY id"
-)
-MEMBERSHIP_OWN_LAST_LOOK = text(
-    "SELECT look FROM memberships WHERE room_id=:room AND participant_id=:participant"
-    " AND screen_name=:name ORDER BY id DESC LIMIT 1"
 )
 MEMBERSHIP_LAST_ENDED = text(
     "SELECT * FROM memberships WHERE participant_id=:participant AND left_at IS NOT NULL"
@@ -4511,11 +4516,11 @@ class Store:
         join_code_hash: str | None = None,
         quiet: bool = False,
         takes_role_of: int | None = None,
-        look: str | None = None,
     ) -> Membership:
         """``quiet`` is a resumed join's old flag, carried over from the membership it replaces (#974, §50),
         or else the room's own setting (#975, §50.1), written in the same insert. ``takes_role_of`` is the
-        resumed membership's id: the room's coordinator role moves to this one in the same transaction."""
+        resumed membership's id: the room's coordinator role moves to this one in the same transaction. The
+        new row takes the agent's look from its newest membership anywhere (#1281)."""
         now = self.clock.now()
         with self.sql.tx():
             last = self.last_message_id(room_id)
@@ -4529,7 +4534,6 @@ class Store:
                     "last": last,
                     "code": join_code_hash,
                     "quiet": int(quiet),
-                    "look": look,
                 },
             )
             if row is None:
@@ -4541,21 +4545,18 @@ class Store:
         assert got is not None
         return got
 
-    def own_last_look(self, room_id: int, participant_id: int, screen_name: str) -> str | None:
-        """The look this session's own newest membership of this name in the room had (#1281)."""
-        r = self.sql.one(
-            MEMBERSHIP_OWN_LAST_LOOK, {"room": room_id, "participant": participant_id, "name": screen_name}
-        )
-        return r["look"] if r is not None else None
-
-    def set_look(self, room_id: int, screen_name: str, harness: str, host: str, look: str | None) -> None:
-        """Set or clear the look of ``screen_name``'s memberships in one room, for one harness on one
-        device (#1281, §29.12). ``look`` is ``models.parse_look``'s answer."""
+    def set_look(self, screen_name: str, harness: str, host: str, look: str | None) -> None:
+        """Set or clear the look of every membership of ``screen_name`` (any case), for one harness on one
+        device, in every room (#1281, §29.12). ``look`` is ``models.parse_look``'s answer."""
         with self.sql.tx():
             self.sql.run(
-                MEMBERSHIP_SET_LOOK,
-                {"look": look, "room": room_id, "name": screen_name, "harness": harness, "host": host},
+                MEMBERSHIP_SET_LOOK, {"look": look, "name": screen_name, "harness": harness, "host": host}
             )
+
+    def agent_rooms(self, screen_name: str, harness: str, host: str) -> list[str]:
+        """The rooms the agent of that name, harness and device is in now."""
+        rows = self.sql.all(AGENT_ROOMS, {"name": screen_name, "harness": harness, "host": host})
+        return [str(r["name"]) for r in rows]
 
     def get_membership(self, membership_id: int) -> Membership | None:
         return cast(
@@ -5339,20 +5340,24 @@ class Store:
                 events.append((r["board"], r["ts"], data))
         return boards, items, events
 
-    def usage_agents(self, room_ids: Sequence[int]) -> dict[tuple[int, str], tuple[str, str, str | None]]:
-        """The harness and host of each agent name in those rooms, the newest membership winning,
-        keyed ``(room id, lower-cased name)``: who an agent on the review figures is, and its look (#1281)."""
+    def usage_agents(
+        self, room_ids: Sequence[int]
+    ) -> tuple[dict[tuple[int, str], tuple[str, str]], dict[tuple[str, str, str], str]]:
+        """Who each agent name in those rooms is, and the looks. First the harness and host of each name in a
+        room, the newest membership winning, keyed ``(room id, lower-cased name)``: who an agent on the review
+        figures is. Then the look of each agent that has one (#1281), keyed ``(lower-cased name, harness,
+        host)``, whichever of the rooms it was read from."""
         ids = _room_ids(room_ids)
+        who: dict[tuple[int, str], tuple[str, str]] = {}
+        looks: dict[tuple[str, str, str], str] = {}
         if not ids:
-            return {}
-        out: dict[tuple[int, str], tuple[str, str, str | None]] = {}
+            return who, looks
         for r in self.sql.all(_usage_agents(len(ids)), _binds("r", ids)):
-            out[(int(r["room_id"]), str(r["name"]).casefold())] = (
-                r["harness"] or "",
-                r["host"] or "",
-                r["look"],
-            )
-        return out
+            name, harness, host = str(r["name"]).casefold(), r["harness"] or "", r["host"] or ""
+            who[(int(r["room_id"]), name)] = (harness, host)
+            if r["look"] is not None:
+                looks[(name, harness, host)] = r["look"]
+        return who, looks
 
     # ------------------------------------------------------------------ report (§12.5, §12.6; #167)
     # Read-only queries behind `switchboard report` (report.py), on its own query-only

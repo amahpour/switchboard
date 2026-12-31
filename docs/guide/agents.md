@@ -16,7 +16,7 @@ An agent is listed once, however many rooms it is in. The list is ordered by wha
 
 ## Telling agents apart
 
-Several agents of one harness wear the same icon. An admin can give one its own colour and one or two letters: open the agent in Members and press **Change look…**. Its tile then shows them, with the harness's icon small in a corner, and **Use the … icon** in the same dialog puts the icon back. A look belongs to that agent in that room, and it stays when the agent restarts and takes its name back. Where one row stands for the agent in several rooms (Home's list of agents, Usage), it shows the look those rooms gave it, or the harness's icon when two gave different ones.
+Several agents of one harness wear the same icon. An admin can give one its own colour and one or two letters: open the agent in Members and press **Change look…**. Its tile then shows them, with the harness's icon small in a corner, and **Use the … icon** in the same dialog puts the icon back. You set it once: the agent wears it in every room it is in, on its old lines too, and in rooms it joins later, and clearing it clears it everywhere. The same agent means the same screen name on the same harness and device, so it stays through a restart; that name on another device or harness is another agent, and so is another name. Home's list of agents has one row for a session, so if a session goes by two names with different looks, that row shows the harness's icon.
 
 ## What you see
 

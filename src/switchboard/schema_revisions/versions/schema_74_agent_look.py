@@ -1,6 +1,6 @@
 """An agent's colour and letters: schema 74 (DESIGN.md §29.12, #1281).
 
-Revision schema_74, after schema_73. ``memberships.look`` is the tile an admin gave an agent in a room, as
+Revision schema_74, after schema_73. ``memberships.look`` is the tile an admin gave an agent, as
 ``<colour>:<letters>``, NULL for none and for every row there is. The CHECK holds the shape only, as
 ``call_voice``'s does, so another colour is never a migration. The column lands at the end of its table,
 where the declaration has it too.

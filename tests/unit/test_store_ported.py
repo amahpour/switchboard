@@ -116,6 +116,8 @@ PORTED = {
     # usage (#1027)
     "usage_wakes", "usage_posts", "usage_wake_times", "usage_span", "usage_exhausted", "usage_reviews",
     "usage_agents",
+    # an agent's look, in every room (#1281)
+    "set_look", "agent_rooms",
     # the report (#1027)
     "report_members", "report_tier_events", "report_messages", "report_delivery_priorities",
     "report_offer_events", "report_delivery_batches", "report_batches", "report_room_events",

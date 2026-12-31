@@ -2488,8 +2488,9 @@ def install(app: FastAPI, state: "BrokerState") -> None:
         except ServiceError as e:
             return _svc_err(e)
 
-    # An agent's colour and letters (#1281, §29.12): an admin's, by the rule of the avatar uploads, for a room
-    # they can see. No agent has a way here: these are the web session's routes alone.
+    # An agent's colour and letters (#1281, §29.12): an admin's, by the rule of the avatar uploads, set
+    # through a room they can see and worn in every room. No agent has a way here: these are the web
+    # session's routes alone.
     def set_look(request: Request, slug: str, name: str, look: str | None) -> Response:
         w = who(request)
         if w is None or w.must_reset:

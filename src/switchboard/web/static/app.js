@@ -249,6 +249,7 @@
         const openerKey = opener && opener.dataset ? opener.dataset.focus || null : null;
         const openerBox = openerKey && opener.parentElement ? opener.parentElement.closest('[id]') : null;
         const settings = options.kind === 'settings';
+        unsetAttr(dlg, 'aria-describedby');  // shared: only the look dialog sets it
         const form = el(settings ? 'div' : 'form', 'app-dialog-form' + (settings ? ' settings-content' : ''));
         form.noValidate = true;
         const title = el('h2', null, options.title);
@@ -269,7 +270,11 @@
           body.id = 'app-dialog-body';
           form.append(body);
         }
-        if (options.note) form.append(el('p', 'app-dialog-note', options.note));  // a smaller second line
+        if (options.note) {  // a smaller second line
+          const note = el('p', 'app-dialog-note', options.note);
+          note.id = 'app-dialog-note';
+          form.append(note);
+        }
         let name = null;
         let validName = null;
         let rulesInput = null;
@@ -417,6 +422,8 @@
         // an agent's look (#1281): a preview at the log's size, the colours as radios, two letters
         let lookRadios = null, lookLetters = null, lookError = null, lookValue = null;
         if (options.kind === 'look') {
+          // who the change reaches is said with the dialog's name, not only on the way through it
+          dlg.setAttribute('aria-describedby', 'app-dialog-body app-dialog-note');
           const preview = el('div', 'look-preview');
           const colours = el('fieldset', 'look-colors');
           colours.append(el('legend', null, 'Colour'));
@@ -693,8 +700,9 @@
   }
   function harnessOf(h) { return HARNESS[h] || HARNESS.unknown; }
 
-  // An agent's look (#1281, §29.12): the colour and letters an admin gave it in a room. A colour becomes a class only
-  // if it is one of these, and letters only if they are one or two of A-Z and 0-9: else the tile is drawn as ever.
+  // An agent's look (#1281, §29.12): the colour and letters an admin gave it, shown in every room it is in. A colour
+  // becomes a class only if it is one of these, and letters only if they are one or two of A-Z and 0-9: else the tile
+  // is drawn as ever.
   const LOOK_COLORS = ['blue', 'teal', 'green', 'olive', 'orange', 'red', 'pink', 'violet'];
   const LOOK_LETTERS = /^[A-Z0-9]{1,2}$/;
   function lookOf(o) {
@@ -3654,7 +3662,7 @@
     cu.addEventListener('click', function () { setMenu(!ui.menu); });
     if (wake) row.append(wake);
     row.append(hold, quietBtn, coord, cu);
-    // its colour and letters in this room (#1281): an admin's, as the avatar uploads are
+    // its colour and letters, in every room (#1281): an admin's to set, as the avatar uploads are
     if (state.me && state.me.can_set_icons) {
       const look = btn('btn', 'Change look…');
       look.id = 'insp-look';
@@ -4595,42 +4603,50 @@
     }
   }
 
-  // A look that changed on a members frame (#1281): the tiles already on the page follow, with no reload. Only for a
-  // member that was here before with another look, so a new holder of a name leaves the old lines as the broker has
-  // them. Every copy of the room's messages the page keeps takes the new value for its next drawing: the live
-  // lines, the pins, a filtered log's rows and the window around a search result. The tiles on screen are
-  // repainted in place, so nothing moves under the reader. Usage is redrawn from its own rows; Home asks the
-  // broker again on the same frame (scheduleHome), and a search's hits draw no tile.
+  // A look that changed on a members frame (#1281): what is already on the page follows, with no reload. A look is an
+  // agent's (its name in any case, harness and device) in every room, so every copy of its lines the page keeps takes
+  // the new value, rooms that aren't showing and rooms it has left included: the live lines, the pins, a filtered
+  // log's rows and the window around a search result. The tiles on screen are repainted in place, so nothing moves
+  // under the reader. Usage is redrawn from its own rows; Home asks the broker again on the same frame
+  // (scheduleHome), and a search's hits draw no tile. The change is seen as a member's look differing from what
+  // this page had for it in the frame's room.
   function applyLooks(r, before, now) {
-    let pins = false;
+    let pins = false, usage = false;
     for (const m of now) {
-      const old = before.find(function (x) { return x.name === m.name && (x.host || '') === (m.host || '') && x.harness === m.harness; });
+      const old = before.find(function (x) { return sameAgent(x.name, x.host, x.harness, m); });
       if (!old || lookKey(old) === lookKey(m)) continue;
-      const filtered = state.filter && state.filter.room === r.name ? state.filter.msgs : [];
-      const around = state.around && state.around.room === r.name ? state.around.msgs : [];
-      for (const x of r.msgs.concat(filtered, around, r.pins || [])) {
-        if (x.sender_kind !== 'agent' || x.from !== m.name || (x.host || '') !== (m.host || '') || x.harness !== m.harness) continue;
-        if (m.look) x.look = m.look; else delete x.look;
+      for (const room of state.rooms.values()) {
+        const filtered = state.filter && state.filter.room === room.name ? state.filter.msgs : [];
+        const around = state.around && state.around.room === room.name ? state.around.msgs : [];
+        for (const x of room.msgs.concat(filtered, around, room.pins || [])) {
+          if (x.sender_kind === 'agent' && sameAgent(x.from, x.host, x.harness, m)) takeLook(x, m);
+        }
       }
       pins = true;
-      if (r.name === state.active) repaintTiles($('log'), m);
-      usageLooks(r, m);
+      repaintTiles($('log'), m);
+      usage = usageLooks(m) || usage;
     }
-    if (pins && r.name === state.active) renderPins();
+    if (pins) renderPins();
+    if (usage && state.usage) redrawUsage();
   }
 
-  // The Usage page's rows of one agent in one room take its new look, and the page is drawn again if it is up.
-  function usageLooks(r, m) {
+  // Whether a name, device and harness are the member ``m``'s: one agent, by the look's rule (#1281).
+  function sameAgent(name, host, harness, m) {
+    return String(name || '').toLowerCase() === String(m.name || '').toLowerCase()
+      && (host || '') === (m.host || '') && (harness || '') === (m.harness || '');
+  }
+
+  function takeLook(x, m) { if (m.look) x.look = m.look; else delete x.look; }
+
+  // The Usage page's rows of that agent, whatever their room, take its new look. Says whether it has any.
+  function usageLooks(m) {
     const data = state.usageData;
-    if (!data) return;
+    if (!data) return false;
     const rows = (Array.isArray(data.agents) ? data.agents : [])
-      .concat(data.reviews && Array.isArray(data.reviews.agents) ? data.reviews.agents : []);
-    for (const x of rows) {
-      if (x.room !== r.name || String(x.name).toLowerCase() !== m.name.toLowerCase() || x.harness !== m.harness
-        || (x.host || '') !== (m.host || '')) continue;
-      if (m.look) x.look = m.look; else delete x.look;
-    }
-    if (state.usage) redrawUsage();
+      .concat(data.reviews && Array.isArray(data.reviews.agents) ? data.reviews.agents : [])
+      .filter(function (x) { return sameAgent(x.name, x.host, x.harness, m); });
+    for (const x of rows) takeLook(x, m);
+    return rows.length > 0;
   }
 
   // Draw Usage again with the reader's place and the keyboard left where they were: the focus may be on the
@@ -4650,7 +4666,7 @@
       if (!c || !c.dataset) continue;
       if (!c.dataset.tile) { repaintTiles(c, m); continue; }
       const [name, host, harness, slot] = JSON.parse(c.dataset.tile);
-      if (name !== m.name || host !== (m.host || '') || harness !== (m.harness || '')) continue;
+      if (!sameAgent(name, host, harness, m)) continue;
       const extra = ['mini', 'lg'].filter(function (k) { return c.classList.contains(k); }).join(' ');
       const next = avatar(slot, 'agent', name, extra, lookOf(m));
       c.className = next.className;
@@ -10430,8 +10446,8 @@
     else await submitText('/coordinator ' + m.name + ' ' + (answer.actions.length ? answer.actions.join(',') : 'none'));
   }
 
-  // Change look (#1281, §29.12): the colour and letters of one agent in this room. The dialog saves for itself, so a
-  // refusal stays in it; the members frame that follows draws the change.
+  // Change look (#1281, §29.12): the colour and letters of one agent, set from this room for all of them. The dialog
+  // saves for itself, so a refusal stays in it; the members frames that follow draw the change.
   async function openLook(m) {
     const r = activeRoom();
     if (!r) return;
@@ -10440,6 +10456,7 @@
     const path = '/api/rooms/' + encodeURIComponent(r.slug) + '/members/' + encodeURIComponent(m.name) + '/look';
     await openDialog({
       kind: 'look', title: 'Look of ' + m.name, body: 'A colour and letters for its tile in ' + r.name + '.',
+      note: 'Shown in every room this agent is in.',
       agent: m,
       initial: current || { color: LOOK_COLORS.find(function (c) { return used.indexOf(c) < 0; }) || LOOK_COLORS[0], letters: lettersFor(m.name) },
       clearLabel: current ? 'Use the ' + harnessOf(avatarOf(m))[1] + ' icon' : null,
@@ -12015,15 +12032,6 @@
     return kind + '_' + (period === 'week' ? 'week' : 'today');
   }
 
-  // The look of a row that folds an agent's rooms (§29.12): the one its rooms gave it, a room with none not
-  // counting. Two rooms that differ leave the harness's icon, whatever a later room says.
-  function foldLook(row, from) {
-    const key = lookKey(from);
-    if (!key) return;
-    if (row.lookSeen === undefined) { row.lookSeen = key; row.look = from.look; }
-    else if (row.lookSeen !== key) { row.lookSeen = null; delete row.look; }
-  }
-
   // One row per agent, its rooms folded together, for the period; busiest first, and an agent with nothing in
   // the period is left out.
   function usageAgentRows(data, period) {
@@ -12034,10 +12042,10 @@
       const key = [String(a.name || '').toLowerCase(), a.harness || '', a.host || ''].join('\u0000');
       let row = byKey.get(key);
       if (!row) {
-        row = { name: String(a.name || ''), host: a.host || '', harness: a.harness || '', wakes: 0, posts: 0, rooms: [] };
+        // a row is one name, harness and device, which is one agent: every room's row of it has its look (#1281)
+        row = { name: String(a.name || ''), host: a.host || '', harness: a.harness || '', look: a.look, wakes: 0, posts: 0, rooms: [] };
         byKey.set(key, row);
       }
-      foldLook(row, a);
       row.wakes += wakes;
       row.posts += posts;
       if (typeof a.room === 'string' && !row.rooms.includes(a.room)) row.rooms.push(a.room);
@@ -12058,10 +12066,10 @@
       const key = [String(a.name || '').toLowerCase(), a.harness || '', a.host || ''].join('\u0000');
       let row = byKey.get(key);
       if (!row) {
-        row = { name: String(a.name || ''), host: a.host || '', harness: a.harness || '', raised: 0, confirmed: 0, dropped: 0 };
+        // one agent, as above: its look is the same on each of its rooms' rows
+        row = { name: String(a.name || ''), host: a.host || '', harness: a.harness || '', look: a.look, raised: 0, confirmed: 0, dropped: 0 };
         byKey.set(key, row);
       }
-      foldLook(row, a);
       row.raised += raised;
       row.confirmed += whole(w.confirmed);
       row.dropped += whole(w.dropped);
