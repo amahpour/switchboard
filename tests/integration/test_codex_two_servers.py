@@ -170,9 +170,9 @@ def test_messages_on_both_servers_at_once_both_arrive_labelled(two: Any, codex_o
 @pytest.mark.parametrize("why", ["never joined", "left", "paused"])
 def test_a_thread_with_no_room_to_wait_for_ends_its_turn(two: Any, codex_on: Any, why: str) -> None:
     """The turn of a thread that is in no room on either server ends at once, whether it never joined or left
-    its last room, and so does one whose rooms are all paused (DESIGN §8.5). Fails if the bridge reads an empty
-    answer as a quiet room: it asked both servers again, with no pause, for the hook's whole day, and Codex
-    showed the thread as busy all that time."""
+    its last room, and so does one whose rooms are all paused (DESIGN §8.5). Fails if the bridge reads an
+    empty answer as a quiet room: it asked both servers again, with no pause, for the hook's whole day, and
+    Codex showed the thread as busy all that time."""
     a, b = two
     br = codex_on(a.base, make_token(a), b.base, make_token(b)) if why == "never joined" else None
     br = br or joined(a, b, codex_on)

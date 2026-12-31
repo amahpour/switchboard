@@ -150,8 +150,8 @@ RESTARTING = "Error executing tool hook: switchboard is restarting; try again in
 
 def test_a_server_that_is_away_does_not_keep_a_thread_it_never_held(monkeypatch: pytest.MonkeyPatch) -> None:
     """The first server has nothing for the thread and the second can't be reached and never answered for it
-    (a home server, from elsewhere). The turn ends after a few tries. Fails if a network error counts as a room
-    to wait for: every thread, one that never used switchboard included, would look busy for a day."""
+    (a home server, from elsewhere). The turn ends after a few tries. Fails if a network error counts as a
+    room to wait for: every thread, one that never used switchboard included, would look busy for a day."""
     br = bridge(["say"], ["say"])
     out, asked = stop_with(monkeypatch, br, "{}", [None])
     assert out == "{}" and asked.count("two") == ts.UNKNOWN_TRIES
@@ -166,8 +166,9 @@ def test_a_server_the_thread_waits_on_is_waited_for_through_its_failures(
     monkeypatch: pytest.MonkeyPatch, trouble: str | None
 ) -> None:
     """The second server held this thread before, and now can't be reached, says it is restarting, or answers
-    in a shape the bridge doesn't know, more often than an unknown server gets tries. None of those says "in no
-    room", so its later message still wakes the thread. Fails if anything but an empty answer ends the wait."""
+    in a shape the bridge doesn't know, more often than an unknown server gets tries. None of those says "in
+    no room", so its later message still wakes the thread. Fails if anything but an empty answer ends the
+    wait."""
     br = bridge(["say"], ["say"])
     br.held[("second", "thread")] = True
     out, _ = stop_with(monkeypatch, br, "{}", [trouble] * (ts.UNKNOWN_TRIES + 2) + [NEWS])
