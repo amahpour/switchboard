@@ -252,6 +252,7 @@ The sign-in is an agent token: it shows in **Settings → Agents** as "signed in
 /plugin install switchboard --marketplace amahpour/switchboard
 ```
 
+<a id="claude-desktop-windows"></a>
 On Windows with only the Claude desktop app, you can run this in PowerShell instead, with your switchboard's address. It asks for the agent token, which stays out of PowerShell's history. Then quit the app completely and open it again.
 
 ```powershell
