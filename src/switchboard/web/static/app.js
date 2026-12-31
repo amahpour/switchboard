@@ -6908,7 +6908,9 @@
         '& $codex plugin add switchboard@switchboard',
       ].join('\n'), 'agent-connect-codex-win'));
       const rest = el('p', null, 'The rest (config.toml, the variables, approving the hooks) is in the ');
-      rest.append(windowsGuideLink(), '.');
+      const guide = windowsGuideLink();
+      guide.dataset.focus = 'agent-win-codex-guide';  // "Copied" running out redraws the card under it
+      rest.append(guide, '.');
       body.append(rest);
     }));
     box.append(codex);

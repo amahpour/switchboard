@@ -349,7 +349,8 @@ def test_connect_has_the_windows_desktop_app_steps_closed_until_asked_for(
     """With only the Claude or ChatGPT desktop app, Windows has no claude or codex command. Each of those
     two steps has a closed disclosure that the keyboard opens, holding the PowerShell lines, which Copy
     copies. Fails if one starts open, a line differs, Claude's holds the token or another address, Copy's
-    redraw closes it or drops focus, or the Windows guide link is not made like the page's other one."""
+    redraw closes it or drops focus (from the guide's link too, when "Copied" runs out), or the Windows
+    guide link is not made like the page's other one."""
     b, _ = hosted
     revoke_all(hosted)
     checked_now(hosted)
@@ -399,6 +400,12 @@ def test_connect_has_the_windows_desktop_app_steps_closed_until_asked_for(
         value = other.get_attribute(name)
         assert value
         expect(guide).to_have_attribute(name, value)
+    copy = page.locator("#agent-connect-codex-win-copy")
+    copy.press("Enter")
+    expect(copy).to_have_text("Copied")
+    guide.focus()
+    expect(copy).to_have_text("Copy")  # "Copied" ran out, and the card was redrawn under the link
+    expect(guide).to_be_focused()
     toggle = page.locator("#agent-win-claude")
     toggle.press(" ")
     expect(toggle).to_have_attribute("aria-expanded", "false")
