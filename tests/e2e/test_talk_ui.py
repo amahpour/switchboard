@@ -19,6 +19,7 @@ import pytest
 from conftest import PHASE_REPORTS, sanitize_env
 from playwright.sync_api import Browser, Page, Route, expect
 from test_web_ui import PHONE, UI, open_room
+from test_webhook_ui import HOLD_SETTINGS_ME
 from ui_world import UIWorld, wait_js
 
 from switchboard.broker.speech import UNREACHABLE, SpeechFiles
@@ -222,6 +223,102 @@ def test_stop_ends_the_reading_and_the_setting_turns_it_off(ui: UI) -> None:
         page.click("#settings-tab-appearance")
         page.click("#settings-aloud-on")
         expect(page.locator("#settings-aloud-on")).to_have_attribute("aria-pressed", "true")
+
+
+@pytest.mark.parametrize("lands", ["while the save is out", "after the save"])
+def test_the_sheets_own_check_does_not_undo_read_aloud_off(ui: UI, lands: str) -> None:
+    """Settings asks for /api/me as it opens, and that answer, from before the save, lands while Off is being
+    saved (a slow CI run on Postgres) or just after. Off shows as chosen, and still does when Settings is
+    opened again. Fails if the save's answer goes into the account object that check replaced, or if the
+    check puts the older choice back: the button said On, and replies were read, until a reload."""
+    page = ui.open(
+        None, init_script=STUB + HOLD_SETTINGS_ME.replace("/api/me/webhook", "/api/me/preferences")
+    )
+    page.evaluate("(on) => { window.__holdMe = true; window.__releaseOnPut = on; }", "while" in lands)
+    on, off = page.locator("#settings-aloud-on"), page.locator("#settings-aloud-off")
+    try:
+        page.click("#me-settings")
+        page.click("#settings-tab-appearance")
+        wait_js(page, "() => window.__meReceived")  # the held answer is from before the save
+        off.click()
+        expect(on).to_be_enabled()  # the save is done
+        assert page.evaluate("() => window.__meApplied") == ("while" in lands)  # the order this case names
+        page.evaluate("() => window.__releaseMe()")
+        wait_js(page, "() => window.__meApplied")
+        expect(off).to_have_attribute("aria-pressed", "true")
+        page.keyboard.press("Escape")
+        expect(page.locator("#app-dialog")).to_be_hidden()
+        page.click("#me-settings")
+        page.click("#settings-tab-appearance")
+        expect(off).to_have_attribute("aria-pressed", "true")
+        expect(on).to_have_attribute("aria-pressed", "false")
+    finally:
+        ui.world.put("/api/me/preferences", {"read_aloud": True})
+
+
+def held(page: Page, url: str) -> list[Route]:
+    """Requests to ``url`` wait in the list this returns, until a test lets one go on (``continue_()``)."""
+    out: list[Route] = []
+    page.route(url, lambda route: out.append(route))
+    return out
+
+
+def test_a_save_that_lands_in_a_reopened_settings_sheet_shows_there(ui: UI) -> None:
+    """Off is being saved when Settings is closed and opened again, and the save lands then. The open sheet
+    shows Off. Fails if the answer marks the buttons of the sheet that was closed: the new one said On."""
+    page = ui.open(None, init_script=STUB)
+    saves = held(page, "**/api/me/preferences")
+    off = page.locator("#settings-aloud-off")
+    try:
+        page.click("#me-settings")
+        page.click("#settings-tab-appearance")
+        with page.expect_request("**/api/me/preferences"):
+            off.click()
+        page.keyboard.press("Escape")
+        expect(page.locator("#app-dialog")).to_be_hidden()
+        with page.expect_response("**/api/me"):
+            page.click("#me-settings")
+        page.click("#settings-tab-appearance")
+        expect(off).to_have_attribute("aria-pressed", "false")
+        saves[0].continue_()
+        expect(off).to_have_attribute("aria-pressed", "true")
+        expect(page.locator("#settings-aloud-on")).to_have_attribute("aria-pressed", "false")
+    finally:
+        ui.world.put("/api/me/preferences", {"read_aloud": True})
+
+
+def test_a_theme_chosen_meanwhile_keeps_the_newer_read_aloud_choice(ui: UI) -> None:
+    """A theme is chosen here while Settings' own check is out, then another browser chooses Off, and the
+    check's answer says so. Both choices show. Fails if the theme's save, older than that answer, brings
+    every other setting back with it."""
+    page = ui.open(None, init_script=STUB)
+    checks = held(page, "**/api/me")
+    try:
+        with page.expect_request("**/api/me"):
+            page.click("#me-settings")
+        page.click("#settings-tab-appearance")
+        page.click("#settings-theme-dark")
+        expect(page.locator("#settings-theme-dark")).to_have_attribute("aria-pressed", "true")
+        ui.world.put("/api/me/preferences", {"read_aloud": False})
+        checks[0].continue_()
+        expect(page.locator("#settings-aloud-off")).to_have_attribute("aria-pressed", "true")
+        expect(page.locator("#settings-theme-dark")).to_have_attribute("aria-pressed", "true")
+    finally:
+        ui.world.put("/api/me/preferences", {"read_aloud": True, "theme": "system"})
+
+
+def test_settings_shows_a_read_aloud_choice_made_in_another_browser(ui: UI) -> None:
+    """The page was loaded with On, and another browser of the same person chose Off since. Settings, opened
+    with no reload, shows Off. Fails if only the choices with a text or a number are brought up to date."""
+    page = ui.open(None, init_script=STUB)
+    try:
+        ui.world.put("/api/me/preferences", {"read_aloud": False})
+        page.click("#me-settings")
+        page.click("#settings-tab-appearance")
+        expect(page.locator("#settings-aloud-off")).to_have_attribute("aria-pressed", "true")
+        expect(page.locator("#settings-aloud-on")).to_have_attribute("aria-pressed", "false")
+    finally:
+        ui.world.put("/api/me/preferences", {"read_aloud": True})
 
 
 def test_escape_ends_the_reading_and_leaves_the_draft_alone(ui: UI) -> None:
