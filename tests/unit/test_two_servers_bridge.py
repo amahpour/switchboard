@@ -126,8 +126,9 @@ def stop_with(
     monkeypatch: pytest.MonkeyPatch, br: Any, first: str | None, second: list[str | None], pause: float = 0.0
 ) -> tuple[str, list[str]]:
     """A Stop against servers that answer at once: the first always ``first``, the second each of ``second``
-    in turn, then its last (None: it can't be reached). ``pause`` is the longest wait between tries of a
-    failing server. The answer, and which servers were asked."""
+    in turn, then its last (None: it can't be reached; ``STALLED``: it takes the request and never answers).
+    ``pause`` is the longest wait between tries of a failing server. The answer, and which servers were
+    asked."""
     asked: list[str] = []
 
     async def call(up: Any, fields: Any, meta: Any, read_s: float) -> str:
@@ -136,6 +137,8 @@ def stop_with(
         text = first if up is br.primary else second[min(asked.count("two"), len(second)) - 1]
         if text is None:
             raise ts.Unavailable("down")
+        if text == STALLED:
+            await asyncio.Event().wait()
         return text
 
     monkeypatch.setattr(br, "_hook_call", call)
@@ -144,20 +147,26 @@ def stop_with(
     return asyncio.run(asyncio.wait_for(br.stop(fields, {}), 10)), asked
 
 
+STALLED = "stalled"
 NEWS = '{"decision": "block", "reason": "news"}'
 RESTARTING = "Error executing tool hook: switchboard is restarting; try again in a minute"
 
 
-def test_a_server_that_is_away_does_not_keep_a_thread_it_never_held(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The first server has nothing for the thread and the second can't be reached and never answered for it
-    (a home server, from elsewhere). The turn ends after a few tries. Fails if a network error counts as a
-    room to wait for: every thread, one that never used switchboard included, would look busy for a day."""
+@pytest.mark.parametrize("trouble", [None, STALLED])
+def test_a_server_that_is_away_does_not_keep_a_thread_it_never_held(
+    monkeypatch: pytest.MonkeyPatch, trouble: str | None
+) -> None:
+    """The first server has nothing for the thread, and the second never answered for it: it can't be reached
+    (a home server, from elsewhere), or it takes the request and says nothing. The turn ends after a few
+    tries. Fails if such a server counts as a room to wait for: every thread, one that never used switchboard
+    included, would look busy for a day."""
+    monkeypatch.setattr(ts, "STOP_READ_S", 0.05)
     br = bridge(["say"], ["say"])
-    out, asked = stop_with(monkeypatch, br, "{}", [None])
+    out, asked = stop_with(monkeypatch, br, "{}", [trouble])
     assert out == "{}" and asked.count("two") == ts.UNKNOWN_TRIES
     # it has been away for long: the next turn asks it once more and ends, with no pause first
     br.second.failures = 50
-    out, asked = stop_with(monkeypatch, br, "{}", [None], pause=3600.0)
+    out, asked = stop_with(monkeypatch, br, "{}", [trouble], pause=3600.0)
     assert out == "{}" and asked.count("two") == 1
 
 
