@@ -920,6 +920,10 @@ const SCENARIOS = {
     await change({ color: 'pink', letters: 'SC' });
     out.firstSeen = tiles();
     out.firstSeenOther = await show('#docs');
+    ws.deliver({ t: 'members', room: '#ops', members: [] });
+    await change(null);  // and back again, cleared meanwhile
+    out.firstSeenCleared = tiles();
+    out.firstSeenClearedOther = await show('#build');
     return out;
   },
 

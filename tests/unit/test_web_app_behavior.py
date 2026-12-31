@@ -1070,13 +1070,15 @@ def test_a_changed_look_reaches_rooms_the_frame_is_not_for() -> None:
     """#1281: a look is the agent's in every room. A members frame of #ops, where it is, repaints its old line
     in #build, on screen, which it has left, and #docs, not on screen, draws with it too; cleared, both lose
     it. The same name on another device keeps the harness's tile. An agent first seen in #ops with its look
-    already set changes them too. Fails if only that room changes, or only a member seen before counts."""
+    already set, or already cleared, changes them too. Fails if only that room changes, or only a member
+    seen before counts."""
     out = run("agent_look_rooms")
     plain, teal = "avatar h-claude", "avatar look c-teal"
     assert out["before"] == [plain, plain]
     assert out["shown"] == out["notShown"] == [teal, plain]
     assert out["cleared"] == out["clearedOther"] == [plain, plain]
     assert out["firstSeen"] == out["firstSeenOther"] == ["avatar look c-pink", plain]
+    assert out["firstSeenCleared"] == out["firstSeenClearedOther"] == [plain, plain]
 
 
 def test_a_usage_row_of_several_rooms_wears_its_agents_look() -> None:
