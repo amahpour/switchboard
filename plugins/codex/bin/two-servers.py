@@ -755,9 +755,8 @@ class Bridge:
                 reason = block_reason(text)
                 if reason is None and text != "{}":  # an error a restarting broker sends, or an unknown shape
                     raise Unavailable(GENERIC_ERR.format(label=up.label))
-            except (
-                Exception
-            ):  # Unavailable, or anything the answer did to the parser: this broker said nothing
+            except Exception:
+                # Unavailable, or anything the answer did to the parser: this broker said nothing
                 up.failures += 1
                 return None
             up.failures = 0
