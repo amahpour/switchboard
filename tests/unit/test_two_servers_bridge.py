@@ -37,13 +37,16 @@ def bridge(first: list[str] | None, second: list[str] | None) -> Any:
 
 
 def test_a_backoff_after_a_thousand_failures_does_not_overflow() -> None:
-    """A broker that has failed 5000 times in a row is still asked again, after the longest pause. Fails
-    with OverflowError if ``2.0 ** (failures - 1)`` is computed before it is capped (past about 1025)."""
+    """A broker that this thread waits for and that has failed 5000 times in a row is still asked again, after
+    the longest pause. Fails with OverflowError if ``2.0 ** (failures - 1)`` is computed before it is capped
+    (past about 1025), and if the leg never gets to its back-off (a request is counted as a failure)."""
     br = bridge(["say"], ["say"])
     br.second.failures = 5000
+    br.held[("second", "thread")] = True  # one it doesn't wait for is tried with no back-off
     woke = asyncio.Event()
     woke.set()  # the other side has woken the thread: the leg ends in its back-off, nothing sent
-    assert asyncio.run(br._leg(br.second, {}, {}, woke)) is None
+    assert asyncio.run(br._leg(br.second, {"session_id": "thread"}, {}, woke)) is None
+    assert br.second.failures == 5000
 
 
 def test_the_hook_tool_is_no_tools_call_with_either_prefix() -> None:
@@ -197,6 +200,80 @@ def test_a_join_counts_before_the_first_stop(monkeypatch: pytest.MonkeyPatch) ->
     asyncio.run(br.tools_call(call))
     out, _ = stop_with(monkeypatch, br, "{}", [None] * (ts.UNKNOWN_TRIES + 2) + [NEWS])
     assert "news" in out
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        {"content": [{"type": "text", "text": '{"ok":false,"error":"no such room","code":"not_found"}'}]},
+        {"content": [{"type": "text", "text": '{"ok":true}'}], "isError": True},
+        {"content": [{"type": "text", "text": "Error executing tool join"}]},
+    ],
+)
+def test_a_refused_join_is_no_room_to_wait_for(
+    monkeypatch: pytest.MonkeyPatch, refusal: dict[str, Any]
+) -> None:
+    """A join the server refused, or that failed, doesn't make the bridge wait for that server when it then
+    goes down. Fails if any answer to a join counts as one: the thread would look busy for a day."""
+    br = bridge(["join"], ["join"])
+
+    async def refused(method: str, params: Any, read_s: float) -> dict[str, Any]:
+        return refusal
+
+    monkeypatch.setattr(br.second, "request", refused)
+    asyncio.run(br.tools_call({"name": "second_join", "arguments": {}, "_meta": {"threadId": "thread"}}))
+    out, asked = stop_with(monkeypatch, br, "{}", [None])
+    assert out == "{}" and asked.count("two") == ts.UNKNOWN_TRIES
+
+
+@pytest.mark.parametrize("other", ["a finished tool hook", "a running tool hook", "a second Stop"])
+def test_a_wait_that_another_hook_of_the_thread_ended_goes_on(
+    monkeypatch: pytest.MonkeyPatch, other: str
+) -> None:
+    """A broker ends a held Stop at once, with the same empty answer as for "in no room", when another hook of
+    the session arrives. The bridge sent that hook, so it asks again, and the later message wakes the thread.
+    Fails if a quick empty answer always means "in no room": the thread would sleep through its messages."""
+    br = bridge(["say"], ["say"])
+    monkeypatch.setattr(ts, "DISTURBED_S", 0.0)
+    fields = {"session_id": "thread", "event": "Stop" if other == "a second Stop" else "PostToolUse"}
+    stops: list[str] = []
+
+    async def main() -> str:
+        done = asyncio.Event()
+        beside: list[asyncio.Task[Any]] = []
+
+        async def call(up: Any, sent: Any, meta: Any, read_s: float) -> str:
+            if asyncio.current_task() in beside or sent["event"] != "Stop":
+                if other == "a running tool hook":
+                    await done.wait()
+                return "{}"
+            stops.append(up.label)
+            if up is br.primary:
+                return "{}"
+            if stops.count("two") == 1:
+                beside.append(asyncio.ensure_future(br.hook(fields, {})))
+                await asyncio.sleep(0)  # it has started
+                if other == "a finished tool hook":
+                    await beside[0]
+                return "{}"
+            done.set()
+            return NEWS
+
+        monkeypatch.setattr(br, "_hook_call", call)
+        if other == "a second Stop":
+            real = br.stop
+
+            async def first_only(f: Any, m: Any) -> str:
+                return "{}" if asyncio.current_task() in beside else await real(f, m)
+
+            monkeypatch.setattr(br, "stop", first_only)
+        out = await br.hook({"session_id": "thread", "event": "Stop", "wait_s": "86390"}, {})
+        await asyncio.gather(*beside)
+        return ts.text_of(out)
+
+    out = asyncio.run(asyncio.wait_for(main(), 10))
+    assert json.loads(out)["reason"] == "[switchboard server: two]\nnews"
+    assert stops.count("two") == 2
 
 
 @pytest.fixture

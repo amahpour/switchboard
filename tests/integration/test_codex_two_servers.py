@@ -222,6 +222,32 @@ def test_a_thread_in_a_room_on_one_server_waits_round_after_round(two: Any, code
     assert "later news" in reply["reason"]
 
 
+@pytest.mark.parametrize("other", ["a tool's hook", "a second Stop", "a second Stop, cancelled"])
+def test_a_wait_goes_on_when_another_hook_of_the_thread_ended_it(two: Any, codex_on: Any, other: str) -> None:
+    """The real broker ends a held Stop when another hook of the session arrives, and answers as it does for a
+    thread in no room. The thread is in a room, so one Stop goes on waiting and a message still wakes it.
+    Fails if that answer ends the wait: nothing would wake the thread until its person typed."""
+    a, b = two
+    br = on_second_only(a, b, codex_on)
+    pid = pid_of(b)
+    stop = br.send_call("hook", THREAD_A, session_id=THREAD_A, event="Stop", wait_s="86390")
+    until(lambda: parked(b, pid))
+    first = b.on_loop(b.state.engine.sinks.parks_for, pid)[0].id
+    if other == "a tool's hook":
+        br.hook(THREAD_A, event="PostToolUse", tool_name="shell", tool_use_id="use-1")
+    else:
+        second = br.send_call("hook", THREAD_A, session_id=THREAD_A, event="Stop", wait_s="86390")
+    until(lambda: all(s.id != first for s in b.on_loop(b.state.engine.sinks.parks_for, pid)))
+    if other == "a second Stop, cancelled":
+        br.send("notifications/cancelled", {"requestId": second}, notify=True)
+    elif other == "a second Stop":
+        assert Bridge.text(br.result(second, 30)["result"]) == "{}"  # one of the two waits, not both in turn
+    until(lambda: parked(b, pid))
+    say(b, "still listening")
+    reply = json.loads(Bridge.text(br.result(stop, 30)["result"]))
+    assert "still listening" in reply["reason"]
+
+
 def test_a_thread_removed_from_its_last_room_stops_waiting(two: Any, codex_on: Any) -> None:
     """A person removes the thread from its only room while it waits: the wait ends by itself. Fails if only a
     leave before the Stop is noticed, and the removed thread looks busy for the rest of the day."""
