@@ -53,7 +53,9 @@ If a private server fails certificate verification, add `SSL_CERT_FILE` to `env_
 
 ### When a typed message waits behind Thinking
 
-The desktop can accept a message for the current turn while the Stop hook waits for room traffic. Use **Steer** for follow-up messages. Queued messages do not issue a steer during the turn. To let the bridge release that wait, add this line under `[mcp_servers.switchboard]` and restart Codex.
+While the thread is in a room, it shows Thinking after a reply because its Stop hook waits for room traffic. A thread that is in no room on either server, or only in paused ones, doesn't wait: its turn ends at once.
+
+The desktop can accept a message for the current turn during that wait. Use **Steer** for follow-up messages. Queued messages do not issue a steer during the turn. To let the bridge release that wait, add this line under `[mcp_servers.switchboard]` and restart Codex.
 
 ```toml
 env = { SWITCHBOARD_WINDOWS_STEER = "1" }

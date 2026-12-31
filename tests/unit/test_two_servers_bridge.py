@@ -122,6 +122,73 @@ def test_a_stop_request_that_never_ends_is_given_up_at_the_deadline(monkeypatch:
     assert br.second.failures == 1
 
 
+def stop_with(
+    monkeypatch: pytest.MonkeyPatch, br: Any, first: str | None, second: list[str | None], pause: float = 0.0
+) -> tuple[str, list[str]]:
+    """A Stop against servers that answer at once: the first always ``first``, the second each of ``second``
+    in turn, then its last (None: it can't be reached). ``pause`` is the longest wait between tries of a
+    failing server. The answer, and which servers were asked."""
+    asked: list[str] = []
+
+    async def call(up: Any, fields: Any, meta: Any, read_s: float) -> str:
+        asked.append(up.label)
+        assert len(asked) < 50, "the Stop asks and asks"
+        text = first if up is br.primary else second[min(asked.count("two"), len(second)) - 1]
+        if text is None:
+            raise ts.Unavailable("down")
+        return text
+
+    monkeypatch.setattr(br, "_hook_call", call)
+    monkeypatch.setattr(ts, "BACKOFF_MAX_S", pause)
+    fields = {"event": "Stop", "session_id": "thread", "wait_s": "86390"}
+    return asyncio.run(asyncio.wait_for(br.stop(fields, {}), 10)), asked
+
+
+NEWS = '{"decision": "block", "reason": "news"}'
+RESTARTING = "Error executing tool hook: switchboard is restarting; try again in a minute"
+
+
+def test_a_server_that_is_away_does_not_keep_a_thread_it_never_held(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The first server has nothing for the thread and the second can't be reached and never answered for it
+    (a home server, from elsewhere). The turn ends after a few tries. Fails if a network error counts as a room
+    to wait for: every thread, one that never used switchboard included, would look busy for a day."""
+    br = bridge(["say"], ["say"])
+    out, asked = stop_with(monkeypatch, br, "{}", [None])
+    assert out == "{}" and asked.count("two") == ts.UNKNOWN_TRIES
+    # it has been away for long: the next turn asks it once more and ends, with no pause first
+    br.second.failures = 50
+    out, asked = stop_with(monkeypatch, br, "{}", [None], pause=3600.0)
+    assert out == "{}" and asked.count("two") == 1
+
+
+@pytest.mark.parametrize("trouble", [None, RESTARTING, '{"decision": "approve"}'])
+def test_a_server_the_thread_waits_on_is_waited_for_through_its_failures(
+    monkeypatch: pytest.MonkeyPatch, trouble: str | None
+) -> None:
+    """The second server held this thread before, and now can't be reached, says it is restarting, or answers
+    in a shape the bridge doesn't know, more often than an unknown server gets tries. None of those says "in no
+    room", so its later message still wakes the thread. Fails if anything but an empty answer ends the wait."""
+    br = bridge(["say"], ["say"])
+    br.held[("second", "thread")] = True
+    out, _ = stop_with(monkeypatch, br, "{}", [trouble] * (ts.UNKNOWN_TRIES + 2) + [NEWS])
+    assert json.loads(out)["reason"] == "[switchboard server: two]\nnews"
+
+
+def test_a_join_counts_before_the_first_stop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A thread that joined in this turn is waited for on that server even when its first Stop finds it down.
+    Fails if only an earlier Stop can say that the thread is in a room there."""
+    br = bridge(["join"], ["join"])
+
+    async def ok(method: str, params: Any, read_s: float) -> dict[str, Any]:
+        return {"content": [{"type": "text", "text": '{"ok":true}'}]}
+
+    monkeypatch.setattr(br.second, "request", ok)
+    call = {"name": "second_join", "arguments": {}, "_meta": {"threadId": "thread"}}
+    asyncio.run(br.tools_call(call))
+    out, _ = stop_with(monkeypatch, br, "{}", [None] * (ts.UNKNOWN_TRIES + 2) + [NEWS])
+    assert "news" in out
+
+
 @pytest.fixture
 def desktop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, str, str, dt.datetime]:
     """Use recorded inputs, with the UTC date pinned across midnight regardless of local time."""
@@ -389,6 +456,7 @@ def test_one_server_steer_releases_a_quiet_stop_after_the_request_finished(
             return json.dumps({"decision": "block", "reason": _p[0]}) if _p else "{}"
 
         monkeypatch.setattr(br, "_hook_call", hook_call)
+        monkeypatch.setattr(ts, "HELD_S", 0.0)  # the server held it: only the steer can end the wait
         monkeypatch.setattr(ts, "desktop_logs", lambda: (Path("."),))
         monkeypatch.setattr(ts, "desktop_steered", lambda *_, _r=rounds: bool(_r))  # true after the request
         assert asyncio.run(br.stop({"session_id": "thread", "wait_s": "86390"}, {})) == want
