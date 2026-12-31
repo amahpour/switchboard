@@ -242,9 +242,16 @@ BADGES = """(where) => {
 }"""
 
 
+# nothing that ends is still moving: the Inspector slides in from the window's edge, and a phone's sheets rise
+STILL = """() => document.getAnimations().every((a) => a.playState !== 'running'
+  || a.effect.getComputedTiming().iterations === Infinity)"""
+
+
 def badges(page: Page, where: str) -> dict[str, Any]:
-    """What ``BADGES`` finds under ``where``, once its first badge is on the page."""
+    """What ``BADGES`` finds under ``where``, once its first badge is on the page and in its place. (Measured
+    while the Inspector was still sliding in, the badge was outside the window, and so "cut".)"""
     expect(page.locator(f"{where} .avatar.look:not(.mini) .look-badge").first).to_be_visible()
+    wait_js(page, STILL)
     got: dict[str, Any] = page.evaluate(BADGES, where)
     assert got["checked"], (where, got)
     return got
@@ -400,7 +407,7 @@ def test_one_request_at_a_time_and_the_focus_comes_back(ui: UI, world: UIWorld, 
     expected_refusal(ui)
 
 
-# ------------------------------------------------------------------ Usage, and a search result (F5, F6)
+# ------------------------------------------------------------------ Usage, and a search result (F5, F6, F9)
 def test_usage_wears_the_look_its_rooms_gave_in_both_lists_and_follows_a_change(
     ui: UI, world: UIWorld
 ) -> None:
@@ -441,6 +448,33 @@ def test_usage_wears_the_look_its_rooms_gave_in_both_lists_and_follows_a_change(
     page.reload()
     expect(page.locator("#st-conn")).to_have_text("Connected")
     wear("avatar look c-teal")  # as a fresh load draws it too
+
+
+def test_usage_keeps_the_readers_place_when_a_look_changes(ui: UI, world: UIWorld) -> None:
+    """A changed look draws Usage again. A reader who pressed Last 7 days and scrolled down with the wheel
+    still has the focus on that button, out of sight: the page stays where they are, and the focus stays on
+    the button. Fails if putting the focus back scrolls to it."""
+    room, name = "look-usage-scroll", "usage-reader"
+    world.create_room(room)
+    world.add_agents(f"#{room}", (name,))
+    world.agent_say(f"#{room}", name, "Done: the build is green.")
+    world.set_member_harness(f"#{room}", name, "codex")
+    page = ui.open(room)
+    page.set_viewport_size({"width": 1280, "height": 420})
+    page.click("#usage-nav")
+    week = page.locator('#usage .usage-switch-btn[data-period="week"]')
+    tile = page.locator("#usage-agents li", has_text=name).locator(".avatar:not(.look-badge)")
+    expect(tile).to_have_class("avatar h-codex")
+    week.click()
+    expect(week).to_be_focused()
+    page.mouse.move(700, 300)
+    page.mouse.wheel(0, 260)
+    wait_js(page, "() => document.getElementById('usage').scrollTop === 260")
+    expect(week).not_to_be_in_viewport()
+    world.put(f"/api/rooms/{room}/members/{name}/look", {"color": "teal", "letters": "UR"})
+    expect(tile).to_have_class("avatar look c-teal")
+    assert page.evaluate("() => document.getElementById('usage').scrollTop") == 260
+    expect(week).to_be_focused()
 
 
 def test_a_window_around_a_search_result_keeps_a_changed_look(ui: UI, world: UIWorld) -> None:

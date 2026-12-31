@@ -4633,13 +4633,16 @@
     if (state.usage) redrawUsage();
   }
 
-  // Draw Usage again with the keyboard left where it was: the period switch, or a room's link.
+  // Draw Usage again with the reader's place and the keyboard left where they were: the focus may be on the
+  // period switch or a room's link that is scrolled out of sight.
   function redrawUsage() {
     const root = $('usage');
     const list = function () { return Array.from(root.querySelectorAll('button, a')); };
     const at = list().indexOf(document.activeElement);
+    const scroll = root.scrollTop;
     renderUsage();
-    if (at >= 0 && list()[at]) list()[at].focus();
+    if (at >= 0 && list()[at]) list()[at].focus({ preventScroll: true });
+    root.scrollTop = scroll;
   }
 
   function repaintTiles(node, m) {
