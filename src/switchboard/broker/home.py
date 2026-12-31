@@ -22,7 +22,7 @@ from switchboard import notify, reviews
 from switchboard.broker import agents_view, cloud_agents
 from switchboard.broker.service import ServiceError, is_member
 from switchboard.envelope import clean, first_line
-from switchboard.models import Message, Room
+from switchboard.models import Message, Room, look_field
 
 BOARD_LINE = "Review board"  # how the board starts the lines it posts for an agent
 LIST_MARK = re.compile(r"^(?:[-*+]|\d+[.)])\s+")
@@ -113,6 +113,7 @@ def _question_cards(me: str, room: Room, questions: list[tuple[Message, bool]]) 
             "from_kind": m.sender_kind,
             "harness": m.sender_harness,
             **_cloud_key(m),
+            **(look_field(m.sender_look) if m.sender_kind == "agent" else {}),
             "host": m.sender_host,
             "text": _question_text(m.text, me),
             "ts": m.ts,
@@ -231,6 +232,7 @@ def _done_turns(room: Room, done: list[Message]) -> list[dict[str, Any]]:
             "who": m.sender_name,
             "harness": m.sender_harness,
             **_cloud_key(m),
+            **look_field(m.sender_look),  # a finished turn is an agent's
             "ts": m.ts,
             "id": m.id,
             "text": _first_line(m.text, 140),
@@ -303,6 +305,7 @@ def _live(
                 "agent": m["screen_name"],
                 "harness": m["harness"],
                 **({"_membership": m["membership_id"]} if m["harness"] == cloud_agents.HARNESS else {}),
+                **look_field(m["look"]),
                 "host": m["host"],
                 "busy": m["status"] == "busy",
                 "note": first_line(clean(m["status_line"] or ""))[:TITLE_MAX],

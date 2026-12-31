@@ -1012,3 +1012,75 @@ def test_a_filter_note_does_not_call_an_older_admitted_row_the_newest() -> None:
     assert out["before"] == "The newest 2 messages with files"
     assert out["ids"] == ["300", "800", "801"]
     assert out["note"] == "3 messages with files shown"
+
+
+def test_an_agent_with_a_look_wears_its_colour_and_letters_with_its_harness_in_the_corner() -> None:
+    """#1281: a member and its lines show ``.avatar.look.c-<colour>`` with the letters and a small
+    ``.avatar.h-<harness>`` badge; a reply's 16 px preview has no badge; an agent with none, one whose colour
+    the page doesn't know and one whose letters are markup are drawn as ever; a members frame with another
+    look repaints the lines already on the page, and one with none brings the harness's tile back; the dialog
+    opens with the current look, or letters from the name and a colour no other member uses, and only an admin
+    has its button. Fails if a server value becomes a class unchecked, the badge is missing, or old lines keep
+    the old look."""
+    out = run("agent_look")
+    teal = {
+        "cls": "avatar look c-teal",
+        "letters": "DL",
+        "badge": "avatar h-claude look-badge",
+        "text": "DL",
+    }
+    members = out["members"]
+    assert members[0] == teal
+    assert [t["cls"] for t in members[1:]] == [
+        "avatar h-claude",
+        "avatar h-codex",
+        "avatar h-claude",
+        "avatar h-claude",
+    ]
+    assert all(t["badge"] is None and t["letters"] is None for t in members[1:])
+    log = out["log"]
+    assert log[0] == teal
+    mini = [t for t in log if "mini" in t["cls"]]
+    assert mini == [{"cls": "avatar look c-teal mini", "letters": "DL", "badge": None, "text": "DL"}]
+    changed = [(t["cls"], t["letters"], t["badge"]) for t in out["changed"]]
+    assert changed == [
+        ("avatar look c-pink", "P", "avatar h-claude look-badge"),
+        ("avatar h-claude", None, None),
+        ("avatar look c-pink mini", "P", None),
+        ("avatar look c-blue", "CX", "avatar h-codex look-badge"),
+    ]
+    assert [t["cls"] for t in out["cleared"]] == [
+        "avatar h-claude",
+        "avatar h-claude",
+        "avatar h-claude mini",
+        "avatar h-codex",
+    ]
+    dialogs = out["dialogs"]
+    assert dialogs["dispatch-linux"]["letters"] == "DL" and dialogs["dispatch-linux"]["color"] == ["teal"]
+    assert dialogs["dispatch-linux"]["clear"] == ["Use the Claude Code icon"]
+    # no look yet: letters from the name, the first colour nobody else in the room has (teal is taken)
+    assert (dialogs["claude-1"]["letters"], dialogs["claude-1"]["color"]) == ("C1", ["blue"])
+    assert (dialogs["codex"]["letters"], dialogs["codex"]["color"]) == ("CO", ["blue"])
+    assert dialogs["codex"]["clear"] == []
+    assert dialogs["codex"]["names"] == "Blue Teal Green Olive Orange Red Pink Violet".split()
+    assert out["plainButtons"] == 0
+
+
+def test_a_usage_row_of_several_rooms_wears_the_look_they_gave_it() -> None:
+    """#1281: a Usage row, in Agents and in Reviews, shows the look its rooms gave the agent, a room with none
+    not counting and in either order; the harness's icon when two differ, whatever a third says; and only the
+    rows of the period shown are counted. Fails if the rows drop the look or take the first room's."""
+    out = run("usage_looks")
+    teal, codex = "avatar look c-teal", "avatar h-codex"
+    today = {
+        "one": teal,
+        "agree": teal,
+        "differ": codex,
+        "with_without": teal,
+        "without_with": teal,
+        "then_agrees": codex,
+        "earlier": teal,  # the room that gave another look was not active today
+    }
+    assert out["today"] == {"agents": today, "reviews": today}
+    week = {**today, "earlier": codex}
+    assert out["week"] == {"agents": week, "reviews": week}

@@ -191,6 +191,9 @@ function makeWorld(rooms) {
         return [200, { boards: Array.isArray(b) ? b : b ? [b] : [] }];
       };
     }
+    if (method === 'GET' && url.indexOf('/api/usage') === 0) {
+      return function () { return [200, server.usage || { agents: [], reviews: { agents: [] }, rooms: [] }]; };
+    }
     if (method === 'GET' && url === '/api/home') {
       return function () {
         server.homeGets += 1;
@@ -495,6 +498,16 @@ async function buildRoom(members) {
   return { w: w, ws: ws };
 }
 
+async function buildRoomWithMe(me, members) {
+  const w = makeWorld([{ id: 1, name: '#build', created_at: 100 }]);
+  w.server.me = me;
+  w.location.hash = '#build';
+  const ws = await boot(w);
+  ws.deliver({ t: 'members', room: '#build', members: members });
+  await settle();
+  return { w: w, ws: ws };
+}
+
 function rowInfo(w) {
   return w.$('log').children.map(function (c) {
     return { cls: c.className, role: c.attrs.role || null, text: c.textContent, from: c.dataset.from || null,
@@ -782,6 +795,130 @@ const SCENARIOS = {
 
   // Cloud agents (#1083, §49.16): waiting messages are a neutral line, never "Parked", and a connection whose
   // client is Claude Code's shows as Claude Code (label and tile only: the tier stays cloud).
+  // An agent's look (#1281): the tile and its badge in Members and the log, no badge at 16 px, a colour the page
+  // doesn't know drawn as today, a members frame that changes it repainting the lines already there, and the
+  // letters and colour the dialog opens with.
+  async agent_look() {
+    const base = MEMBERS[0];
+    const names = ['dispatch-linux', 'claude-1', 'codex', 'odd', 'bad'];
+    const looks = {
+      'dispatch-linux': { color: 'teal', letters: 'DL' },
+      odd: { color: 'chartreuse', letters: 'OD' },
+      bad: { color: 'teal', letters: '<b>' },
+    };
+    const members = names.map(function (n) {
+      return Object.assign({}, base, { name: n, host: '', harness: n === 'codex' ? 'codex' : 'claude' },
+        looks[n] ? { look: looks[n] } : {});
+    });
+    const { w, ws } = await buildRoom(members);
+    const tile = function (a) {
+      const badge = a.children.filter(function (c) { return c.classList && c.classList.contains('look-badge'); })[0];
+      const letters = a.children.filter(function (c) { return c.classList && c.classList.contains('look-letters'); })[0];
+      return { cls: a.className, letters: letters ? letters.textContent : null, badge: badge ? badge.className : null,
+               text: a.textContent };
+    };
+    const tiles = function (root) {
+      return findAll(root, function (n) {
+        return n.classList && n.classList.contains('avatar') && !n.classList.contains('look-badge') &&
+          !n.classList.contains('human') && !n.classList.contains('sys');
+      }).map(tile);
+    };
+    const line = function (id, from, extra) {
+      ws.deliver({ t: 'msg', room: '#build', msg: chat(id, from, 'line ' + id, extra || {}) });
+    };
+    line(10, 'dispatch-linux', { look: looks['dispatch-linux'] });
+    line(11, 'claude-1');
+    line(12, 'codex', { harness: 'codex', reply_to: 10 });
+    await settle();
+    const out = { members: tiles(w.$('buddy-list')), log: tiles(w.$('log')) };
+    const changed = members.map(function (m) {
+      if (m.name === 'dispatch-linux') return Object.assign({}, m, { look: { color: 'pink', letters: 'P' } });
+      if (m.name === 'codex') return Object.assign({}, m, { look: { color: 'blue', letters: 'CX' } });
+      return m;
+    });
+    ws.deliver({ t: 'members', room: '#build', members: changed });
+    await settle();
+    out.changed = tiles(w.$('log'));
+    ws.deliver({ t: 'members', room: '#build', members: members.map(function (m) {
+      const n = Object.assign({}, m);
+      delete n.look;
+      return n;
+    }) });
+    await settle();
+    out.cleared = tiles(w.$('log'));
+
+    // the dialog, for an admin
+    w.server.me = { human: 'alice', can_set_icons: true };
+    const other = await buildRoomWithMe(w.server.me, members);
+    const dialog = async function (name) {
+      click(memberButton(other.w, name));
+      await settle();
+      const open = findAll(other.w.$('insp-body'), function (n) { return n.id === 'insp-look'; })[0];
+      click(open);
+      await settle();
+      const dlg = other.w.$('app-dialog');
+      const radios = findAll(dlg, function (n) { return n.tag === 'input' && n.type === 'radio'; });
+      const got = {
+        letters: findAll(dlg, function (n) { return n.id === 'app-dialog-look-letters'; })[0].value,
+        color: radios.filter(function (r) { return r.checked; }).map(function (r) { return r.value; }),
+        names: radios.map(function (r) { return r.attrs['aria-label']; }),
+        clear: findAll(dlg, function (n) { return n.id === 'app-dialog-look-clear'; }).map(function (n) { return n.textContent; }),
+      };
+      dlg.close('cancel');
+      await settle();
+      return got;
+    };
+    out.dialogs = {};
+    for (const n of ['dispatch-linux', 'claude-1', 'codex']) out.dialogs[n] = await dialog(n);
+    const plain = await buildRoom(members);
+    click(memberButton(plain.w, 'claude-1'));
+    await settle();
+    out.plainButtons = findAll(plain.w.$('insp-body'), function (n) { return n.id === 'insp-look'; }).length;
+    return out;
+  },
+
+  // Usage folds an agent's rooms into one row (#1281): the look they gave it, none when two differ, counting only
+  // the rows of the period shown. Both of its lists, today and then the last 7 days.
+  async usage_looks() {
+    const w = makeWorld([{ id: 1, name: '#build', created_at: 100 }]);
+    const teal = { color: 'teal', letters: 'TL' };
+    const pink = { color: 'pink', letters: 'PK' };
+    // name -> its rows, one a room: [look, woken today]
+    const cases = { one: [[teal, true]], agree: [[teal, true], [teal, true]], differ: [[teal, true], [pink, true]],
+      with_without: [[teal, true], [null, true]], without_with: [[null, true], [teal, true]],
+      then_agrees: [[teal, true], [pink, true], [teal, true]], earlier: [[teal, true], [pink, false]] };
+    const agents = [], reviews = [];
+    for (const name of Object.keys(cases)) {
+      cases[name].forEach(function (c, i) {
+        const base = Object.assign({ name: name, harness: 'codex', host: '', room: '#r' + i }, c[0] ? { look: c[0] } : {});
+        const n = c[1] ? 1 : 0;
+        agents.push(Object.assign({ wakes_today: n, wakes_week: 1, posts_today: 0, posts_week: 0 }, base));
+        const win = { raised: n, confirmed: 0, dropped: 0 };
+        reviews.push(Object.assign({ today: win, week: { raised: 1, confirmed: 0, dropped: 0 } }, base));
+      });
+    }
+    w.server.usage = { agents: agents, reviews: { agents: reviews }, rooms: [] };
+    await boot(w);
+    click(w.$('usage-nav'));
+    await settle();
+    w.$('usage').querySelector = function () { return null; };  // the switch looks for itself, to keep the focus
+    const tiles = function (id) {
+      const list = findAll(w.$('usage'), function (n) { return n.id === id; })[0];
+      const out = {};
+      for (const li of list.children) {
+        const tile = findAll(li, function (n) { return n.classList && n.classList.contains('avatar'); })[0];
+        const name = findAll(li, function (n) { return n.classList && n.classList.contains('usage-agent-name'); })[0];
+        out[name.textContent.split(' ')[0]] = tile.className;
+      }
+      return out;
+    };
+    const out = { today: { agents: tiles('usage-agents'), reviews: tiles('usage-reviews') } };
+    click(findAll(w.$('usage'), function (n) { return n.attrs && n.attrs['data-period'] === 'week'; })[0]);
+    await settle();
+    out.week = { agents: tiles('usage-agents'), reviews: tiles('usage-reviews') };
+    return out;
+  },
+
   async cloud_members() {
     const cloud = { harness: 'cloud', status: 'idle', tier: 'cloud', tier_note: 'pull only', away: null,
       approval_mode: 'unknown', held: false, inflight: 0, parked: false, parked_reason: null, host: 'phone' };

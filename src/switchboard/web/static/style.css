@@ -87,6 +87,16 @@
   --h-claude-fg: #ffffff;
   --h-opencode-bg: #2f6f73;
   --h-opencode-fg: #ffffff;
+  /* an agent's look (#1281, DESIGN.md §29.12): the letters' colour on each of the eight, 4.5:1 or more */
+  --look-fg: #ffffff;
+  --look-blue: #1f5fbf;
+  --look-teal: #0f6e70;
+  --look-green: #2b7a34;
+  --look-olive: #66660d;
+  --look-orange: #a54a00;
+  --look-red: #b3261e;
+  --look-pink: #ad2766;
+  --look-violet: #6b46c1;
   /* the agents' icons (#62, #441, DESIGN.md §29.9): the only files this stylesheet loads, each pinned */
   --h-codex-img: url('/static/agents/codex-light.png');
   --h-codex-tile: #ffffff;
@@ -195,6 +205,16 @@
     --h-claude-fg: #ffffff;
     --h-opencode-bg: #2f6f73;
     --h-opencode-fg: #ffffff;
+    /* an agent's look (#1281, DESIGN.md §29.12): the letters' colour on each of the eight, 4.5:1 or more */
+    --look-fg: #111114;
+    --look-blue: #7ab0ff;
+    --look-teal: #5fcbc5;
+    --look-green: #80cf86;
+    --look-olive: #c6c65c;
+    --look-orange: #ffa65e;
+    --look-red: #ff8f85;
+    --look-pink: #ff92c2;
+    --look-violet: #bba3ff;
     --h-codex-img: url('/static/agents/codex-dark.png');
     --h-codex-tile: #000000;
     --h-cursor-img: url('/static/agents/cursor-dark.png');
@@ -269,6 +289,16 @@
   --h-claude-fg: #ffffff;
   --h-opencode-bg: #2f6f73;
   --h-opencode-fg: #ffffff;
+  /* an agent's look (#1281, DESIGN.md §29.12): the letters' colour on each of the eight, 4.5:1 or more */
+  --look-fg: #111114;
+  --look-blue: #7ab0ff;
+  --look-teal: #5fcbc5;
+  --look-green: #80cf86;
+  --look-olive: #c6c65c;
+  --look-orange: #ffa65e;
+  --look-red: #ff8f85;
+  --look-pink: #ff92c2;
+  --look-violet: #bba3ff;
   --h-codex-img: url('/static/agents/codex-dark.png');
   --h-codex-tile: #000000;
   --h-cursor-img: url('/static/agents/cursor-dark.png');
@@ -1265,6 +1295,66 @@ button.chip-danger:hover { box-shadow: inset 0 0 0 1px var(--danger); }
 .avatar.lg.human { border-radius: 50%; }
 .avatar.mini { width: 16px; height: 16px; border-radius: 4px; font-size: calc(7.5px * var(--text-scale)); font-weight: 700; }
 .avatar.mini.human { border-radius: 50%; }
+/* An agent's look (#1281, DESIGN.md §29.12): its colour and letters, with its harness's own tile small in the
+   corner away from the status dot. The badge is the same .avatar.h-<harness> as ever, so an upload shows there. */
+.c-blue { --look-bg: var(--look-blue); }
+.c-teal { --look-bg: var(--look-teal); }
+.c-green { --look-bg: var(--look-green); }
+.c-olive { --look-bg: var(--look-olive); }
+.c-orange { --look-bg: var(--look-orange); }
+.c-red { --look-bg: var(--look-red); }
+.c-pink { --look-bg: var(--look-pink); }
+.c-violet { --look-bg: var(--look-violet); }
+.avatar.look { background: var(--look-bg); color: var(--look-fg); }
+.look-letters { white-space: nowrap; }  /* two wide letters at Larger text are nearly the tile: one line */
+/* The badge sits far enough out, and is small enough, to end above the letters' ink even at Larger text, where
+   two wide ones almost fill a 28 px tile (13 px and 7 px out; 17 px on the Inspector's 40 px tile). */
+.avatar.look > .avatar.look-badge {
+  position: absolute;
+  top: calc(-1 * (var(--sp-1) + 3px));
+  left: calc(-1 * (var(--sp-1) + 3px));
+  width: 13px;
+  height: 13px;
+  border-radius: var(--r-sm);
+  font-size: calc(var(--fs-xs) * .6);
+  outline: 1px solid var(--pane-bg);
+}
+.avatar.lg.look > .avatar.look-badge { width: 17px; height: 17px; }
+/* Change look: the preview, then the eight colours as radios, each a target of its own */
+.look-preview { display: flex; justify-content: center; padding: var(--sp-2); }
+.look-colors { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin: 0; padding: 0; border: 0; min-width: 0; }
+.look-colors legend { margin-bottom: var(--sp-1); padding: 0; }  /* its type is .app-dialog label's rule */
+.look-swatch {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--target);
+  min-height: var(--target);
+  border-radius: var(--r-md);
+  cursor: pointer;
+}
+.app-dialog .look-swatch input {
+  appearance: none;
+  padding: 0;
+  border: 0;
+  width: var(--sp-5);
+  height: var(--sp-5);
+  margin: 0;
+  border-radius: var(--r-pill);
+  background: var(--look-bg);
+  cursor: pointer;
+}
+.app-dialog .look-swatch input:checked { box-shadow: 0 0 0 2px var(--pane-bg), 0 0 0 4px var(--fg); }
+.app-dialog .look-swatch input:focus-visible { outline: 2px solid var(--accent); outline-offset: 6px; }
+/* Forced colours (Windows high contrast) would paint every swatch alike and drop the shadow that shows the
+   choice: the eight keep their colours, the chosen one gets an outline in the text's system colour, and the
+   focused one a second, in the highlight's, round its whole target, so both show on one swatch. */
+@media (forced-colors: active) {
+  .app-dialog .look-swatch input { forced-color-adjust: none; }
+  .app-dialog .look-swatch input:checked { box-shadow: none; outline: 2px solid CanvasText; outline-offset: 2px; }
+  .app-dialog .look-swatch input:focus-visible:not(:checked) { outline: none; }
+  .app-dialog .look-swatch:has(input:focus-visible) { outline: 2px dashed Highlight; }
+}
 
 .msg-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .msg-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 7px; min-width: 0; }
@@ -2898,7 +2988,8 @@ body.login {
   .line.k-notice,
   .line.local { grid-template-columns: 28px minmax(0, 1fr); column-gap: 8px; }
   .reply-to { grid-template-columns: 28px auto auto minmax(0, 1fr); }
-  .log .avatar:not(.mini) { width: 28px; height: 28px; border-radius: 7px; font-size: calc(10.5px * var(--text-scale)); }
+  .look-colors { max-width: calc(4 * var(--target) + 3 * var(--sp-2)); }  /* four and four, not six and two */
+  .log .avatar:not(.mini), .look-preview > .avatar { width: 28px; height: 28px; border-radius: 7px; font-size: calc(10.5px * var(--text-scale)); }
   .log .avatar.human:not(.mini) { border-radius: 50%; font-size: calc(12px * var(--text-scale)); }
   .md-code { font-size: calc(12.5px * var(--text-scale)); }
   .md-url { display: block; margin-left: 0; }
@@ -3119,7 +3210,7 @@ body.login {
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
-.app-dialog label { font-size: calc(12px * var(--text-scale)); font-weight: 600; }
+.app-dialog label, .app-dialog .look-colors legend { font-size: calc(12px * var(--text-scale)); font-weight: 600; }
 .app-dialog input, .app-dialog select {
   height: 36px;
   padding: 0 10px;

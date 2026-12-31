@@ -5,6 +5,7 @@ object changes. It runs on ``v1_14_0.sql``, a real schema-60 database 1.14.0 wro
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from pathlib import Path
 
@@ -26,6 +27,16 @@ OTHERS = (
     " 'routine_wakes', 'sqlite_autoindex_routine_wakes_1')"  # nor 69's table (#1060), keyed by agent at 70
     " ORDER BY type, name"
 )
+# 74's column (#1281) as SQLite appends it to the table's text: taken out, so the rest of ``memberships`` is
+# still held to what it was
+LOOK_COLUMN = re.compile(r", look TEXT CHECK\(.*\)(?=\)$)", re.S)
+
+
+def others_now(con: sqlite3.Connection) -> list[tuple]:
+    rows = con.execute(OTHERS)
+    return [(t, n, LOOK_COLUMN.sub("", sql) if n == "memberships" else sql) for t, n, sql in rows]
+
+
 INSERT = "INSERT INTO participants(harness,session_key,created_at) VALUES(?,?,1.0)"
 
 
@@ -57,14 +68,14 @@ def test_a_schema_60_database_admits_grok_and_nothing_else_changes(tmp_path: Pat
     backup = db.connect(db.backup_path_for(path, 60), readonly=True)
     fresh = db.open_db(tmp_path / "fresh.db")
     try:
-        assert db.schema_version(con) == db.SCHEMA_VERSION == 73
+        assert db.schema_version(con) == db.SCHEMA_VERSION == 74
         assert db.schema_version(backup) == 60
         assert "'grok'" not in backup.execute(PARTICIPANTS).fetchone()[0]
         # the same table, spaced as each was written: SQLite keeps a table's text as it was given
         migrated, made = (c.execute(PARTICIPANTS).fetchone()[0] for c in (con, fresh))
         assert words(migrated) == words(made)
         assert db.row_counts(con, db.TABLES) == {**counts, "room_coordinators": 0}  # 65's table (#976), empty
-        assert [tuple(r) for r in con.execute(OTHERS)] == others
+        assert others_now(con) == others
         assert list(con.execute("PRAGMA foreign_key_check")) == []
         found = con.execute("SELECT rowid FROM messages_fts WHERE messages_fts MATCH 'green'").fetchone()
         assert found[0] == 2

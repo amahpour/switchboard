@@ -200,6 +200,7 @@ MEMBERSHIPS = sa.Table(
     sa.Column("listen_call_id", INT, sa.ForeignKey("meetings.id")),
     sa.Column("listen_wakes", INT, nullable=False, server_default=sa.text("0")),
     sa.Column("call_voice", TEXT),
+    sa.Column("look", TEXT),
     check("rules_seen >= 0"),
     check("quiet IN (0, 1)"),
     check("listen IN (0, 1)"),
@@ -212,6 +213,16 @@ MEMBERSHIPS = sa.Table(
         postgresql=(
             "call_voice IS NULL OR (length(call_voice) BETWEEN 1 AND 32 AND call_voice !~ '[^a-z0-9_]')"
         ),
+    ),
+    # a look's shape, not its colour (#1281): <colour>:<one or two of A-Z 0-9>
+    *per_engine(
+        sqlite=(
+            "look IS NULL OR (instr(look, ':') BETWEEN 2 AND 17"
+            " AND substr(look, 1, instr(look, ':') - 1) NOT GLOB '*[^a-z]*'"
+            " AND length(substr(look, instr(look, ':') + 1)) BETWEEN 1 AND 2"
+            " AND substr(look, instr(look, ':') + 1) NOT GLOB '*[^A-Z0-9]*')"
+        ),
+        postgresql="look IS NULL OR look ~ '^[a-z]{1,16}:[A-Z0-9]{1,2}$'",
     ),
 )
 sa.Index(

@@ -28,5 +28,10 @@
   migrates it to schema v61, which admits Grok Build as a harness (#851, DESIGN.md §49.15).
   `make_v1_14_0.py` made it, from the 1.14.0 code (see its docstring).
 
+- `schema73_v1_40_2.sql`: a schema-73 database written by switchboard 1.40.2: two agents in one
+  room (one of them gone), bob, and their chat lines. `tests/unit/test_agent_look_schema.py` migrates
+  it to schema 74, which adds `memberships.look` (#1281, DESIGN.md §29.12). `make_schema73.py` made
+  it, from the 1.40.2 code (see its docstring).
+
 Nothing here comes from a real session; `tests/unit/test_fixtures_scan.py` checks
 these files like every other fixture.
