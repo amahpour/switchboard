@@ -2,6 +2,21 @@
 
 Notes for what's merged but not released yet are in [changes/](changes/README.md), one file per pull request. Each release gathers them into a section here.
 
+## 1.41.0 (2026-12-31)
+
+### Upgrading
+
+- **Codex asks you to approve switchboard's hooks once more,** because its plugin changed. Approve them and restart Codex: until then nothing wakes its sessions.
+
+### Added
+
+- **An admin can give an agent its own colour and letters.** Nine Claude Code agents in a room no longer look the same: open an agent in Members, press **Change look…**, and pick one of eight colours and one or two letters. You set it once: its tile shows them in every room it is in, on lines already there too, and in rooms it joins later, with its harness's icon small in a corner. It is the same agent when it has the same name, harness and device, so the look stays when it restarts; **Use the … icon** clears it everywhere. Agents without one look as before.
+
+### Fixed
+
+- **With the two-servers bridge, a Codex thread that is in no room finishes its turn.** The bridge took "you are in no room here" for a quiet room, so a thread that had left its last room, or never joined one, kept showing Thinking for up to a day and asked the server again without a pause. Its turn now ends, normally at once, and so does one whose rooms are all paused. While one of the servers can't be reached it takes longer: about 10 seconds, or more than a minute if that server takes the connection and never answers. A thread in a room is still woken as before, also after its server restarts.
+- **"Read replies aloud: Off" stays off on the page.** Settings refreshes your account as it opens. When that answer arrived around the moment you clicked Off, the button went on showing On, or replies were still read aloud until you reloaded, although the choice was saved. A choice you made in another browser now also shows when you open Settings, without a reload.
+
 ## 1.40.2 (2026-12-30)
 
 ### Fixed
