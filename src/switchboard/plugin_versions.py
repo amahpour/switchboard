@@ -31,9 +31,14 @@ PINNED = dict.fromkeys(("claude", "codex", "cursor", "devin", "opencode", "grok"
 UPDATE = {
     "claude": (
         "claude plugin marketplace update switchboard, then claude plugin update switchboard@switchboard,"
-        " then restart Claude Code"
+        " then restart Claude Code (no claude command, as with only the Windows app? See"
+        " https://amahpour.github.io/switchboard/USAGE/#update-claude-code)"
     ),
-    "codex": "codex plugin marketplace upgrade, then restart Codex",
+    "codex": (
+        "codex plugin marketplace upgrade, then restart Codex (no codex command, as on Windows with only the"
+        " ChatGPT desktop app? See"
+        " https://amahpour.github.io/switchboard/guide/codex-windows/#after-each-plugin-update)"
+    ),
     # copied-in files have no update command: the manual steps are the update (docs/USAGE.md)
     "cursor": (
         "update switchboard's checkout (git pull, or fetch the release's tag) so plugins/cursor is the"

@@ -158,6 +158,7 @@
     focusMode: false,
     sheetOpenerKey: null, // its data-focus key
     focusAfter: null,  // a data-focus key to move to at the next render (a new agent token's card)
+    winSteps: {},  // which of the new token's Windows steps are open ('claude', 'codex')
     spoken: false,     // the message box holds words that were spoken (§65)
     aloud: null,       // the room whose replies are read aloud, after a spoken message
     draft: null,       // composer text a catch-up entry replaced; it comes back after the command (fillComposer)
@@ -6180,11 +6181,12 @@
   // it closes; the list never has it again. Revoke asks on its own row (Settings is the shared
   // dialog, so a confirmation dialog would have to wait for it to close).
   function buildSettingsAgents(panel) {
-    panel.append(el('h3', null, 'Agents'),
-      el('p', 'fine', 'An agent token lets the coding agents on one device reach this switchboard over HTTPS.'
-        + ' Make one for each device. It is for agents only: it can’t sign you in here, post as you or run a command.'
-        + ' An agent can also sign in from your browser (Codex: codex mcp login switchboard); that shows here too,'
-        + ' and Revoke ends it the same way.'));
+    const about = el('p', 'fine', 'An agent token lets the coding agents on one device reach this switchboard over HTTPS.'
+      + ' Make one for each device. It is for agents only: it can’t sign you in here, post as you or run a command.'
+      + ' An agent can also sign in from your browser (Codex: codex mcp login switchboard; on Windows with only the'
+      + ' ChatGPT desktop app, see the ');
+    about.append(windowsGuideLink(), '); that shows here too, and Revoke ends it the same way.');
+    panel.append(el('h3', null, 'Agents'), about);
     const body = el('div', 'settings-agents');
     body.id = 'settings-agents';
     panel.append(body);
@@ -6763,6 +6765,41 @@
   // (#384): Claude Code's plugin, from this repository's marketplace
   const PLUGIN_MARKETPLACE = 'amahpour/switchboard';
 
+  // Windows with only a desktop app (the Codex one is called ChatGPT): its own codex.exe or claude.exe is
+  // not on the PATH. These two lines find it, the same lines as in the docs (tests/unit/test_windows_commands.py)
+  const WIN_FIND_CLAUDE = String.raw`$claude = (Get-ChildItem "$env:LOCALAPPDATA\Claude*\claude-code\*\*\claude.exe", "$env:LOCALAPPDATA\Claude*\*\claude-code\*\*\claude.exe" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1).FullName`;
+  const WIN_FIND_CODEX = String.raw`$codex = "$((Get-AppxPackage OpenAI.Codex).InstallLocation)\app\resources\codex.exe"`;
+  const WIN_GUIDE = 'https://amahpour.github.io/switchboard/guide/codex-windows/';
+
+  // a PowerShell single-quoted string: nothing in it is expanded, and ' is written twice
+  function psQuote(s) {
+    return "'" + String(s).replace(/'/g, "''") + "'";
+  }
+
+  function windowsGuideLink() {
+    return window.SBMarkdown.externalLink('Windows guide', WIN_GUIDE, location.hostname);
+  }
+
+  // a closed "On Windows, with the … desktop app" under a step; open, it holds what fill() puts in it.
+  // Which are open lives in state, since Copy redraws the card
+  function windowsSteps(app, title, fill) {
+    const open = !!state.winSteps[app];
+    const toggle = btn('agent-win-toggle' + (open ? ' open' : ''));
+    toggle.id = 'agent-win-' + app;
+    toggle.dataset.focus = toggle.id;
+    toggle.setAttribute('aria-expanded', String(open));
+    toggle.append(icon('chev-right'), el('span', null, title));
+    toggle.addEventListener('click', function () {
+      state.winSteps[app] = !open;
+      renderSettingsAgents();
+    });
+    if (!open) return [toggle];
+    const body = el('div', 'agent-win-body');
+    body.id = toggle.id + '-body';
+    fill(body);
+    return [toggle, body];
+  }
+
   // a line to copy: the text in a code box, and Copy beside it ("Copied" a moment after)
   function copyLine(key, text, id, copyId) {
     const row = el('div', 'agent-token-show');
@@ -6832,14 +6869,28 @@
     claude.append(copyLine('agent-connect-claude', '/plugin install switchboard --marketplace ' + PLUGIN_MARKETPLACE,
       'agent-connect-claude'));
     claude.append(copyLine('agent-connect-server', location.origin, 'agent-connect-server'));
+    claude.append(...windowsSteps('claude', 'On Windows, with the Claude desktop app', function (body) {
+      body.append(el('p', null, 'Run this in PowerShell. It asks for the token above. Then quit the app completely'
+        + ' and open it again.'));
+      // Read-Host keeps the token out of PowerShell's history; it stays on the last line, since in the
+      // middle of a pasted block it would read the next line as its answer
+      body.append(copyLine('agent-connect-claude-win', [
+        WIN_FIND_CLAUDE,
+        '& $claude plugin marketplace add ' + PLUGIN_MARKETPLACE,
+        '& $claude plugin install switchboard@switchboard',
+        '@{ server_url = ' + psQuote(location.origin) + "; token = (Read-Host 'Agent token') } | ConvertTo-Json"
+          + ' | & $claude plugin configure switchboard@switchboard --values-stdin',
+      ].join('\n'), 'agent-connect-claude-win'));
+    }));
     box.append(claude);
     // Codex: its plugin brings the hooks; the server goes in config.toml, since a Codex plugin can't
     // hold an address, and the token in an environment variable Codex reads (§49.5). The plugin's
     // approval hook is a command, so it reads the address from the environment too (§49.9, #472)
     const codex = el('div', 'agent-connect-step');
     codex.append(el('p', null, 'Codex: run these in a terminal. They install switchboard’s plugin, which brings the hooks.'));
+    // two lines, not &&: Windows PowerShell 5.1 takes && for a syntax error
     codex.append(copyLine('agent-connect-codex', 'codex plugin marketplace add ' + PLUGIN_MARKETPLACE
-      + ' && codex plugin add switchboard@switchboard', 'agent-connect-codex'));
+      + '\ncodex plugin add switchboard@switchboard', 'agent-connect-codex'));
     codex.append(el('p', null, 'Then add this switchboard to ~/.codex/config.toml, and its address and the token to'
       + ' your shell’s environment (the plugin’s hook that tells the room an approval prompt is open reads them).'
       + ' The tool timeout lets the Stop hook listen for a day: without it Codex stops listening'
@@ -6849,6 +6900,17 @@
       'agent-connect-codex-config'));
     codex.append(copyLine('agent-connect-codex-env', 'export SWITCHBOARD_URL=' + location.origin
       + '\nexport SWITCHBOARD_AGENT_TOKEN=' + t.token, 'agent-connect-codex-env'));
+    codex.append(...windowsSteps('codex', 'On Windows, with the ChatGPT desktop app', function (body) {
+      body.append(el('p', null, 'Run this in PowerShell to install the plugin.'));
+      body.append(copyLine('agent-connect-codex-win', [
+        WIN_FIND_CODEX,
+        '& $codex plugin marketplace add ' + PLUGIN_MARKETPLACE,
+        '& $codex plugin add switchboard@switchboard',
+      ].join('\n'), 'agent-connect-codex-win'));
+      const rest = el('p', null, 'The rest (config.toml, the variables, approving the hooks) is in the ');
+      rest.append(windowsGuideLink(), '.');
+      body.append(rest);
+    }));
     box.append(codex);
     const opencode = el('div', 'agent-connect-step');
     opencode.id = 'agent-connect-opencode';
@@ -6894,6 +6956,7 @@
       state.agentTokenBusy = false;
       state.agentTokenDraft = '';
       state.agentTokenCloud = false;
+      state.winSteps = {};
       state.newAgentToken = { device: res.device, token: res.token, cloud: res.cloud === true };
       state.copiedCmd = null;
       state.focusAfter = 'agent-token-copy';

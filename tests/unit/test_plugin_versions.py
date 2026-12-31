@@ -3,6 +3,8 @@ one's major compares with this server's. Pure functions: no broker."""
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from switchboard import plugin_versions as pv
@@ -102,6 +104,30 @@ def test_every_versioned_harness_has_its_own_update_command() -> None:
     assert "plugins/grok" in pv.UPDATE["grok"] and "~/.grok/plugins/switchboard" in pv.UPDATE["grok"]
     assert "claude plugin update" in pv.UPDATE["claude"] and "codex plugin" in pv.UPDATE["codex"]
     assert "codex" not in pv.UPDATE["claude"].lower() and "claude" not in pv.UPDATE["codex"].lower()
+
+
+@pytest.mark.parametrize(
+    ("harness", "command", "docs"),
+    [
+        ("claude", "claude plugin update switchboard@switchboard", "USAGE/#update-claude-code"),
+        ("codex", "codex plugin marketplace upgrade", "guide/codex-windows/#after-each-plugin-update"),
+    ],
+)
+def test_the_update_text_keeps_the_command_and_says_where_windows_is(
+    harness: str, command: str, docs: str
+) -> None:
+    """On Windows with only the desktop app the command is "not recognized", so the text also names the docs
+    section with the Windows form, and that section's anchor exists. It stays short enough to read in
+    ``/who`` and a ``join`` answer. Fails if either half is missing, the anchor moves, or the text grows."""
+    text = pv.UPDATE[harness]
+    assert command in text and f"https://amahpour.github.io/switchboard/{docs}" in text
+    assert len(text) <= 260
+    page, anchor = docs.split("/#")
+    markdown = (Path(__file__).resolve().parents[2] / "docs" / f"{page}.md").read_text("utf-8")
+    headings = {
+        line.lstrip("# ").lower().replace(" ", "-") for line in markdown.splitlines() if line[:1] == "#"
+    }
+    assert anchor in headings or f'<a id="{anchor}"></a>' in markdown
 
 
 def test_the_same_major_is_compatible_in_either_direction(monkeypatch: pytest.MonkeyPatch) -> None:

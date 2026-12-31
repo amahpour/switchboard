@@ -2795,6 +2795,25 @@ body.login {
 .agent-connect-title { margin: 0; font-size: calc(13px * var(--text-scale)); font-weight: 600; }
 .agent-connect-step { display: flex; flex-direction: column; gap: 6px; }
 .agent-connect-step > p { margin: 0; font-size: calc(12.5px * var(--text-scale)); color: var(--muted); }
+.agent-win-toggle {
+  display: flex;
+  align-self: flex-start;
+  align-items: center;
+  gap: var(--sp-1);
+  min-height: var(--ctl-h);
+  padding: var(--sp-1) 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  text-align: left;
+  cursor: pointer;
+}
+.agent-win-toggle:hover { color: var(--fg); }
+.agent-win-toggle .ic { width: 14px; height: 14px; flex-shrink: 0; }
+.agent-win-toggle.open .ic { transform: rotate(90deg); }
+.agent-win-body { display: flex; flex-direction: column; gap: var(--sp-2); }
+.agent-win-body > p { margin: 0; font-size: var(--fs-sm); color: var(--muted); }
 /* Cards in the People and Settings sheets: the same as the Passkeys sheet's. */
 .info-card {
   display: flex;
