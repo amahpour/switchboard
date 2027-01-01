@@ -12,7 +12,7 @@ from sqlalchemy import text
 
 from switchboard.broker import agent_http, listener_keys
 from switchboard.broker.listener_keys import IDLE_S, MAX_PER_TOKEN, TOUCH_S, ListenerKeys
-from switchboard.models import AgentTokenRow
+from switchboard.models import AgentTokenRow, Membership, session_key
 from switchboard.store import Store
 
 SESSION_A = "00000000-0000-4000-8000-0000000000a1"
@@ -45,6 +45,21 @@ def token(store: Store, n: int = 1) -> AgentTokenRow:
     row = store.agent_token_add(None, f"laptop{n}", tok(n))
     assert row is not None
     return row
+
+
+def join(store: Store, t: AgentTokenRow, session_id: str, harness: str = "claude") -> Membership:
+    """``session_id`` joined to #build from ``t``'s device, as a join over HTTPS records it (§49.3)."""
+    room = store.get_room("#build") or store.create_room("#build", "human", 100, 20)
+    p = store.upsert_participant(
+        harness, session_key(harness, t.device, session_id), session_id=session_id, host=t.device
+    )
+    return store.create_membership(room.id, p.id, f"{harness}-{p.id}")
+
+
+def kept(store: Store, t: AgentTokenRow) -> set[str]:
+    """The hashes of the keys the token has now."""
+    rows = store.sql.all(text("SELECT key_hash FROM listener_keys WHERE token_id=:t"), {"t": t.id})
+    return {r["key_hash"] for r in rows}
 
 
 def test_a_claimed_key_is_the_claiming_tokens_and_has_no_session_yet(
@@ -204,6 +219,70 @@ def test_the_oldest_keys_of_a_token_make_room_for_new_ones(
     assert store.listener_key(listener_keys.key_hash(key(900))) is not None
     count = store.sql.one(text("SELECT COUNT(*) FROM listener_keys WHERE token_id=:t"), {"t": t.id})[0]
     assert count == MAX_PER_TOKEN
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex"])
+def test_a_session_in_a_room_keeps_its_key_however_many_newer_ones_are_made(
+    store: Store, keys: ListenerKeys, clock: FakeClock, harness: str
+) -> None:
+    """Every short run on a machine shares its sign-in and makes a key as it connects, and a session that
+    waits in a room uses its own only once a round. Counted by use alone, sixteen runs pushed out the
+    waiting session's key and nothing woke it again. Fails if they do, or if the runs' own keys are no longer
+    held to MAX_PER_TOKEN."""
+    t = token(store)
+    waiting = listener_keys.key_hash(key(0))
+    keys.claim(t, waiting, harness=harness)
+    (keys.name_session if harness == "claude" else keys.name_codex_session)(t, waiting, SESSION_A)
+    join(store, t, SESSION_A, harness)
+    runs = [listener_keys.key_hash(key(n)) for n in range(1, 2 * MAX_PER_TOKEN + 1)]
+    for h in runs:
+        clock.advance(1)
+        keys.claim(t, h, harness=harness)
+    assert keys.check(key(0), SESSION_A, harness=harness).token == t
+    assert kept(store, t) == {waiting, *runs[-MAX_PER_TOKEN:]}
+
+
+def test_a_session_in_a_room_keeps_only_the_key_it_used_last(
+    store: Store, keys: ListenerKeys, clock: FakeClock
+) -> None:
+    """A connection makes a key each time it starts, so one session in a room can have had many. Fails if
+    each of them stays past the cap, so reconnects could fill the table, or if an older one is kept in place
+    of the one its listener has now."""
+    t = token(store)
+    join(store, t, SESSION_A)
+    its = [listener_keys.key_hash(key(n)) for n in range(2 * MAX_PER_TOKEN)]
+    for h in its:
+        clock.advance(1)
+        keys.claim(t, h)
+        keys.name_session(t, h, SESSION_A)
+    assert kept(store, t) == set(its[-MAX_PER_TOKEN - 1 :])
+    runs = [listener_keys.key_hash(key(n)) for n in range(100, 100 + MAX_PER_TOKEN)]
+    for h in runs:
+        clock.advance(1)
+        keys.claim(t, h)
+    assert kept(store, t) == {its[-1], *runs}
+
+
+def test_only_a_session_that_is_in_a_room_now_from_this_device_has_its_key_kept(
+    store: Store, keys: ListenerKeys, clock: FakeClock
+) -> None:
+    """Four sessions have a key here and only the last is in the room: one left it, and the other two are
+    there only as a session of the same id on another sign-in's device or of another harness. Fails if the
+    last one's key goes, or if any of the others' stays past the cap."""
+    t, other = token(store, 1), token(store, 2)
+    left, elsewhere, of_codex, here = (f"00000000-0000-4000-8000-0000000000b{n}" for n in range(4))
+    for n, session in enumerate((left, elsewhere, of_codex, here)):
+        keys.claim(t, listener_keys.key_hash(key(n)))
+        keys.name_session(t, listener_keys.key_hash(key(n)), session)
+    store.end_membership(join(store, t, left).id, "leave")
+    join(store, other, elsewhere)
+    join(store, t, of_codex, "codex")
+    join(store, t, here)
+    runs = [listener_keys.key_hash(key(n)) for n in range(100, 100 + MAX_PER_TOKEN)]
+    for h in runs:
+        clock.advance(1)
+        keys.claim(t, h)
+    assert kept(store, t) == {listener_keys.key_hash(key(3)), *runs}
 
 
 def test_a_key_idle_for_a_week_is_swept_when_a_new_one_is_made(

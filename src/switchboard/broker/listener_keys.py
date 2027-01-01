@@ -22,7 +22,9 @@ model):
   connection's own hooks last named (``name_session``), or, before any hook has run, the first one the key
   itself presents (pinned). Another session gets ``wrong_session``.
 - **Revoked with its sign-in**: the key is only as live as its token (``revoked``), and it ages out
-  after ``IDLE_S`` without use, or past ``MAX_PER_TOKEN`` newer keys on the same token.
+  after ``IDLE_S`` without use, or past ``MAX_PER_TOKEN`` newer keys on the same token. Newer keys never
+  push out the one that a session in a room used last: every Claude Code on a machine shares its sign-in,
+  and a few minutes of short runs would leave each session that waits in a room with nothing to wake it.
 """
 
 from __future__ import annotations
@@ -44,7 +46,9 @@ KEY_RE = re.compile(r"sbl_[0-9a-f]{64}")
 HASH_RE = re.compile(r"[0-9a-f]{64}")
 HEADER = b"x-switchboard-listener"  # the key's sha256, on the signed-in connection's requests
 IDLE_S = 7 * 24 * 3600.0  # unused this long and a key is gone: the listener's own limit (its hook's timeout)
-MAX_PER_TOKEN = 16  # live keys a token may have; a connection that makes one each time pushes out the oldest
+# live keys a token may have, beside the one that each of its sessions in a room used last; a connection that
+# makes one each time pushes out the oldest of them
+MAX_PER_TOKEN = 16
 TOUCH_S = 60.0  # a key's use is written at most this often
 CACHE_MAX = 4096  # what the two memories below remember at once
 

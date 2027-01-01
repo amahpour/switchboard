@@ -1117,15 +1117,22 @@ LISTENER_KEY_RECLAIM = text(
     " harness=CASE WHEN harness='unknown' THEN :harness ELSE harness END WHERE key_hash=:key_hash"
 )
 LISTENER_KEYS_DELETE_IDLE = text("DELETE FROM listener_keys WHERE last_used_at < :before")
+# the token's oldest keys past :skip, but never the one that a session in a room now used last: it is all that
+# wakes that session, and runs that come and go on the same sign-in would push it out. The session is known by
+# what its join recorded (§49.3): its harness, the token's device and its id. A key that is for no session
+# yet needs the NULL test, since IN answers NULL for it and NOT of that would spare it too
+_LISTENER_KEYS_DELETE_OLDEST = (
+    "DELETE FROM listener_keys WHERE id IN (SELECT k.id FROM listener_keys k"
+    " JOIN agent_tokens t ON t.id=k.token_id WHERE k.token_id=:token AND NOT (k.session_id IS NOT NULL"
+    " AND (k.harness, t.device, k.session_id) IN (SELECT p.harness, p.host, p.session_id"
+    " FROM memberships m JOIN participants p ON p.id=m.participant_id WHERE m.left_at IS NULL)"
+    " AND NOT EXISTS (SELECT 1 FROM listener_keys n WHERE n.token_id=k.token_id AND n.harness=k.harness"
+    " AND n.session_id=k.session_id AND (n.last_used_at, n.id)>(k.last_used_at, k.id)))"
+    " ORDER BY k.last_used_at DESC, k.id DESC LIMIT {no_limit} OFFSET :skip)"
+)
 LISTENER_KEYS_DELETE_OLDEST = PerEngine(
-    sqlite=text(
-        "DELETE FROM listener_keys WHERE id IN (SELECT id FROM listener_keys WHERE token_id=:token"
-        " ORDER BY last_used_at DESC, id DESC LIMIT -1 OFFSET :skip)"
-    ),
-    postgresql=text(
-        "DELETE FROM listener_keys WHERE id IN (SELECT id FROM listener_keys WHERE token_id=:token"
-        " ORDER BY last_used_at DESC, id DESC LIMIT ALL OFFSET :skip)"
-    ),
+    sqlite=text(_LISTENER_KEYS_DELETE_OLDEST.format(no_limit="-1")),
+    postgresql=text(_LISTENER_KEYS_DELETE_OLDEST.format(no_limit="ALL")),
 )
 LISTENER_KEY_INSERT = text(
     "INSERT INTO listener_keys(token_id, key_hash, created_at, last_used_at, harness)"
@@ -4135,7 +4142,8 @@ class Store:
         it is this token's now: new, or claimed by it before (its use is noted). False when another token
         holds that hash, which is never taken over. A new one first removes the keys idle for ``idle_s``
         and the token's oldest past ``keep``, so a connection that makes a key each time can't grow the
-        table without end."""
+        table without end. The key that a session in a room now used last is neither removed nor counted in
+        ``keep``, so there is at most one more for each such session."""
         now = self.clock.now()
         with self.sql.tx():
             held = self.sql.one(LISTENER_KEY_HOLDER, {"key_hash": key_hash})
