@@ -788,6 +788,59 @@ def test_a_thread_never_has_two_lines_on_the_way(monkeypatch: pytest.MonkeyPatch
     asyncio.run(run())
 
 
+def test_a_line_codex_did_not_take_is_tried_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A ``codex queue`` that fails is run again with the same line, and the servers are asked nothing in
+    between. Fails if one failure ends the wait: that Stop has answered, so nothing would listen for the chat
+    until its person types. Asking again with a Stop would count the message as read."""
+
+    async def run() -> None:
+        held = Held(monkeypatch)
+        monkeypatch.setattr(ts, "QUEUE_PAUSES", (0.0, 0.0))
+        lines: list[str] = []
+
+        async def third_time(codex: Path, sid: str, line: str) -> bool:
+            lines.append(line)
+            return len(lines) == 3
+
+        monkeypatch.setattr(ts, "queue_line", third_time)
+        assert await held.stop() == "{}"
+        wait = held.br.waiting[THREAD]
+        held.news.set()
+        await asyncio.wait([wait])
+        assert len(lines) == 3 and len(set(lines)) == 1
+        assert held.events == ["Stop"]
+        assert held.br.codex is None and not held.br.queueing  # later Stops are held: it did fail
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("when", ["the command runs", "the pause after it"])
+def test_a_prompt_ends_the_tries_of_a_line(monkeypatch: pytest.MonkeyPatch, when: str) -> None:
+    """A prompt while a ``codex queue`` that will fail is running, or in the pause after it, means no further
+    try. Fails if either goes on: the line would land in the turn the person started."""
+
+    async def run() -> None:
+        held = Held(monkeypatch, answer=False)
+        monkeypatch.setattr(ts, "QUEUE_PAUSES", (0.0,) if when == "the command runs" else (3600.0,))
+        assert await held.stop() == "{}"
+        wait = held.br.waiting[THREAD]
+        held.news.set()
+        await held.queueing.wait()
+        if when == "the command runs":
+            await held.prompt()
+            held.taken.set()
+        else:
+            held.taken.set()
+            await steps()
+            assert not wait.done()
+            await held.prompt()
+        await steps()
+        assert wait.done() and len(held.queued) == 1
+        assert held.br.codex is None and not held.br.waiting
+
+    asyncio.run(run())
+
+
 def test_two_stops_at_once_leave_one_wait(monkeypatch: pytest.MonkeyPatch) -> None:
     """Two Stops of one thread that overlap leave one wait, so one message queues one line. Fails if the first
     one's rounds go on untracked and each queues its own."""

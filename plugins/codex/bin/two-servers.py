@@ -461,6 +461,7 @@ def scan_logs(
 # (DESIGN §49.19, #1186). Codex gives a queued line its user's authority, so it never holds a room's words.
 GRACE_S = 1.0  # what a Stop waits for a message that is already there
 QUEUE_S = 30.0  # a ``codex queue`` still running after this is killed and counts as failed
+QUEUE_PAUSES = (5.0, 30.0)  # before each further try of one that failed
 WAKE_LINE = (
     "[switchboard] New messages came while this chat was idle. "
     "Read them with {tools} for the rooms you are in, and answer there if an answer is needed. "
@@ -592,10 +593,11 @@ class Bridge:
     # (server, thread) -> whether that server held the thread's last Stop: it is in a room there
     held: dict[tuple[str, str], bool] = field(default_factory=dict)
     codex: Path | None = None  # the Codex to wake with a queued line; None holds a quiet Stop open instead
-    # thread -> its one wait after a quiet Stop; and the threads whose line ``codex queue`` is taking now
-    waiting: dict[str, asyncio.Task[None]] = field(default_factory=dict)
+    waiting: dict[str, asyncio.Task[None]] = field(default_factory=dict)  # thread -> its wait after a quiet Stop
     looking: dict[str, Look] = field(default_factory=dict)  # thread -> its Stop that hasn't answered yet
-    queueing: set[str] = field(default_factory=set)
+    # a thread whose line ``codex queue`` is taking now -> whether to try again if it fails: not once the
+    # thread has a new turn or Stop
+    queueing: dict[str, bool] = field(default_factory=dict)
 
     @property
     def ups(self) -> tuple[Upstream, ...]:
@@ -865,7 +867,7 @@ class Bridge:
         """A new turn of this thread, or a new Stop (``new``): its wait is over before the servers hear of it,
         and so are the rounds of a Stop that hasn't answered yet, unless they have found a message, which that
         Stop then answers with. A line that ``codex queue`` is already taking can't be taken back, so it is
-        not cut off: a new turn goes on at once, and a Stop waits for it."""
+        not cut off, only not tried again: a new turn goes on at once, and a Stop waits for it."""
         old = self.looking.pop(sid, None)
         if new is not None:
             self.looking[sid] = new
@@ -877,8 +879,10 @@ class Bridge:
         if task is not None and sid not in self.queueing:
             task.cancel()
             ending.add(task)
-        elif task is not None and new is not None:
-            ending.add(task)
+        elif task is not None:
+            self.queueing[sid] = False
+            if new is not None:
+                ending.add(task)
         if ending:
             await asyncio.wait(ending)
 
@@ -887,22 +891,33 @@ class Bridge:
     ) -> None:
         """The wait after a quiet Stop: once the rounds find a message, drop its text and queue the fixed
         line, one for the whole idle stretch. A failure is said on stderr, and from the next Stop on the
-        bridge holds Stop open, which needs no ``codex queue``."""
+        bridge holds Stop open, which needs no ``codex queue``. This thread's turn is over, so no Stop of it is
+        open now: its line is tried again after each of ``QUEUE_PAUSES``, until a new turn or Stop. The servers
+        are not asked again in between, since the next Stop they hear counts the message as read."""
         try:
             if not await rounds:
                 return
             tools = " and ".join("read" if up is self.primary else SECOND + "read" for up in woken)
-            self.queueing.add(sid)
-            try:
-                if await queue_line(codex, sid, WAKE_LINE.format(tools=tools)):
+            for pause in (0.0, *QUEUE_PAUSES):
+                await asyncio.sleep(pause)
+                self.queueing[sid] = True
+                try:
+                    if await queue_line(codex, sid, WAKE_LINE.format(tools=tools)):
+                        return
+                    again = self.queueing[sid]
+                finally:
+                    del self.queueing[sid]
+                self.hold_stops("codex queue failed")
+                if not again:
                     return
-                why = "codex queue failed"
-            finally:
-                self.queueing.discard(sid)
         except Exception as e:  # its type alone: an error's text can hold a path or an upstream's words
-            why = f"the wait for a message failed ({type(e).__name__})"
-        self.codex = None
-        print(f"switchboard two-servers: {why}; holding Stop open from now on", file=sys.stderr, flush=True)
+            self.hold_stops(f"the wait for a message failed ({type(e).__name__})")
+
+    def hold_stops(self, why: str) -> None:
+        """Wake nobody with a queued line any more, and say so once."""
+        if self.codex is not None:
+            self.codex = None
+            print(f"switchboard two-servers: {why}; holding Stop open from now on", file=sys.stderr, flush=True)
 
     async def rounds(
         self,
