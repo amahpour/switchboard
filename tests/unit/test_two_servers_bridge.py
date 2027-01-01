@@ -658,6 +658,12 @@ class Held:
         await self.br.hook({"event": "UserPromptSubmit", "session_id": THREAD}, {})
 
 
+async def steps() -> None:
+    """Every step the other tasks can take on their own."""
+    for _ in range(100):
+        await asyncio.sleep(0)
+
+
 def test_a_new_prompt_ends_the_wait_before_the_server_hears_of_it(monkeypatch: pytest.MonkeyPatch) -> None:
     """UserPromptSubmit has cancelled the thread's wait, and its rounds, by the time the server is told of the
     prompt. Fails if the wait goes on: it would queue a line into a chat whose person is at work."""
@@ -680,6 +686,82 @@ def test_a_new_prompt_ends_the_wait_before_the_server_hears_of_it(monkeypatch: p
     asyncio.run(run())
 
 
+def test_a_prompt_before_the_stop_has_answered_leaves_no_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A prompt in the second a Stop looks for a message ends that Stop's rounds, before the server is told of
+    it, and the Stop answers ``{}`` with no wait behind it. Fails if only a wait that has begun is ended: this
+    one would begin after the prompt, and queue a line into the person's turn."""
+
+    async def run() -> None:
+        held = Held(monkeypatch)
+        monkeypatch.setattr(ts, "GRACE_S", 3600.0)
+        stop = asyncio.create_task(held.stop())
+        await held.asked.wait()
+        rounds = held.br.looking[THREAD].rounds
+        forwarded = held.hook_call
+
+        async def check(up: Any, fields: Any, meta: Any, read_s: float) -> str:
+            assert rounds is not None and rounds.cancelled()
+            return await forwarded(up, fields, meta, read_s)
+
+        monkeypatch.setattr(held.br, "_hook_call", check)
+        await held.prompt()
+        await steps()
+        assert stop.done() and stop.result() == "{}"
+        assert held.events == ["Stop", "UserPromptSubmit"]
+        assert not held.br.waiting and not held.br.looking and held.queued == []
+
+    asyncio.run(run())
+
+
+def test_a_prompt_while_a_stop_waits_for_a_line_leaves_no_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Stop lets the line on its way finish before it asks a server. A prompt in that time means its turn is
+    not the newest, so it answers ``{}`` and asks nothing. Fails if it begins a wait after the prompt."""
+
+    async def run() -> None:
+        held = Held(monkeypatch)
+        assert await held.stop() == "{}"
+        held.news.set()
+        await held.queueing.wait()
+        held.news.clear()
+        stop = asyncio.create_task(held.stop())
+        await steps()
+        await held.prompt()
+        held.taken.set()
+        assert await stop == "{}"
+        assert held.events == ["Stop", "UserPromptSubmit"]
+        assert not held.br.waiting and not held.br.looking and len(held.queued) == 1
+
+    asyncio.run(run())
+
+
+def test_a_prompt_does_not_drop_a_message_a_stop_has_found(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One server has handed its message over and the other's request is still open when a prompt comes: the
+    Stop answers with the message. Fails if the prompt ends the rounds then, since the server may count a
+    message it has answered with as delivered, and nobody would see it."""
+
+    async def run() -> None:
+        held = Held(monkeypatch)
+        held.br.second = ts.Upstream("second", "http://127.0.0.1:2/mcp", "t2", "two")
+        late = asyncio.Event()
+
+        async def hook_call(up: Any, fields: Any, meta: Any, read_s: float) -> str:
+            if fields["event"] == "Stop" and up is held.br.second:
+                held.asked.set()
+                await late.wait()
+            return NEWS if fields["event"] == "Stop" and up is held.br.primary else "{}"
+
+        monkeypatch.setattr(held.br, "_hook_call", hook_call)
+        stop = asyncio.create_task(held.stop())
+        await held.asked.wait()
+        await held.br.looking[THREAD].woke.wait()
+        await held.prompt()
+        late.set()
+        assert json.loads(await stop)["reason"] == "[switchboard server: one]\nnews"
+        assert not held.br.waiting and not held.br.looking and held.queued == []
+
+    asyncio.run(run())
+
+
 def test_a_thread_never_has_two_lines_on_the_way(monkeypatch: pytest.MonkeyPatch) -> None:
     """While ``codex queue`` is taking a thread's line, a prompt goes straight on and leaves it to finish, and
     the next Stop waits for it before it asks any server. Fails if the prompt kills it (the line may or may
@@ -696,8 +778,7 @@ def test_a_thread_never_has_two_lines_on_the_way(monkeypatch: pytest.MonkeyPatch
         held.news.clear()
         held.asked.clear()
         second = asyncio.create_task(held.stop())
-        for _ in range(100):  # every step it can take on its own
-            await asyncio.sleep(0)
+        await steps()
         assert not held.asked.is_set() and not second.done()
         held.taken.set()
         assert await second == "{}"

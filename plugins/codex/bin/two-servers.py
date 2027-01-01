@@ -572,6 +572,15 @@ async def queue_line(codex: Path, sid: str, line: str) -> bool:
             await proc.wait()
 
 
+@dataclass(eq=False)
+class Look:
+    """One Stop of a thread until it has answered: its rounds, and the servers that had a message."""
+
+    rounds: asyncio.Task[list[str]] | None = None
+    woke: asyncio.Event = field(default_factory=asyncio.Event)
+    woken: list[Upstream] = field(default_factory=list)
+
+
 @dataclass
 class Bridge:
     primary: Upstream
@@ -585,6 +594,7 @@ class Bridge:
     codex: Path | None = None  # the Codex to wake with a queued line; None holds a quiet Stop open instead
     # thread -> its one wait after a quiet Stop; and the threads whose line ``codex queue`` is taking now
     waiting: dict[str, asyncio.Task[None]] = field(default_factory=dict)
+    looking: dict[str, Look] = field(default_factory=dict)  # thread -> its Stop that hasn't answered yet
     queueing: set[str] = field(default_factory=set)
 
     @property
@@ -805,36 +815,42 @@ class Bridge:
         With a Codex to queue a line to, only a message that is there within ``GRACE_S`` answers it. A quiet
         Stop answers ``{}``, so the turn ends, and its rounds go on as the thread's wait. Without one, Stop is
         held open for as long as the rounds run. A new Stop ends the thread's earlier wait first; one whose
-        line is being queued is let finish, so a thread never has two lines on the way."""
+        line is being queued is let finish, so a thread never has two lines on the way. A prompt or a newer
+        Stop that comes before this one has answered ends its rounds too, and no wait follows."""
         sid = str(fields.get("session_id"))
-        await self.end_wait(sid, let_queue_finish=True)
-        if self.codex is None or not THREAD_ID.fullmatch(sid):
-            return blocked(await self.rounds(fields, meta, held=True))
-        woke = asyncio.Event()
-        woken: list[Upstream] = []  # the servers whose rounds found a message
-        rounds = asyncio.create_task(self.rounds(fields, meta, woke, woken, held=False))
-        flag = asyncio.create_task(woke.wait())
+        look = Look()
         try:
-            await asyncio.wait({rounds, flag}, timeout=GRACE_S, return_when=asyncio.FIRST_COMPLETED)
-            if rounds.done() or woke.is_set():
-                return blocked(await rounds)  # it was there already: the turn goes on with it
-        except asyncio.CancelledError:
-            rounds.cancel()
-            raise
+            await self.end_wait(sid, look)
+            if self.codex is None or not THREAD_ID.fullmatch(sid):
+                return blocked(await self.rounds(fields, meta, held=True))
+            if self.looking.get(sid) is not look:
+                return "{}"
+            rounds = asyncio.create_task(self.rounds(fields, meta, look.woke, look.woken, held=False))
+            look.rounds = rounds
+            flag = asyncio.create_task(look.woke.wait())
+            try:
+                await asyncio.wait({rounds, flag}, timeout=GRACE_S, return_when=asyncio.FIRST_COMPLETED)
+                if look.woke.is_set():
+                    await asyncio.wait({rounds})
+            except asyncio.CancelledError:
+                rounds.cancel()
+                raise
+            finally:
+                flag.cancel()
+            if rounds.done():  # a message was there already, so the turn goes on with it; or nothing to wait for
+                return "{}" if rounds.cancelled() else blocked(rounds.result())
+            if self.looking.get(sid) is look:
+                self.wait_in_background(sid, rounds, look.woken)
+            return "{}"
         finally:
-            flag.cancel()
-        self.wait_in_background(sid, rounds, woken)
-        return "{}"
+            if self.looking.get(sid) is look:
+                del self.looking[sid]
 
     def wait_in_background(self, sid: str, rounds: asyncio.Task[list[str]], woken: list[Upstream]) -> None:
-        """Make ``rounds`` the thread's one wait. It replaces one an overlapping Stop left, and is dropped
-        when that one is already queueing its line."""
-        if sid in self.queueing or self.codex is None:
+        """Make ``rounds`` the thread's one wait: ``stop`` ended any earlier one before they began."""
+        if self.codex is None:
             rounds.cancel()
             return
-        old = self.waiting.get(sid)
-        if old is not None:
-            old.cancel()
         task = asyncio.create_task(self.wake_later(sid, self.codex, rounds, woken))
         self.waiting[sid] = task
 
@@ -845,18 +861,26 @@ class Bridge:
 
         task.add_done_callback(over)
 
-    async def end_wait(self, sid: str, *, let_queue_finish: bool = False) -> None:
-        """A new turn, or a new Stop, of this thread: its wait is over before the servers hear of it. A line
-        that ``codex queue`` is already taking can't be taken back, so it is not cut off: a new turn goes on
-        at once, and a Stop waits for it (``let_queue_finish``)."""
+    async def end_wait(self, sid: str, new: Look | None = None) -> None:
+        """A new turn of this thread, or a new Stop (``new``): its wait is over before the servers hear of it,
+        and so are the rounds of a Stop that hasn't answered yet, unless they have found a message, which that
+        Stop then answers with. A line that ``codex queue`` is already taking can't be taken back, so it is
+        not cut off: a new turn goes on at once, and a Stop waits for it."""
+        old = self.looking.pop(sid, None)
+        if new is not None:
+            self.looking[sid] = new
+        ending: set[asyncio.Task[Any]] = set()
+        if old is not None and old.rounds is not None and not old.woke.is_set():
+            old.rounds.cancel()
+            ending.add(old.rounds)
         task = self.waiting.get(sid)
-        if task is None:
-            return
-        if sid not in self.queueing:
+        if task is not None and sid not in self.queueing:
             task.cancel()
-        elif not let_queue_finish:
-            return
-        await asyncio.wait({task})
+            ending.add(task)
+        elif task is not None and new is not None:
+            ending.add(task)
+        if ending:
+            await asyncio.wait(ending)
 
     async def wake_later(
         self, sid: str, codex: Path, rounds: asyncio.Task[list[str]], woken: list[Upstream]
