@@ -35,8 +35,8 @@ def test_a_schema_73_database_gains_looks_and_nothing_else_changes(tmp_path: Pat
     con = db.open_db(path)
     fresh = db.open_db(tmp_path / "fresh.db")
     try:
-        assert db.schema_version(con) == db.SCHEMA_VERSION == 74
-        assert rows(con) == [(*r, None) for r in before]
+        assert db.schema_version(con) == db.SCHEMA_VERSION == 75
+        assert rows(con) == [(*r, None, None) for r in before]  # the look, and 75's picture
         columns = "PRAGMA table_info(memberships)"
         assert [tuple(r) for r in con.execute(columns)] == [tuple(r) for r in fresh.execute(columns)]
         for value in GOOD:
@@ -58,9 +58,11 @@ def test_schema_74_on_postgres_adds_the_column_and_its_check(postgres_engine: sa
     schema_revisions.upgrade_postgres(postgres_engine)
     with postgres_engine.begin() as c:
         c.execute(sa.text("ALTER TABLE memberships DROP COLUMN look"))
+        c.execute(sa.text("ALTER TABLE memberships DROP COLUMN picture"))  # 75's, which runs after 74
+        c.execute(sa.text("DROP TABLE agent_pictures"))
         c.execute(sa.text("UPDATE meta SET value='73' WHERE key='schema_version'"))
         c.execute(sa.text("UPDATE alembic_version SET version_num='schema_73'"))
-    assert schema_revisions.upgrade_postgres(postgres_engine) == 74
+    assert schema_revisions.upgrade_postgres(postgres_engine) == 75
     assert_same(reflected_shape(postgres_engine), metadata_shape(postgres_engine.dialect))
     seed = (
         "INSERT INTO rooms(id, name, created_at, created_by, budget_per_hour, budget_remaining,"

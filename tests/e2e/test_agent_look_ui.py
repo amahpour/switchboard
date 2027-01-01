@@ -662,8 +662,8 @@ def hosted_ui(browser: Browser, request: pytest.FixtureRequest) -> Iterator[UI]:
 
 
 def test_a_person_who_is_not_an_admin_has_no_button(hosted_ui: UI, hosted: Hosted) -> None:
-    """The admin's details of an agent have Change look…; bob's, of the same agent, don't. Fails if the
-    button is drawn for everyone."""
+    """The admin's details of an agent have Change look… and Change picture…; bob's, of the same agent, have
+    neither. Fails if a button is drawn for everyone."""
     origin = hosted.broker.state.web_origin.origin
     for cookie, count in ((hosted.admin, 1), (hosted.bob, 0)):
         ctx = hosted_ui.context()
@@ -676,3 +676,4 @@ def test_a_person_who_is_not_an_admin_has_no_button(hosted_ui: UI, hosted: Hoste
         open_details(page, "helper")
         expect(page.locator("#insp-catchup")).to_be_visible()
         expect(page.locator("#insp-look")).to_have_count(count)
+        expect(page.locator("#insp-picture")).to_have_count(count)  # nor Change picture… (#1281)

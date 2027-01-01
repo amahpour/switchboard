@@ -201,6 +201,7 @@ MEMBERSHIPS = sa.Table(
     sa.Column("listen_wakes", INT, nullable=False, server_default=sa.text("0")),
     sa.Column("call_voice", TEXT),
     sa.Column("look", TEXT),
+    sa.Column("picture", TEXT),
     check("rules_seen >= 0"),
     check("quiet IN (0, 1)"),
     check("listen IN (0, 1)"),
@@ -223,6 +224,11 @@ MEMBERSHIPS = sa.Table(
             " AND substr(look, instr(look, ':') + 1) NOT GLOB '*[^A-Z0-9]*')"
         ),
         postgresql="look IS NULL OR look ~ '^[a-z]{1,16}:[A-Z0-9]{1,2}$'",
+    ),
+    # a picture's id (#1281, schema 75): 32 lower-case hex
+    *per_engine(
+        sqlite="picture IS NULL OR (length(picture) = 32 AND picture NOT GLOB '*[^0-9a-f]*')",
+        postgresql="picture IS NULL OR picture ~ '^[0-9a-f]{32}$'",
     ),
 )
 sa.Index(
@@ -607,6 +613,31 @@ AGENT_ICONS = sa.Table(
     sa.Column("sha256", TEXT, nullable=False),
     sa.Column("updated_at", REAL, nullable=False),
     check("harness IN ('claude','codex','cursor','devin','opencode','zoom','meet','teams')"),
+    check("scheme IN ('light','dark')"),
+    check("mime IN ('image/png','image/webp')"),
+    check("length(data) BETWEEN 1 AND 262144"),
+    check("width BETWEEN 1 AND 512"),
+    check("height BETWEEN 1 AND 512"),
+    check("length(sha256) = 64"),
+)
+
+# An agent's own picture (#1281, §29.12, schema 75): ``agent_icons``' columns and CHECKs, with the picture's
+# id, which its agent's memberships hold, in the harness's place.
+AGENT_PICTURES = sa.Table(
+    "agent_pictures",
+    METADATA,
+    sa.Column("picture", TEXT, primary_key=True),
+    sa.Column("scheme", TEXT, primary_key=True),
+    sa.Column("mime", TEXT, nullable=False),
+    sa.Column("data", BLOB, nullable=False),
+    sa.Column("width", INT, nullable=False),
+    sa.Column("height", INT, nullable=False),
+    sa.Column("sha256", TEXT, nullable=False),
+    sa.Column("updated_at", REAL, nullable=False),
+    *per_engine(
+        sqlite="length(picture) = 32 AND picture NOT GLOB '*[^0-9a-f]*'",
+        postgresql="picture ~ '^[0-9a-f]{32}$'",
+    ),
     check("scheme IN ('light','dark')"),
     check("mime IN ('image/png','image/webp')"),
     check("length(data) BETWEEN 1 AND 262144"),

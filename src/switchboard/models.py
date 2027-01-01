@@ -208,6 +208,21 @@ class Room:
 # ``memberships.look`` holds only that shape, so another colour here is never a migration.
 LOOK_COLORS = ("blue", "teal", "green", "olive", "orange", "red", "pink", "violet")
 _LOOK_LETTERS_RE = re.compile(r"[A-Za-z0-9]{1,2}")
+# An agent's own picture (#1281, §29.12): ``memberships.picture`` is a random id the broker makes, which the
+# ``agent_pictures`` rows of its files share. Where an agent has one it is shown instead of the colour and
+# letters, so the store hands the page's readers the id in the look's place.
+_PICTURE_ID_RE = re.compile(r"[0-9a-f]{32}")
+AGENT_PICTURES_MAX = 100  # how many agents on a server may have a picture
+
+
+def parse_picture(value: object) -> str | None:
+    """``value`` if it is a picture's id, else None (fail closed)."""
+    return value if isinstance(value, str) and _PICTURE_ID_RE.fullmatch(value) else None
+
+
+def _shown(stored: object) -> str | None:
+    """What a tile shows of a stored value: a picture's id, a look, or None for neither."""
+    return parse_picture(stored) or parse_look(stored)
 
 
 def parse_look(value: object) -> str | None:
@@ -230,16 +245,18 @@ def one_look(stored: Iterable[object]) -> str | None:
     """The look of a row that folds one session's rooms (§29.12), where it may use another name, so be another
     agent, in each: the one they give it, a room with none not counting. Two that differ give None: the
     harness's icon."""
-    got = {look for value in stored if (look := parse_look(value)) is not None}
+    got = {look for value in stored if (look := _shown(value)) is not None}
     return got.pop() if len(got) == 1 else None
 
 
 def look_field(stored: object) -> dict[str, dict[str, str]]:
-    """``{"look": {"color", "letters"}}`` for what the page is sent, or ``{}``: the key is there only when a
-    look is set."""
-    got = parse_look(stored)
+    """``{"look": {"color", "letters"}}``, or ``{"look": {"picture": id}}`` for an agent with a picture, for
+    what the page is sent, or ``{}``: the key is there only when one of the two is set."""
+    got = _shown(stored)
     if got is None:
         return {}
+    if parse_picture(got):
+        return {"look": {"picture": got}}
     colour, _, letters = got.partition(":")
     return {"look": {"color": colour, "letters": letters}}
 
@@ -262,7 +279,8 @@ class Message:
     # call (§54) has the host that heard it, so the page can say "via <host>".
     sender_host: str | None = None
     sender_person_id: int | None = None  # a human sender other than the owner (schema v4, §32.2)
-    # the sender's membership's look as stored (#1281), in the reads the page is sent; None elsewhere
+    # the sender's membership's picture id, else its look as stored (#1281), in the reads the page is sent;
+    # None elsewhere
     sender_look: str | None = None
 
     @classmethod
@@ -425,6 +443,7 @@ class Member:
     avatar: str | None = None
     # the colour and letters an admin gave it (#1281, §29.12), as stored; None: its harness's icon
     look: str | None = None
+    own_look: str | None = None  # the stored look alone, where ``look`` is a picture's id (the Inspector's)
     # a cloud agent's waiting messages as a neutral line (§8.5, §49.16), and what its connection said it is
     # (a claim, cut to 80): ``shown_as`` is the harness a Claude Code client name shows it as, label and tile
     # only (the tier stays cloud). None for every other member
@@ -575,7 +594,8 @@ class OAuthClientRow:
 @dataclass(frozen=True)
 class AgentIcon:
     """An ``agent_icons`` row without its bytes (DESIGN.md §29.11): the avatar an admin uploaded for one
-    harness in one scheme. ``version`` is the start of the image's hash, the cache key in its URL."""
+    harness in one scheme. ``version`` is the start of the image's hash, the cache key in its URL. An
+    ``agent_pictures`` row (§29.12) is the same thing for one agent: ``harness`` is then the picture's id."""
 
     harness: str
     scheme: str
@@ -801,6 +821,7 @@ class Membership:
     listen_wakes: int = 0
     call_voice: str | None = None  # the Kokoro voice a person pinned for its lines on calls (§52.6)
     look: str | None = None  # ``<colour>:<letters>``, the tile an admin gave it (#1281, §29.12)
+    picture: str | None = None  # the id of the picture an admin gave it, shown instead of the look (§29.12)
 
     @classmethod
     def from_row(cls, r: sqlite3.Row) -> "Membership":

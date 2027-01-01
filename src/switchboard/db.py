@@ -70,7 +70,7 @@ log = logging.getLogger("switchboard.db")
 
 # The schema this release makes: the newest Alembic revision's (``schema_revisions``; a test holds the two
 # equal). The steps below end at ``SCHEMA_BASELINE`` (65), and every later version is a revision.
-SCHEMA_VERSION = 74
+SCHEMA_VERSION = 75
 
 
 def last_step() -> int:
@@ -430,7 +430,8 @@ V64_TABLES = (*V59_TABLES, "webhooks", "webhook_sent")  # schemas 60 through 64
 TABLES = (*V64_TABLES, "room_coordinators")
 # What a database at ``SCHEMA_VERSION`` has: ``TABLES`` and the tables revisions add (69's, #1060; 70 adds a
 # column to it, #1064)
-HEAD_TABLES = (*TABLES, "routine_wakes")
+V74_TABLES = (*TABLES, "routine_wakes")
+HEAD_TABLES = (*V74_TABLES, "agent_pictures")  # 75 (#1281)
 
 # v1 -> v2 (DESIGN.md §27.6): one BEGIN IMMEDIATE, after a verified backup. The
 # columns land at the end of their tables, where the fresh schema above puts them too.
@@ -1839,7 +1840,9 @@ def tables_of(version: int) -> tuple[str, ...]:
         return V64_TABLES  # 60 added the webhook tables; 61 to 64 edit a CHECK, rows and columns: no table
     if version <= 68:
         return TABLES  # 65 added room_coordinators; 66 to 68 add an index and columns: no table
-    return HEAD_TABLES  # 69 added routine_wakes (#1060); 70 a column of it (#1064)
+    if version <= 74:
+        return V74_TABLES  # 69 added routine_wakes (#1060); 70 to 74 add columns and rows: no table
+    return HEAD_TABLES  # 75 added agent_pictures (#1281)
 
 
 def kept(tables: tuple[str, ...]) -> tuple[str, ...]:

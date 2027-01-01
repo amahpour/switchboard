@@ -24,11 +24,13 @@ OTHERS = (
     " 'alembic_version', 'sqlite_autoindex_alembic_version_1',"  # nor the stamp at the baseline (#1025)
     " 'agent_tokens',"  # nor 67's column on it (#1054)
     " 'preferences',"  # nor 73's on it (#1259)
-    " 'routine_wakes', 'sqlite_autoindex_routine_wakes_1')"  # nor 69's table (#1060), keyed by agent at 70
+    # nor 69's table (#1060), keyed by agent at 70
+    " 'routine_wakes', 'sqlite_autoindex_routine_wakes_1',"
+    " 'agent_pictures', 'sqlite_autoindex_agent_pictures_1')"  # nor 75's table (#1281)
     " ORDER BY type, name"
 )
-# 74's column (#1281) as SQLite appends it to the table's text: taken out, so the rest of ``memberships`` is
-# still held to what it was
+# 74's and 75's columns (#1281) as SQLite appends them to the table's text: taken out, so the rest of
+# ``memberships`` is still held to what it was
 LOOK_COLUMN = re.compile(r", look TEXT CHECK\(.*\)(?=\)$)", re.S)
 
 
@@ -68,7 +70,7 @@ def test_a_schema_60_database_admits_grok_and_nothing_else_changes(tmp_path: Pat
     backup = db.connect(db.backup_path_for(path, 60), readonly=True)
     fresh = db.open_db(tmp_path / "fresh.db")
     try:
-        assert db.schema_version(con) == db.SCHEMA_VERSION == 74
+        assert db.schema_version(con) == db.SCHEMA_VERSION == 75
         assert db.schema_version(backup) == 60
         assert "'grok'" not in backup.execute(PARTICIPANTS).fetchone()[0]
         # the same table, spaced as each was written: SQLite keeps a table's text as it was given

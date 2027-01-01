@@ -13,9 +13,10 @@ script). The check reads the bytes and trusts nothing the sender says about them
 - nothing is decoded and nothing is re-encoded: the server image has no imaging library, and the
   caps on bytes and pixels are what bound the work the browser does.
 
-``stylesheet`` writes the page's CSS for the icons that are set. Every value in it is one of eight names (the
-five harnesses and the three platforms), one of two schemes or twelve hex digits, so no byte of an upload or
-of a request reaches it.
+``stylesheet`` writes the page's CSS for the icons that are set, and for the pictures single agents were
+given (§29.12, the same check and limits). Every value in it is one of eight names (the five harnesses and the
+three platforms) or a picture's id (32 hex digits the broker made), one of two schemes or twelve hex digits,
+so no byte of an upload or of a request reaches it.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from __future__ import annotations
 import hashlib
 import re
 import zlib
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from switchboard.models import (
@@ -34,6 +36,7 @@ from switchboard.models import (
     ICON_SLOTS,
     ICON_TYPES,
     AgentIcon,
+    parse_picture,
 )
 
 HARNESSES = ICON_HARNESSES  # the agents' avatars (§29.11)
@@ -47,6 +50,7 @@ MAX_SIDE = ICON_MAX_SIDE
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 _STATUS = {"too_large": 413, "svg": 415, "type": 415, "not_an_image": 415}
 _VERSION_RE = re.compile(r"[0-9a-f]{12}")
+Url = Callable[[str, str, str], str]  # (slot, scheme, version) -> the address of a stored image
 # the colour types a PNG header may name, with the bit depths each allows
 _PNG_DEPTHS = {0: (1, 2, 4, 8, 16), 2: (8, 16), 3: (1, 2, 4, 8), 4: (8, 16), 6: (8, 16)}
 
@@ -243,19 +247,57 @@ def icon_json(icon: AgentIcon) -> dict[str, object]:
     }
 
 
+def picture_json(icon: AgentIcon) -> dict[str, object]:
+    """``icon_json`` for one file of an agent's own picture, whose id the page has in its look already."""
+    return {k: v for k, v in icon_json(icon).items() if k != "harness"}
+
+
 def url(harness: str, scheme: str, version: str) -> str:
     """The URL of one stored avatar, with its cache key."""
     return f"/api/agent-icons/{harness}/{scheme}?v={version}"
 
 
-def stylesheet(icons: list[AgentIcon]) -> str:
+def picture_url(picture: str, scheme: str, version: str) -> str:
+    """The URL of one file of an agent's own picture (§29.12), with its cache key."""
+    return f"/api/agent-pictures/{picture}/{scheme}?v={version}"
+
+
+def _image_rules(
+    tile: str, slot: str, light: AgentIcon | None, dark: AgentIcon | None, link: Url
+) -> list[str]:
+    """The rules that put one stored image on ``tile`` (the light one, the dark one under a dark scheme or an
+    explicit Dark theme, either one for both when only one was uploaded), and on the upload card's preview of
+    each stored slot, ``slot-<slot>-<scheme>``. ``link`` is the slot's own URL function."""
+    shown_light, shown_dark = light or dark, dark or light
+    assert shown_light is not None and shown_dark is not None
+    in_light = f"url('{link(shown_light.harness, shown_light.scheme, shown_light.version)}')"
+    in_dark = f"url('{link(shown_dark.harness, shown_dark.scheme, shown_dark.version)}')"
+    out = [
+        f"{tile} {{ background-color: transparent; background-image: {in_light};"
+        " background-position: center; background-size: contain; background-repeat: no-repeat;"
+        " color: transparent; box-shadow: inset 0 0 0 1px var(--h-icon-ring); }",
+        f'@media (prefers-color-scheme: dark) {{ :root:not([data-theme="light"]) {tile} '
+        f"{{ background-image: {in_dark}; }} }}",
+        f':root[data-theme="dark"] {tile} {{ background-image: {in_dark}; }}',
+    ]
+    for i in (light, dark):
+        if i is not None:
+            out.append(
+                f".agent-icon-slot.slot-{slot}-{i.scheme} "
+                f"{{ background-image: url('{link(i.harness, i.scheme, i.version)}'); }}"
+            )
+    return out
+
+
+def stylesheet(icons: list[AgentIcon], pictures: Sequence[AgentIcon] = ()) -> str:
     """The CSS that puts the uploaded avatars on the page, after ``style.css`` so it wins at equal
-    weight. For each harness or platform with an image: the tile shows it (the light one, the dark one
-    under a dark scheme or an explicit Dark theme, and either one for both when only one was uploaded),
-    the drawn glyph and the word under it are hidden, and the settings page's preview of each stored
-    slot gets its image. One with none gets no rule, so the built-in avatar or logo is untouched. A call's
-    avatar is the same ``.avatar`` with the platform's name as its class (``h-zoom``), so the same rules cover
-    it."""
+    weight. For each harness or platform with an image: the tile shows it, the drawn glyph and the word
+    under it are hidden, and the settings page's preview of each stored slot gets its image. One with none
+    gets no rule, so the built-in avatar or logo is untouched. A call's avatar is the same ``.avatar`` with
+    the platform's name as its class (``h-zoom``), so the same rules cover it.
+
+    ``pictures`` are the agents' own (§29.12): the same rules for ``.avatar.p-<id>``, whose tile holds only
+    the harness's badge, so there is no glyph to hide. The sheet names no agent and no room."""
     by_slot = {
         (i.harness, i.scheme): i
         for i in icons
@@ -266,25 +308,15 @@ def stylesheet(icons: list[AgentIcon]) -> str:
         light, dark = by_slot.get((h, "light")), by_slot.get((h, "dark"))
         if light is None and dark is None:
             continue
-        shown_light = light or dark
-        shown_dark = dark or light
-        assert shown_light is not None and shown_dark is not None
         tile = f".avatar.h-{h}"
-        in_light = f"url('{url(h, shown_light.scheme, shown_light.version)}')"
-        in_dark = f"url('{url(h, shown_dark.scheme, shown_dark.version)}')"
-        out += [
-            f"{tile} {{ background-color: transparent; background-image: {in_light};"
-            " background-position: center; background-size: contain; background-repeat: no-repeat;"
-            " color: transparent; box-shadow: inset 0 0 0 1px var(--h-icon-ring); }",
-            f'@media (prefers-color-scheme: dark) {{ :root:not([data-theme="light"]) {tile} '
-            f"{{ background-image: {in_dark}; }} }}",
-            f':root[data-theme="dark"] {tile} {{ background-image: {in_dark}; }}',
-            f"{tile} > .ic, {tile} > .av-word {{ display: none; }}",
-        ]
-        for slot in (light, dark):
-            if slot is not None:
-                out.append(
-                    f".agent-icon-slot.slot-{h}-{slot.scheme} "
-                    f"{{ background-image: url('{url(h, slot.scheme, slot.version)}'); }}"
-                )
+        out += _image_rules(tile, h, light, dark, url)
+        out.append(f"{tile} > .ic, {tile} > .av-word {{ display: none; }}")
+    own: dict[str, dict[str, AgentIcon]] = {}
+    for i in pictures:
+        if parse_picture(i.harness) and i.scheme in SCHEMES and _VERSION_RE.fullmatch(i.version):
+            own.setdefault(i.harness, {})[i.scheme] = i
+    for picture, files in sorted(own.items()):
+        out += _image_rules(
+            f".avatar.p-{picture}", f"p-{picture}", files.get("light"), files.get("dark"), picture_url
+        )
     return "\n".join(out) + "\n"

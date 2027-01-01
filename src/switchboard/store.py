@@ -64,6 +64,7 @@ from switchboard.models import (
     Pin,
     Room,
     StoredFile,
+    parse_picture,
     room_ref,
     split_closed,
     valid_host,
@@ -385,8 +386,9 @@ ROOM_LIVE_CLAIMS = text(
     " FROM claims c JOIN memberships m ON m.id=c.membership_id"
     " WHERE c.room_id=:room AND c.expires_at>:now AND m.left_at IS NULL ORDER BY c.key"
 )
-# the reads the page is sent also say the sender's look (#1281), in the one statement
-_LOOK = "(SELECT look FROM memberships WHERE id={}.sender_membership_id) AS sender_look"
+# the reads the page is sent also say the sender's look (#1281), in the one statement: its picture's id when
+# it has a picture, else the colour and letters (§29.12)
+_LOOK = "(SELECT COALESCE(picture, look) FROM memberships WHERE id={}.sender_membership_id) AS sender_look"
 _SEEN = f"SELECT *, {_LOOK.format('messages')} FROM messages"
 MESSAGE_BY_ID = text(f"{_SEEN} WHERE id=:id")
 HISTORY_LAST = text(f"SELECT * FROM ({_SEEN} WHERE room_id=:room ORDER BY id DESC LIMIT :n) AS t ORDER BY id")
@@ -657,7 +659,8 @@ LIVE_CLAIMS = text(
     " ORDER BY c.room_id, c.key"
 )
 LIVE_MEMBERS = text(
-    "SELECT m.id AS membership_id, m.room_id, m.screen_name, m.look, p.harness, p.status, p.host,"
+    "SELECT m.id AS membership_id, m.room_id, m.screen_name, COALESCE(m.picture, m.look) AS look,"
+    " p.harness, p.status, p.host,"
     " p.status_line FROM memberships m JOIN participants p ON p.id=m.participant_id"
     " WHERE m.left_at IS NULL AND (p.status='busy' OR m.id IN"
     "  (SELECT c.membership_id FROM claims c WHERE c.expires_at>:now))"
@@ -665,7 +668,8 @@ LIVE_MEMBERS = text(
 )
 ROOM_MEMBER_COUNTS = text("SELECT room_id, COUNT(*) FROM memberships WHERE left_at IS NULL GROUP BY room_id")
 AGENT_SESSIONS = text(
-    "SELECT m.id AS membership_id, m.room_id, m.participant_id, m.screen_name, m.look, p.harness, p.status,"
+    "SELECT m.id AS membership_id, m.room_id, m.participant_id, m.screen_name,"
+    " COALESCE(m.picture, m.look) AS look, p.harness, p.status,"
     " p.status_at, p.status_line, p.status_line_at, p.host, p.last_seen, p.last_say_at,"
     " p.hooks_seen_at FROM memberships m JOIN participants p ON p.id=m.participant_id"
     " WHERE m.left_at IS NULL ORDER BY m.room_id, m.joined_at, m.id"
@@ -691,7 +695,8 @@ ACTIVE_NAMES = text(
 ROOM_AGENT_NAMES_EVER = text("SELECT DISTINCT screen_name FROM memberships WHERE room_id=:room")
 MEMBERS = text(
     "SELECT m.id AS membership_id, m.participant_id, m.room_id, m.screen_name,"
-    " m.held, m.quiet, m.listen, m.call_voice, m.look, m.joined_at, p.harness, p.status, p.tier,"
+    " m.held, m.quiet, m.listen, m.call_voice, COALESCE(m.picture, m.look) AS look, m.look AS own_look,"
+    " m.joined_at, p.harness, p.status, p.tier,"
     " p.tier_note, p.away,"
     " p.status_line, p.status_line_at,"
     " p.approval_mode, p.host,"
@@ -714,6 +719,13 @@ MEMBERSHIP_SET_LOOK = text(
     "UPDATE memberships SET look=:look WHERE screen_name=:name AND participant_id IN"
     " (SELECT id FROM participants WHERE harness=:harness AND host=:host)"
 )
+# its picture (§29.12), by the same rule
+MEMBERSHIP_SET_PICTURE = text(
+    "UPDATE memberships SET picture=:picture WHERE screen_name=:name AND participant_id IN"
+    " (SELECT id FROM participants WHERE harness=:harness AND host=:host)"
+)
+# every room that agent is or was in: who may be served its picture
+PICTURE_ROOMS = text("SELECT DISTINCT room_id FROM memberships WHERE picture=:picture ORDER BY room_id")
 # the rooms that agent is in now, whose pages hear of a changed look
 AGENT_ROOMS = text(
     "SELECT r.name FROM memberships m JOIN participants p ON p.id=m.participant_id"
@@ -936,13 +948,21 @@ PARTICIPANT_END = text(
 )
 
 # memberships
+# the look and the picture of the agent's newest membership in any room (#1281, §29.12): same name, harness
+# and device
+_NEWEST_OF_AGENT = (
+    "(SELECT m.{} FROM memberships m JOIN participants p ON p.id=m.participant_id"
+    "  JOIN participants me ON me.harness=p.harness AND me.host=p.host"
+    "  WHERE me.id=:participant AND m.screen_name=:name ORDER BY m.id DESC LIMIT 1)"
+)
 MEMBERSHIP_INSERT = text(
     "INSERT INTO memberships(room_id, participant_id, screen_name,"
-    " joined_at, join_msg_id, join_code_hash, quiet, look) VALUES(:room, :participant, :name, :now, :last,"
-    # the look of the agent's newest membership in any room (#1281, §29.12): same name, harness and device
-    " :code, :quiet, (SELECT m.look FROM memberships m JOIN participants p ON p.id=m.participant_id"
-    "  JOIN participants me ON me.harness=p.harness AND me.host=p.host"
-    "  WHERE me.id=:participant AND m.screen_name=:name ORDER BY m.id DESC LIMIT 1)) RETURNING id"
+    " joined_at, join_msg_id, join_code_hash, quiet, look, picture)"
+    " VALUES(:room, :participant, :name, :now, :last, :code, :quiet, "
+    + _NEWEST_OF_AGENT.format("look")
+    + ", "
+    + _NEWEST_OF_AGENT.format("picture")
+    + ") RETURNING id"
 )
 MEMBERSHIP_BY_ID = text("SELECT * FROM memberships WHERE id=:id")
 # the version seen only rises (SQLite's two-argument MAX is a CASE on both)
@@ -1138,6 +1158,31 @@ AGENT_ICONS = text(
     "SELECT harness, scheme, mime, width, height, length(data) AS size, sha256, updated_at FROM agent_icons"
 )
 AGENT_ICON_RESET = text("DELETE FROM agent_icons WHERE harness=:harness")
+
+# ---- an agent's own picture (§29.12): agent_icons' shape, keyed by the picture's id in the harness's place
+AGENT_PICTURE_SET = text(
+    "INSERT INTO agent_pictures(picture, scheme, mime, data, width, height, sha256, updated_at)"
+    " VALUES(:picture, :scheme, :mime, :data, :width, :height, :sha256, :now)"
+    " ON CONFLICT(picture, scheme) DO UPDATE SET mime=excluded.mime,"
+    " data=excluded.data, width=excluded.width, height=excluded.height,"
+    " sha256=excluded.sha256, updated_at=excluded.updated_at"
+)
+_PICTURE_META = (
+    "SELECT picture AS harness, scheme, mime, width, height, length(data) AS size, sha256, updated_at"
+    " FROM agent_pictures"
+)
+AGENT_PICTURE = text(
+    "SELECT picture AS harness, *, length(data) AS size FROM agent_pictures"
+    " WHERE picture=:picture AND scheme=:scheme"
+)
+AGENT_PICTURES = text(f"{_PICTURE_META} ORDER BY picture, scheme DESC")
+AGENT_PICTURES_OF = text(f"{_PICTURE_META} WHERE picture=:picture ORDER BY scheme DESC")
+AGENT_PICTURE_COUNT = text("SELECT COUNT(DISTINCT picture) FROM agent_pictures")
+# only a file no membership refers to (§29.12)
+AGENT_PICTURE_DROP = text(
+    "DELETE FROM agent_pictures WHERE picture=:picture"
+    " AND NOT EXISTS (SELECT 1 FROM memberships WHERE picture=:picture)"
+)
 
 # ---- broker settings
 SETTING_GET = text("SELECT value FROM broker_settings WHERE key=:key")
@@ -1733,7 +1778,8 @@ def _usage_review_events(rooms: int, boards: int) -> PerEngine:
 def _usage_agents(n: int) -> TextClause:
     return text(
         "SELECT m.room_id AS room_id, m.screen_name AS name, p.harness AS harness, p.host AS host,"
-        " m.look AS look FROM memberships m JOIN participants p ON p.id = m.participant_id"
+        " COALESCE(m.picture, m.look) AS look"
+        " FROM memberships m JOIN participants p ON p.id = m.participant_id"
         f" WHERE m.room_id IN ({_marks('r', n)}) ORDER BY m.id"
     )
 
@@ -2201,6 +2247,13 @@ class Store:
         ("say_keys", f"say_keys WHERE membership_id IN ({_ROOM_MEMBERSHIPS})", 1),
         ("messages", "messages WHERE room_id=?", 1),
         ("claims", "claims WHERE room_id=?", 1),
+        # the pictures only this room's agents have (§29.12): before the memberships that say whose they are
+        (
+            "agent_pictures",
+            "agent_pictures WHERE picture IN (SELECT picture FROM memberships WHERE room_id=?)"
+            " AND picture NOT IN (SELECT picture FROM memberships WHERE room_id!=? AND picture IS NOT NULL)",
+            2,
+        ),
         ("memberships", "memberships WHERE room_id=?", 1),
         ("meetings", "meetings WHERE room_id=?", 1),
         ("rooms", "rooms WHERE id=?", 1),
@@ -3074,6 +3127,7 @@ class Store:
                 listen=bool(r["listen"]),
                 call_voice=r["call_voice"],
                 look=r["look"],
+                own_look=r["own_look"],
                 joined_at=r["joined_at"],
                 queued=r["queued"],
                 inflight=r["inflight"],
@@ -4208,6 +4262,64 @@ class Store:
         with self.sql.tx():
             return self.sql.run(AGENT_ICON_RESET, {"harness": harness})
 
+    # ------------------------------------------- an agent's own picture (#1281, DESIGN.md §29.12)
+    def agent_picture_set(
+        self, picture: str, scheme: str, mime: str, data: bytes, width: int, height: int, sha256: str
+    ) -> AgentIcon:
+        """Store one scheme of the picture ``picture``, replacing the one there. As ``agent_icon_set``, what
+        is checked here is only that no argument could be a row the schema refuses."""
+        if (
+            parse_picture(picture) is None
+            or scheme not in ICON_SCHEMES
+            or mime not in ICON_TYPES
+            or not 0 < len(data) <= ICON_MAX_BYTES
+            or not (0 < width <= ICON_MAX_SIDE and 0 < height <= ICON_MAX_SIDE)
+            or len(sha256) != 64
+        ):
+            raise ValueError("not a picture the broker stores")
+        now = self.clock.now()
+        with self.sql.tx():
+            self.sql.run(
+                AGENT_PICTURE_SET,
+                {
+                    "picture": picture,
+                    "scheme": scheme,
+                    "mime": mime,
+                    "data": data,
+                    "width": width,
+                    "height": height,
+                    "sha256": sha256,
+                    "now": now,
+                },
+            )
+        return AgentIcon(picture, scheme, mime, width, height, len(data), sha256, now)
+
+    def agent_picture(self, picture: str, scheme: str) -> tuple[AgentIcon, bytes] | None:
+        """One file of a picture and its bytes, or None."""
+        r = self.sql.one(AGENT_PICTURE, {"picture": picture, "scheme": scheme})
+        return (self._icon_row(r), bytes(r["data"])) if r else None
+
+    def agent_pictures(self, picture: str | None = None) -> list[AgentIcon]:
+        """Every stored picture's files, or those of one, without their bytes, light before dark."""
+        if picture is None:
+            rows = self.sql.all(AGENT_PICTURES)
+        else:
+            rows = self.sql.all(AGENT_PICTURES_OF, {"picture": picture})
+        return [self._icon_row(r) for r in rows]
+
+    def agent_picture_count(self) -> int:
+        """How many agents have a picture."""
+        return int(self.sql.all(AGENT_PICTURE_COUNT)[0][0])
+
+    def agent_picture_drop(self, picture: str) -> int:
+        """Delete the picture's files, if no membership refers to it. How many went."""
+        with self.sql.tx():
+            return self.sql.run(AGENT_PICTURE_DROP, {"picture": picture})
+
+    def picture_rooms(self, picture: str) -> list[int]:
+        """The ids of every room the agent with that picture is or was in."""
+        return [int(r[0]) for r in self.sql.all(PICTURE_ROOMS, {"picture": picture})]
+
     # ------------------------------------------------------------ preferences
     # 0 is the owner (desktop or hosted); positive ids belong to the people table.
     # Only the web route chooses the id, from its authenticated session.
@@ -4520,7 +4632,7 @@ class Store:
         """``quiet`` is a resumed join's old flag, carried over from the membership it replaces (#974, §50),
         or else the room's own setting (#975, §50.1), written in the same insert. ``takes_role_of`` is the
         resumed membership's id: the room's coordinator role moves to this one in the same transaction. The
-        new row takes the agent's look from its newest membership anywhere (#1281)."""
+        new row takes the agent's look and picture from its newest membership anywhere (#1281)."""
         now = self.clock.now()
         with self.sql.tx():
             last = self.last_message_id(room_id)
@@ -4551,6 +4663,14 @@ class Store:
         with self.sql.tx():
             self.sql.run(
                 MEMBERSHIP_SET_LOOK, {"look": look, "name": screen_name, "harness": harness, "host": host}
+            )
+
+    def set_picture(self, screen_name: str, harness: str, host: str, picture: str | None) -> None:
+        """Set or clear the picture id of every membership of that agent, by ``set_look``'s rule (§29.12)."""
+        with self.sql.tx():
+            self.sql.run(
+                MEMBERSHIP_SET_PICTURE,
+                {"picture": picture, "name": screen_name, "harness": harness, "host": host},
             )
 
     def agent_rooms(self, screen_name: str, harness: str, host: str) -> list[str]:

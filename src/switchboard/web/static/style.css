@@ -1309,7 +1309,7 @@ button.chip-danger:hover { box-shadow: inset 0 0 0 1px var(--danger); }
 .look-letters { white-space: nowrap; }  /* two wide letters at Larger text are nearly the tile: one line */
 /* The badge sits far enough out, and is small enough, to end above the letters' ink even at Larger text, where
    two wide ones almost fill a 28 px tile (13 px and 7 px out; 17 px on the Inspector's 40 px tile). */
-.avatar.look > .avatar.look-badge {
+.avatar.look > .avatar.look-badge, .avatar.pic > .avatar.look-badge {  /* .pic: a picture, drawn by the broker's sheet */
   position: absolute;
   top: calc(-1 * (var(--sp-1) + 3px));
   left: calc(-1 * (var(--sp-1) + 3px));
@@ -1319,7 +1319,7 @@ button.chip-danger:hover { box-shadow: inset 0 0 0 1px var(--danger); }
   font-size: calc(var(--fs-xs) * .6);
   outline: 1px solid var(--pane-bg);
 }
-.avatar.lg.look > .avatar.look-badge { width: 17px; height: 17px; }
+.avatar.lg.look > .avatar.look-badge, .avatar.lg.pic > .avatar.look-badge { width: 17px; height: 17px; }
 /* Change look: the preview, then the eight colours as radios, each a target of its own */
 .look-preview { display: flex; justify-content: center; padding: var(--sp-2); }
 .look-colors { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin: 0; padding: 0; border: 0; min-width: 0; }

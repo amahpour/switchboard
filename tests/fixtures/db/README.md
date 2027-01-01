@@ -33,5 +33,10 @@
   it to schema 74, which adds `memberships.look` (#1281, DESIGN.md §29.12). `make_schema73.py` made
   it, from the 1.40.2 code (see its docstring).
 
+- `schema74_v1_41_1.sql`: a schema-74 database written by switchboard 1.41.1: the same scenario, with an
+  agent's colour and letters and one uploaded harness avatar. `tests/unit/test_agent_picture_schema.py`
+  migrates it to schema 75, which adds `memberships.picture` and `agent_pictures` (#1281, DESIGN.md §29.12).
+  `make_schema74.py` made it, from the 1.41.1 code (see its docstring).
+
 Nothing here comes from a real session; `tests/unit/test_fixtures_scan.py` checks
 these files like every other fixture.

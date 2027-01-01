@@ -11,6 +11,7 @@ from __future__ import annotations
 import dataclasses
 import logging
 import os
+import secrets
 import sqlite3
 import time
 from collections.abc import Callable, Iterable
@@ -18,7 +19,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from switchboard import __version__, build_info, db, plugin_versions, store_engine
-from switchboard.broker import catchup, cloud_agents
+from switchboard.broker import agent_icons, catchup, cloud_agents
 from switchboard.broker import commands as cmds
 from switchboard.broker.commands import Actor, CommandError
 from switchboard.broker.hub import Hub
@@ -36,16 +37,19 @@ from switchboard.files import FILE_ID_RE, MESSAGE_FILES_MAX, clean_name, with_ca
 from switchboard.meeting import voices
 from switchboard.meeting.keys import PLATFORMS, fingerprint
 from switchboard.models import (
+    AGENT_PICTURES_MAX,
     CONTINUE_PATHS,
     HOOK_PATHS,
     MAX_PINS,
     PRIO_LABEL,
     PULL_PATHS,
     SCREEN_NAME_RE,
+    AgentIcon,
     Coordinator,
     InvalidName,
     Meeting,
     Member,
+    Membership,
     Message,
     Participant,
     Pin,
@@ -55,6 +59,7 @@ from switchboard.models import (
     display_room,
     look_field,
     normalize_room,
+    parse_picture,
     tier_label,
 )
 from switchboard.redact import redact
@@ -826,29 +831,99 @@ class RoomService:
             raise ServiceError("not_found", f"no message {message_id} in {room.name}")
         return self.message_frames(msgs)
 
-    def set_look(self, room: Room, name: str, look: str | None, by: str) -> None:
-        """Give the agent ``name``, found in ``room``, its colour and letters, or take them away (#1281,
-        §29.12): in every room, since a look is its name, harness and device's. An admin's act, which the
-        route checked; ``look`` is ``parse_look``'s answer. One event, in ``room``; a members frame to every
-        room the agent is in now, which only that room's own viewers get. Setting what it has already writes
-        no event and sends no frame."""
+    def agent_in(self, room: Room, name: str) -> tuple[Membership, Participant]:
+        """The membership and the session of the agent ``name`` in ``room``: whose look or picture this is."""
         m = self.store.active_membership_by_name(room.id, name.lower())
         p = self.store.get_participant(m.participant_id) if m is not None else None
         if m is None or p is None:
             raise ServiceError("not_found", f"no agent called {clean(name)[:40]} in {room.name}")
+        return m, p
+
+    def _look_event(self, room: Room, m: Membership, p: Participant, data: dict[str, Any]) -> None:
+        self.store.add_event(
+            "look",
+            room_id=room.id,
+            membership_id=m.id,
+            participant_id=p.id,
+            data=data,
+        )
+
+    def _agent_changed(self, m: Membership, p: Participant) -> None:
+        """A members frame to every room the agent is in now, which only that room's own viewers get."""
+        for name_of_room in self.store.agent_rooms(m.screen_name, p.harness, p.host):
+            self.hub.members_changed(name_of_room)
+
+    def set_look(self, room: Room, name: str, look: str | None, by: str) -> None:
+        """Give the agent ``name``, found in ``room``, its colour and letters, or take them away (#1281,
+        §29.12): in every room, since a look is its name, harness and device's. An admin's act, which the
+        route checked; ``look`` is ``parse_look``'s answer. One event, in ``room``; a members frame to every
+        room the agent is in now. Setting what it has already writes no event and sends no frame."""
+        m, p = self.agent_in(room, name)
         if m.look == look:
             return
         with self.store.tx():
             self.store.set_look(m.screen_name, p.harness, p.host, look)
-            self.store.add_event(
-                "look",
-                room_id=room.id,
-                membership_id=m.id,
-                participant_id=p.id,
-                data={"by": by, "agent": m.screen_name, "old": m.look, "new": look},
+            self._look_event(room, m, p, {"by": by, "agent": m.screen_name, "old": m.look, "new": look})
+        self._agent_changed(m, p)
+
+    def set_picture(
+        self, room: Room, name: str, scheme: str, checked: agent_icons.Checked, data: bytes, by: str
+    ) -> AgentIcon:
+        """Give the agent ``name``, found in ``room``, one scheme of a picture of its own (#1281, §29.12), in
+        every room. An admin's act, which the route checked; ``checked`` is ``agent_icons.check``'s answer
+        for ``data``. The first file gives the agent a new id, unless ``AGENT_PICTURES_MAX`` agents have
+        one. One event, then the ``icons`` frame (the stylesheet changed) and the members frames. The file it
+        has already writes no event and sends no frame."""
+        m, p = self.agent_in(room, name)
+        picture = m.picture
+        with self.store.tx():
+            if picture is None:
+                if self.store.agent_picture_count() >= AGENT_PICTURES_MAX:
+                    raise ServiceError(
+                        "conflict",
+                        f"{AGENT_PICTURES_MAX} agents have a picture already, which is the most: "
+                        "remove one first",
+                    )
+                picture = secrets.token_hex(16)
+                self.store.set_picture(m.screen_name, p.harness, p.host, picture)
+            else:
+                for had in self.store.agent_pictures(picture):
+                    if had.scheme == scheme and had.sha256 == checked.sha256:
+                        return had
+            icon = self.store.agent_picture_set(
+                picture, scheme, checked.mime, data, checked.width, checked.height, checked.sha256
             )
-        for name_of_room in self.store.agent_rooms(m.screen_name, p.harness, p.host):
-            self.hub.members_changed(name_of_room)
+            self._look_event(
+                room,
+                m,
+                p,
+                {
+                    "by": by,
+                    "agent": m.screen_name,
+                    "picture": "set",
+                    "scheme": scheme,
+                    "type": icon.mime,
+                    "bytes": icon.size,
+                    "sha": icon.version,
+                },
+            )
+        self.hub.publish("icons", None, {})
+        self._agent_changed(m, p)
+        return icon
+
+    def remove_picture(self, room: Room, name: str, by: str) -> bool:
+        """Take the agent's picture away, both schemes, in every room, and delete its files (§29.12). False
+        when it had none: then nothing is written or sent."""
+        m, p = self.agent_in(room, name)
+        if m.picture is None:
+            return False
+        with self.store.tx():
+            self.store.set_picture(m.screen_name, p.harness, p.host, None)
+            self.store.agent_picture_drop(m.picture)
+            self._look_event(room, m, p, {"by": by, "agent": m.screen_name, "picture": "removed"})
+        self.hub.publish("icons", None, {})
+        self._agent_changed(m, p)
+        return True
 
     def members(self, name: str) -> list[dict[str, Any]]:
         room = self.room(name)
@@ -987,7 +1062,18 @@ class RoomService:
         t = self.store.member_times(m.membership_id) or {}
         last_seen, what = _last_seen(t)
         sid, why = catchup.session_id(self.store.get_participant(m.participant_id), self.cfg)
+        picture = parse_picture(m.look)
+        own = (
+            {
+                # what the picture's dialog shows (§29.12), and the colour and letters under it
+                "pictures": [agent_icons.picture_json(i) for i in self.store.agent_pictures(picture)],
+                **({"own_look": o["look"]} if (o := look_field(m.own_look)) else {}),
+            }
+            if picture
+            else {}
+        )
         return {
+            **own,
             "room": room.name,
             "member": {
                 **member_dict(m),
