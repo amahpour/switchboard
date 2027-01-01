@@ -1889,7 +1889,7 @@ def install(app: FastAPI, state: "BrokerState") -> None:
         return image_response(request, *got)
 
     def image_response(request: Request, icon: AgentIcon, data: bytes, *, everyones: bool = True) -> Response:
-        """One stored image, as a harness's avatar and an agent's picture are both served. ``everyones``: every
+        """One stored image, as a harness's avatar and an agent's picture are both served. ``everyones``: any
         signed-in person may have it. One that isn't is asked for again each time, with an ETag so an
         unchanged one is not sent again: a cached copy would outlive a sign-out, and the next person on that
         browser would be shown it with nobody checking their rooms."""

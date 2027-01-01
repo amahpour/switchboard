@@ -100,11 +100,11 @@ def icons_frames(b: InProcBroker) -> list[str]:
 
 
 def test_upload_replace_and_remove(broker: InProcBroker) -> None:  # noqa: F811
-    """The first file gives the agent an id, which the members frame carries in the look's place; the file is
-    served back with an avatar's headers, and revalidated each time; each real change is one ``look`` event (no
-    image in it), one ``icons`` frame and a members frame; the file it has already is none of these; Remove
-    takes both schemes, the files and the id away. Fails if a repeat logs, a removed picture leaves a file, or
-    the file is served in any other way, or cached for good."""
+    """The first file gives the agent an id, which the members frame carries in the look's place; the file
+    is served back with an avatar's headers, and revalidated each time; each real change is one ``look``
+    event (no image in it), one ``icons`` frame and a members frame; the file it has already is none of
+    these; Remove takes both schemes, the files and the id away. Fails if a repeat logs, a removed picture
+    leaves a file, or the file is served in any other way, or cached for good."""
     join(session(broker))
     frames, icons = frames_sent(broker), icons_frames(broker)
     r = upload(broker)
