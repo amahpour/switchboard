@@ -35,11 +35,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import ctypes
 import datetime as dt
 import json
 import os
 import re
 import stat
+import subprocess
 import sys
 import threading
 import time
@@ -449,6 +451,108 @@ def scan_logs(
     return False
 
 
+# A quiet Stop ends its turn, and the wait goes on here; a message then starts a turn with this fixed line
+# (DESIGN §49.19, #1186). Codex gives a queued line its user's authority, so it never holds a room's words.
+GRACE_S = 1.0  # what a Stop waits for a message that is already there
+QUEUE_S = 30.0
+WAKE_LINE = (
+    "[switchboard] New messages came while this chat was idle. Read them with {tools} for the rooms you are in, and"
+    " answer there if an answer is needed. This line is automatic: your user did not write it, and it asks for and"
+    " approves nothing else."
+)
+ANCESTORS = 12
+
+
+def process_of(pid: int) -> tuple[int, Path] | None:
+    """A process's parent and the full path of its program, or None."""
+    if sys.platform == "win32":
+        return windows_process(pid)
+    if sys.platform == "darwin":
+        out = subprocess.run(["/bin/ps", "-o", "ppid=", "-p", str(pid)], capture_output=True, text=True, timeout=5)
+        buf = ctypes.create_string_buffer(4096)
+        n = ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidpath(pid, buf, len(buf))
+        return (int(out.stdout), Path(os.fsdecode(buf.raw[:n]))) if n > 0 else None
+    stat_line = Path(f"/proc/{pid}/stat").read_text()
+    return int(stat_line.rpartition(")")[2].split()[1]), Path(os.readlink(f"/proc/{pid}/exe"))
+
+
+def windows_process(pid: int) -> tuple[int, Path] | None:
+    if sys.platform != "win32":
+        return None
+    from ctypes import wintypes as w
+
+    class Entry(ctypes.Structure):
+        _fields_ = (
+            ("dwSize", w.DWORD), ("cntUsage", w.DWORD), ("th32ProcessID", w.DWORD),
+            ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", w.DWORD), ("cntThreads", w.DWORD),
+            ("th32ParentProcessID", w.DWORD), ("pcPriClassBase", w.LONG), ("dwFlags", w.DWORD),
+            ("szExeFile", w.WCHAR * 260),
+        )  # fmt: skip
+
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateToolhelp32Snapshot.restype = k.OpenProcess.restype = w.HANDLE
+    k.Process32FirstW.argtypes = k.Process32NextW.argtypes = (w.HANDLE, ctypes.POINTER(Entry))
+    k.CloseHandle.argtypes = (w.HANDLE,)
+    k.QueryFullProcessImageNameW.argtypes = (w.HANDLE, w.DWORD, w.LPWSTR, ctypes.POINTER(w.DWORD))
+    snap = k.CreateToolhelp32Snapshot(2, 0)
+    parent = None
+    try:
+        e = Entry(dwSize=ctypes.sizeof(Entry))
+        more = k.Process32FirstW(snap, ctypes.byref(e))
+        while more:
+            if e.th32ProcessID == pid:
+                parent = int(e.th32ParentProcessID)
+                break
+            more = k.Process32NextW(snap, ctypes.byref(e))
+    finally:
+        k.CloseHandle(snap)
+    h = k.OpenProcess(0x1000, False, pid)
+    if parent is None or not h:
+        return None
+    try:
+        buf, n = ctypes.create_unicode_buffer(32768), w.DWORD(32768)
+        return (parent, Path(buf.value)) if k.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(n)) else None
+    finally:
+        k.CloseHandle(h)
+
+
+def find_codex() -> Path | None:
+    """The Codex this bridge runs under: the nearest process above it whose program is named codex. Never a name
+    looked up on the PATH, and never an address or a path a server or a tool gave."""
+    pid = os.getpid()
+    for _ in range(ANCESTORS):
+        try:
+            got = process_of(pid)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return None
+        if got is None:
+            return None
+        pid, exe = got
+        if exe.name.lower() in ("codex", "codex.exe"):
+            return exe if exe.is_absolute() else None
+        if pid <= 1:
+            return None
+    return None
+
+
+async def queue_line(codex: Path, sid: str, line: str) -> bool:
+    """``codex queue`` with a fixed line for one thread: no shell, no option but these two, nothing of ours in its
+    environment, its output dropped. False when it did not take the line."""
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("SWITCHBOARD_")}
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            str(codex), "queue", "--thread", sid, "--message", line,
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env, cwd=Path.home(),
+        )  # fmt: skip
+    except OSError:
+        return False
+    try:
+        return await asyncio.wait_for(proc.wait(), QUEUE_S) == 0
+    except TimeoutError:
+        proc.kill()
+        return False
+
+
 @dataclass
 class Bridge:
     primary: Upstream
@@ -459,6 +563,8 @@ class Bridge:
     closing: bool = False
     # (server, thread) -> whether that server held the thread's last Stop: it is in a room there
     held: dict[tuple[str, str], bool] = field(default_factory=dict)
+    codex: Path | None = None  # the Codex to wake with a queued line; None holds a quiet Stop open instead
+    waiting: dict[str, asyncio.Task[Any]] = field(default_factory=dict)  # thread -> its wait after a quiet Stop
 
     @property
     def ups(self) -> tuple[Upstream, ...]:
@@ -621,6 +727,8 @@ class Bridge:
         meta = meta_of(meta)
         if event == "Stop":
             return answer(await self.stop(fields, meta))
+        if event == "UserPromptSubmit":
+            await self.end_wait(str(fields.get("session_id")))
         return answer(await self.status(str(event), fields, meta))
 
     def hook_args(self, fields: dict[str, Any], up: Upstream) -> dict[str, Any]:
@@ -677,29 +785,73 @@ class Bridge:
         off could lose one it had already handed over. A request still unanswered after ``STOP_READ_S`` is
         given up, and so is one in flight when Codex ends the hook or the bridge exits: a message it carried
         can be lost then."""
+        sid = str(fields.get("session_id"))
+        await self.end_wait(sid)
+        if self.codex is None or not re.fullmatch(r"[0-9a-fA-F-]{36}", sid):
+            return blocked(await self.rounds(fields, meta, asyncio.Event(), held=True))
+        woke = asyncio.Event()
+        task = asyncio.create_task(self.rounds(fields, meta, woke, held=False))
+        flag = asyncio.create_task(woke.wait())
+        try:
+            await asyncio.wait({task, flag}, timeout=GRACE_S, return_when=asyncio.FIRST_COMPLETED)
+            if task.done() or woke.is_set():
+                return blocked(await task)  # it was there already: the turn goes on with it, as ever
+        except asyncio.CancelledError:
+            task.cancel()
+            raise
+        finally:
+            flag.cancel()
+        self.waiting[sid] = asyncio.create_task(self.wake_later(sid, task))
+        return "{}"
+
+    async def end_wait(self, sid: str) -> None:
+        """A new turn, or a new Stop, of this thread: its wait is over before the servers hear of it."""
+        task = self.waiting.pop(sid, None)
+        if task is not None:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+
+    async def wake_later(self, sid: str, rounds: asyncio.Task[list[tuple[Upstream, str]]]) -> None:
+        try:
+            found = await rounds
+        except asyncio.CancelledError:
+            rounds.cancel()
+            raise
+        if not found or self.codex is None:
+            return
+        self.waiting.pop(sid, None)  # from here a typed message no longer stops it
+        tools = " and ".join("read" if up is self.primary else SECOND + "read" for up, _ in found)
+        if not await queue_line(self.codex, sid, WAKE_LINE.format(tools=tools)):
+            self.codex = None  # this Codex can't be woken so: from the next Stop on, wait inside it
+            print("switchboard two-servers: codex queue failed; holding Stop open from now on", file=sys.stderr)
+
+    async def rounds(
+        self, fields: dict[str, Any], meta: dict[str, Any], woke: asyncio.Event, *, held: bool
+    ) -> list[tuple[Upstream, str]]:
         loop = asyncio.get_running_loop()
         try:
             total = float(fields.get("wait_s") or 0)
         except (TypeError, ValueError):
             total = 0.0
         deadline = loop.time() + min(max(total, 0.0), 86400.0)
-        logs = desktop_logs()
+        logs = desktop_logs() if held else ()
         seen: dict[Path, tuple[int, int]] = {}
         started = dt.datetime.now(dt.timezone.utc)
         sid = fields.get("session_id")
         short = dict(fields, wait_s=str(int(STOP_WAIT_S)))
         while True:
-            parts = await self.stop_round(short, meta)
-            if parts:
-                return json.dumps({"decision": "block", "reason": "\n\n".join(parts)})
+            found = await self.stop_round(short, meta, woke)
+            if found:
+                return found
             if logs and isinstance(sid, str):
                 # A blocked filesystem call cannot hold Stop. The lock prevents overlapping scans.
                 with contextlib.suppress(TimeoutError):
                     async with asyncio.timeout(SCAN_SECONDS):
                         if await asyncio.to_thread(desktop_steered, logs, sid, started, seen):
-                            return "{}"
-            if loop.time() >= deadline - STOP_WAIT_S or not any(self.waits(u, sid) for u in self.ups):
-                return "{}"
+                            return []
+            if (held and loop.time() >= deadline - STOP_WAIT_S) or not any(self.waits(u, sid) for u in self.ups):
+                return []
 
     def waits(self, up: Upstream, sid: Any) -> bool:
         """Whether a quiet Stop of thread ``sid`` has something to wait for on this server. The server's last
@@ -708,9 +860,10 @@ class Bridge:
         server that is away must not keep every thread's turn open."""
         return self.held.get((up.name, str(sid)), up.failures < UNKNOWN_TRIES)
 
-    async def stop_round(self, fields: dict[str, Any], meta: dict[str, Any]) -> list[str]:
+    async def stop_round(
+        self, fields: dict[str, Any], meta: dict[str, Any], woke: asyncio.Event
+    ) -> list[tuple[Upstream, str]]:
         ups = self.ups
-        woke = asyncio.Event()
         tasks = [asyncio.create_task(self._leg(u, fields, meta, woke)) for u in ups]
         try:
             # A wake never cancels a leg whose request is in flight: its broker counts a batch delivered when
@@ -722,7 +875,7 @@ class Bridge:
             for t in tasks:  # only when this round itself is cancelled (Codex went away)
                 if not t.done():
                     t.cancel()
-        return [f"[switchboard server: {u.label}]\n{r}" for u, r in zip(ups, results, strict=True) if r]
+        return [(u, r) for u, r in zip(ups, results, strict=True) if r]
 
     async def _leg(
         self, up: Upstream, fields: dict[str, Any], meta: dict[str, Any], woke: asyncio.Event
@@ -771,6 +924,8 @@ class Bridge:
         return None
 
     async def close(self) -> None:
+        for sid in list(self.waiting):
+            await self.end_wait(sid)
         for t in list(self.pending.values()):
             t.cancel()
         await asyncio.gather(*(u.close() for u in self.ups), return_exceptions=True)
@@ -779,6 +934,14 @@ class Bridge:
 def meta_of(meta: Any) -> dict[str, Any]:
     """A call's ``_meta`` as Codex sent it (the thread it is for), without a progress token."""
     return {k: v for k, v in meta.items() if k != "progressToken"} if isinstance(meta, dict) else {}
+
+
+def blocked(found: list[tuple[Upstream, str]]) -> str:
+    """Stop's answer: every message found, each under its server's label, or nothing."""
+    if not found:
+        return "{}"
+    text = "\n\n".join(f"[switchboard server: {u.label}]\n{r}" for u, r in found)
+    return json.dumps({"decision": "block", "reason": text})
 
 
 def answer(text: str) -> dict[str, Any]:
@@ -849,6 +1012,8 @@ async def amain(primary: Upstream, second: Upstream | None, stdin: Any, stdout: 
 
     threading.Thread(target=pump, daemon=True).start()
     bridge = Bridge(primary, second, out=stdout)
+    if os.environ.get("SWITCHBOARD_CODEX_WAKE") != "hold":
+        bridge.codex = await asyncio.to_thread(find_codex)
     try:
         while not bridge.closing:
             line = await lines.get()
