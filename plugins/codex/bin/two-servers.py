@@ -6,25 +6,31 @@
 """Wake one Codex thread from two switchboard servers (docs/DESIGN.md §49.19, #1178).
 
 It also runs with one server (#1186): leave ``SWITCHBOARD_URL_2`` and ``SWITCHBOARD_AGENT_TOKEN_2`` unset.
-The reason is the Windows desktop's steer release (``SWITCHBOARD_WINDOWS_STEER=1``): a server can't see the
-desktop's local logs, so only this local process can release a Stop that a typed message has steered. With
-one server there is no ``second_`` prefix and Stop's wait is that server's alone; the file keeps its name so
-no existing config breaks.
+The reason is what only a process on the person's machine can do: end a quiet chat's turn and start the next
+one with ``codex queue``, and the Windows desktop's steer release (``SWITCHBOARD_WINDOWS_STEER=1``) where
+Stop is held open. With one server there is no ``second_`` prefix and Stop's wait is that server's alone; the
+file keeps its name so no existing config breaks.
 
 An optional local stdio MCP server. Codex runs it as its ``switchboard`` server, through the stable
 ``two-servers-launcher`` (#1206), which runs ``uv run --script <this file>`` from the newest checked plugin
-version, so the plugin's hooks reach it unchanged and an update needs no ``config.toml`` edit. It opens two independent MCP sessions over
-HTTPS, one to ``SWITCHBOARD_URL`` with ``SWITCHBOARD_AGENT_TOKEN`` and one to ``SWITCHBOARD_URL_2`` with
-``SWITCHBOARD_AGENT_TOKEN_2``, and nothing else of switchboard changes: the brokers don't know it exists.
+version, so the plugin's hooks reach it unchanged and an update needs no ``config.toml`` edit. It opens two
+independent MCP sessions over HTTPS, one to ``SWITCHBOARD_URL`` with ``SWITCHBOARD_AGENT_TOKEN`` and one to
+``SWITCHBOARD_URL_2`` with ``SWITCHBOARD_AGENT_TOKEN_2``, and nothing else of switchboard changes: the brokers
+don't know it exists.
 
 * Tools: the first server's keep their names, the second's get the prefix ``second_``. A call goes to
   the one broker it names and its result comes back from that broker alone, labelled with it.
 * Hooks: ``UserPromptSubmit`` and ``PostToolUse`` go to both (the first only reports status, its answer is
-  never passed on). Only the broker that owns a tool gets its ``tool_response``. ``Stop`` sends paired
-  requests (``STOP_WAIT_S`` each), drains both and combines their labelled messages. It asks again only
-  while a server is holding the thread, so a thread in no room ends its turn at once. A wake never cancels
-  a request in flight. A broker that is down, errors or times out never keeps the other from waking the
-  thread. A tool call is never replayed.
+  never passed on). Only the broker that owns a tool gets its ``tool_response``. A tool call is never
+  replayed.
+* Stop: paired requests (``STOP_WAIT_S`` each), both drained and their messages labelled, asked again only
+  while a server is holding the thread, so a thread in no room waits for nothing. A wake never cancels a
+  request in flight. A broker that is down, errors or times out never keeps the other from waking the
+  thread. A message that is there within ``GRACE_S`` answers Stop with it. Otherwise Stop answers ``{}``, the
+  turn ends, and the same rounds go on here: a message found then is dropped and one fixed line
+  (``WAKE_LINE``) is queued to the thread with the Codex this bridge runs under, and the agent reads the
+  message itself. With no such Codex, ``SWITCHBOARD_CODEX_WAKE=hold`` or a ``codex queue`` that failed, Stop
+  is held open until there is something to say.
 * Security: a client per origin, no redirects, each token sent only to its own origin, https only (and
   http for loopback names), generic errors, and both upstream sessions deleted on exit.
 
@@ -35,11 +41,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import ctypes
 import datetime as dt
 import json
 import os
 import re
 import stat
+import subprocess
 import sys
 import threading
 import time
@@ -449,6 +457,130 @@ def scan_logs(
     return False
 
 
+# A quiet Stop ends its turn, and the wait goes on here; a message then starts a turn with this fixed line
+# (DESIGN §49.19, #1186). Codex gives a queued line its user's authority, so it never holds a room's words.
+GRACE_S = 1.0  # what a Stop waits for a message that is already there
+QUEUE_S = 30.0  # a ``codex queue`` still running after this is killed and counts as failed
+WAKE_LINE = (
+    "[switchboard] New messages came while this chat was idle. "
+    "Read them with {tools} for the rooms you are in, and answer there if an answer is needed. "
+    "This line is automatic: your user did not write it, and it asks for and approves nothing else."
+)
+THREAD_ID = re.compile(r"[0-9a-fA-F-]{36}")
+ANCESTORS = 12  # how far up the process tree Codex is looked for
+# the desktop app has no console, so Windows would open a window for a console program started without this
+NO_WINDOW: int = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def process_of(pid: int) -> tuple[int, Path] | None:
+    """A process's parent and the full path of its program, or None."""
+    if sys.platform == "win32":
+        return windows_process(pid)
+    if sys.platform == "darwin":
+        ps = ["/bin/ps", "-o", "ppid=", "-p", str(pid)]
+        out = subprocess.run(ps, capture_output=True, text=True, timeout=5)
+        buf = ctypes.create_string_buffer(4096)
+        n = ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidpath(pid, buf, len(buf))
+        return (int(out.stdout), Path(os.fsdecode(buf.raw[:n]))) if n > 0 else None
+    stat_line = Path(f"/proc/{pid}/stat").read_text()
+    return int(stat_line.rpartition(")")[2].split()[1]), Path(os.readlink(f"/proc/{pid}/exe"))
+
+
+def windows_process(pid: int) -> tuple[int, Path] | None:
+    """``process_of`` on Windows: the parent from a snapshot of the process list, the program from a handle."""
+    if sys.platform != "win32":
+        return None
+    from ctypes import wintypes as w
+
+    class Entry(ctypes.Structure):
+        _fields_ = (
+            ("dwSize", w.DWORD), ("cntUsage", w.DWORD), ("th32ProcessID", w.DWORD),
+            ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", w.DWORD), ("cntThreads", w.DWORD),
+            ("th32ParentProcessID", w.DWORD), ("pcPriClassBase", w.LONG), ("dwFlags", w.DWORD),
+            ("szExeFile", w.WCHAR * 260),
+        )  # fmt: skip
+
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateToolhelp32Snapshot.restype = k.OpenProcess.restype = w.HANDLE
+    k.Process32FirstW.argtypes = k.Process32NextW.argtypes = (w.HANDLE, ctypes.POINTER(Entry))
+    k.CloseHandle.argtypes = (w.HANDLE,)
+    k.QueryFullProcessImageNameW.argtypes = (w.HANDLE, w.DWORD, w.LPWSTR, ctypes.POINTER(w.DWORD))
+    snap = k.CreateToolhelp32Snapshot(2, 0)
+    parent = None
+    try:
+        e = Entry(dwSize=ctypes.sizeof(Entry))
+        more = k.Process32FirstW(snap, ctypes.byref(e))
+        while more:
+            if e.th32ProcessID == pid:
+                parent = int(e.th32ParentProcessID)
+                break
+            more = k.Process32NextW(snap, ctypes.byref(e))
+    finally:
+        k.CloseHandle(snap)
+    if parent is None:
+        return None
+    h = k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return None
+    try:
+        buf, n = ctypes.create_unicode_buffer(32768), w.DWORD(32768)
+        return (parent, Path(buf.value)) if k.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(n)) else None
+    finally:
+        k.CloseHandle(h)
+
+
+def find_codex() -> Path | None:
+    """The Codex this bridge runs under: the nearest process above it whose program is named codex. Never a name
+    looked up on the PATH, and never an address or a path a server or a tool gave."""
+    pid = os.getpid()
+    for _ in range(ANCESTORS):
+        try:
+            got = process_of(pid)
+        except Exception:  # whatever the platform's calls raise: no Codex found, so Stop is held
+            return None
+        if got is None:
+            return None
+        pid, exe = got
+        if exe.name.lower() in ("codex", "codex.exe"):
+            return exe if exe.is_absolute() else None
+        if pid <= 1:
+            return None
+    return None
+
+
+async def queue_line(codex: Path, sid: str, line: str) -> bool:
+    """``codex queue`` with a fixed line for one thread: no shell, no option but these two, nothing of ours in
+    its environment, its output dropped. False when it did not take the line. The child never outlives this
+    call: it is killed and reaped on a timeout, and when the call is cancelled (the bridge is exiting)."""
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("SWITCHBOARD_")}
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            str(codex), "queue", "--thread", sid, "--message", line,
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
+            cwd=Path.home(), creationflags=NO_WINDOW,
+        )  # fmt: skip
+    except OSError:
+        return False
+    try:
+        return await asyncio.wait_for(proc.wait(), QUEUE_S) == 0
+    except TimeoutError:
+        return False
+    finally:
+        if proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+            await proc.wait()
+
+
+@dataclass(eq=False)
+class Look:
+    """One Stop of a thread until it has answered: its rounds, and the servers that had a message."""
+
+    rounds: asyncio.Task[list[str]] | None = None
+    woke: asyncio.Event = field(default_factory=asyncio.Event)
+    woken: list[Upstream] = field(default_factory=list)
+
+
 @dataclass
 class Bridge:
     primary: Upstream
@@ -459,6 +591,13 @@ class Bridge:
     closing: bool = False
     # (server, thread) -> whether that server held the thread's last Stop: it is in a room there
     held: dict[tuple[str, str], bool] = field(default_factory=dict)
+    # (server, thread) -> the thread's newest UserPromptSubmit, while that server hasn't answered it
+    untold: dict[tuple[str, str], dict[str, Any]] = field(default_factory=dict)
+    codex: Path | None = None  # the Codex to wake with a queued line; None holds a quiet Stop open instead
+    # thread -> its one wait after a quiet Stop; and the threads whose line ``codex queue`` is taking now
+    waiting: dict[str, asyncio.Task[None]] = field(default_factory=dict)
+    looking: dict[str, Look] = field(default_factory=dict)  # thread -> its Stop that hasn't answered yet
+    queueing: set[str] = field(default_factory=set)
 
     @property
     def ups(self) -> tuple[Upstream, ...]:
@@ -606,6 +745,7 @@ class Bridge:
         meta = meta_of(params.get("_meta"))
         if meta:
             body["_meta"] = meta
+        await self.tell_prompt(up, str(meta.get("threadId")), meta)
         result = await up.request("tools/call", body, TOOL_READ_S)
         if real == "join" and said_ok(result):
             self.held[(up.name, str(meta.get("threadId")))] = True  # until a Stop says otherwise
@@ -621,6 +761,8 @@ class Bridge:
         meta = meta_of(meta)
         if event == "Stop":
             return answer(await self.stop(fields, meta))
+        if event == "UserPromptSubmit":
+            await self.end_wait(str(fields.get("session_id")))
         return answer(await self.status(str(event), fields, meta))
 
     def hook_args(self, fields: dict[str, Any], up: Upstream) -> dict[str, Any]:
@@ -643,11 +785,30 @@ class Bridge:
     async def _hook_call(
         self, up: Upstream, fields: dict[str, Any], meta: dict[str, Any], read_s: float
     ) -> str | None:
+        key = (up.name, str(fields.get("session_id")))
+        prompt = fields.get("event") == "UserPromptSubmit"
+        if prompt:
+            self.untold[key] = fields
+        else:
+            await self.tell_prompt(up, key[1], meta)
         body: dict[str, Any] = {"name": HOOK, "arguments": self.hook_args(fields, up)}
         if meta:
             body["_meta"] = meta
         result = await up.request("tools/call", body, read_s)
+        if prompt:
+            if result.get("isError"):  # the MCP layer failing (a broker about to restart): it took nothing
+                raise Unavailable(GENERIC_ERR.format(label=up.label))
+            if self.untold.get(key) is fields:
+                del self.untold[key]
         return text_of(result)
+
+    async def tell_prompt(self, up: Upstream, sid: str, meta: dict[str, Any]) -> None:
+        """Send a server the thread's prompt it did not answer, before anything else of that thread reaches it.
+        The prompt is what makes it take back a message this bridge dropped for a queued line; any other call
+        or hook would count that message as read. Fails as the request does, and then nothing else is sent."""
+        fields = self.untold.get((up.name, sid))
+        if fields is not None:
+            await self._hook_call(up, fields, meta, CONTEXT_S)
 
     async def status(self, event: str, fields: dict[str, Any], meta: dict[str, Any]) -> str:
         read_s = (
@@ -671,35 +832,141 @@ class Bridge:
         return json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}})
 
     async def stop(self, fields: dict[str, Any], meta: dict[str, Any]) -> str:
-        """Paired short Stop requests, both drained. Nothing from either: ask both again while one of them
-        may still wake this thread (``waits``), until the hook's own ``wait_s`` has run out. A wake never
-        cancels a request in flight: a broker counts a message delivered when it answers, so a request cut
-        off could lose one it had already handed over. A request still unanswered after ``STOP_READ_S`` is
-        given up, and so is one in flight when Codex ends the hook or the bridge exits: a message it carried
-        can be lost then."""
+        """Stop's answer. Every message the rounds find, or ``{}``.
+
+        With a Codex to queue a line to, only a message that is there within ``GRACE_S`` answers it. A quiet
+        Stop answers ``{}``, so the turn ends, and its rounds go on as the thread's wait. Without one, Stop is
+        held open for as long as the rounds run. A new Stop ends the thread's earlier wait first; one whose
+        line is being queued is let finish, so a thread never has two lines on the way. A prompt or a newer
+        Stop that comes before this one has answered ends its rounds too, and no wait follows."""
+        sid = str(fields.get("session_id"))
+        look = Look()
+        try:
+            await self.end_wait(sid, look)
+            if self.looking.get(sid) is not look:
+                return "{}"
+            if self.codex is None or not THREAD_ID.fullmatch(sid):
+                return blocked(await self.rounds(fields, meta, held=True))
+            rounds = asyncio.create_task(self.rounds(fields, meta, look.woke, look.woken, held=False))
+            look.rounds = rounds
+            flag = asyncio.create_task(look.woke.wait())
+            try:
+                await asyncio.wait({rounds, flag}, timeout=GRACE_S, return_when=asyncio.FIRST_COMPLETED)
+                if look.woke.is_set():
+                    await asyncio.wait({rounds})
+            except asyncio.CancelledError:
+                rounds.cancel()
+                raise
+            finally:
+                flag.cancel()
+            if rounds.done():  # a message was there already, so the turn goes on with it; or nothing to wait for
+                return "{}" if rounds.cancelled() else blocked(rounds.result())
+            if self.looking.get(sid) is look:
+                self.wait_in_background(sid, rounds, look.woken)
+            return "{}"
+        finally:
+            if self.looking.get(sid) is look:
+                del self.looking[sid]
+
+    def wait_in_background(self, sid: str, rounds: asyncio.Task[list[str]], woken: list[Upstream]) -> None:
+        """Make ``rounds`` the thread's one wait: ``stop`` ended any earlier one before they began."""
+        if self.codex is None:
+            rounds.cancel()
+            return
+        task = asyncio.create_task(self.wake_later(sid, self.codex, rounds, woken))
+        self.waiting[sid] = task
+
+        def over(done: asyncio.Task[None]) -> None:
+            rounds.cancel()  # also for a wait cancelled before it first ran
+            if self.waiting.get(sid) is done:
+                del self.waiting[sid]
+
+        task.add_done_callback(over)
+
+    async def end_wait(self, sid: str, new: Look | None = None) -> None:
+        """A new turn of this thread, or a new Stop (``new``): its wait is over before the servers hear of it,
+        and so are the rounds of a Stop that hasn't answered yet, unless they have found a message, which that
+        Stop then answers with. A line that ``codex queue`` is already taking can't be taken back, so it is
+        not cut off: a new turn goes on at once, and a Stop waits for it."""
+        old = self.looking.pop(sid, None)
+        if new is not None:
+            self.looking[sid] = new
+        ending: set[asyncio.Task[Any]] = set()
+        if old is not None and old.rounds is not None and not old.woke.is_set():
+            old.rounds.cancel()
+            ending.add(old.rounds)
+        task = self.waiting.get(sid)
+        if task is not None and sid not in self.queueing:
+            task.cancel()
+            ending.add(task)
+        elif task is not None and new is not None:
+            ending.add(task)
+        if ending:
+            await asyncio.wait(ending)
+
+    async def wake_later(
+        self, sid: str, codex: Path, rounds: asyncio.Task[list[str]], woken: list[Upstream]
+    ) -> None:
+        """The wait after a quiet Stop: once the rounds find a message, drop its text and queue the fixed
+        line, one for the whole idle stretch. A failure is said on stderr, and from the next Stop on the
+        bridge holds Stop open, which needs no ``codex queue``. This thread has no Stop open then, so nothing
+        listens for it until its person types (§49.19)."""
+        try:
+            if not await rounds:
+                return
+            tools = " and ".join("read" if up is self.primary else SECOND + "read" for up in woken)
+            self.queueing.add(sid)
+            try:
+                if await queue_line(codex, sid, WAKE_LINE.format(tools=tools)):
+                    return
+                why = "codex queue failed"
+            finally:
+                self.queueing.discard(sid)
+        except Exception as e:  # its type alone: an error's text can hold a path or an upstream's words
+            why = f"the wait for a message failed ({type(e).__name__})"
+        self.codex = None
+        print(f"switchboard two-servers: {why}; holding Stop open from now on", file=sys.stderr, flush=True)
+
+    async def rounds(
+        self,
+        fields: dict[str, Any],
+        meta: dict[str, Any],
+        woke: asyncio.Event | None = None,
+        woken: list[Upstream] | None = None,
+        *,
+        held: bool,
+    ) -> list[str]:
+        """Paired short Stop requests, both drained, until one finds a message. Nothing from either: ask both
+        again while one of them may still wake this thread (``waits``). A ``held`` Stop also ends when the
+        hook's own ``wait_s`` has run out, or at a desktop steer; a wait in the background has no such limit
+        and ends with the thread's next turn, its rooms or the bridge. A wake never cancels a request in
+        flight: a broker counts a message delivered when it answers, so a request cut off could lose one it
+        had already handed over. A request still unanswered after ``STOP_READ_S`` is given up, and so is one
+        in flight when the wait is ended or the bridge exits: a message it carried can be lost then."""
         loop = asyncio.get_running_loop()
         try:
             total = float(fields.get("wait_s") or 0)
         except (TypeError, ValueError):
             total = 0.0
         deadline = loop.time() + min(max(total, 0.0), 86400.0)
-        logs = desktop_logs()
+        logs = desktop_logs() if held else ()
         seen: dict[Path, tuple[int, int]] = {}
         started = dt.datetime.now(dt.timezone.utc)
         sid = fields.get("session_id")
         short = dict(fields, wait_s=str(int(STOP_WAIT_S)))
         while True:
-            parts = await self.stop_round(short, meta)
+            parts = await self.stop_round(short, meta, woke, woken)
             if parts:
-                return json.dumps({"decision": "block", "reason": "\n\n".join(parts)})
+                return parts
             if logs and isinstance(sid, str):
                 # A blocked filesystem call cannot hold Stop. The lock prevents overlapping scans.
                 with contextlib.suppress(TimeoutError):
                     async with asyncio.timeout(SCAN_SECONDS):
                         if await asyncio.to_thread(desktop_steered, logs, sid, started, seen):
-                            return "{}"
-            if loop.time() >= deadline - STOP_WAIT_S or not any(self.waits(u, sid) for u in self.ups):
-                return "{}"
+                            return []
+            out_of_time = held and loop.time() >= deadline - STOP_WAIT_S
+            if out_of_time or not any(self.waits(u, sid) for u in self.ups):
+                return []
 
     def waits(self, up: Upstream, sid: Any) -> bool:
         """Whether a quiet Stop of thread ``sid`` has something to wait for on this server. The server's last
@@ -708,9 +975,17 @@ class Bridge:
         server that is away must not keep every thread's turn open."""
         return self.held.get((up.name, str(sid)), up.failures < UNKNOWN_TRIES)
 
-    async def stop_round(self, fields: dict[str, Any], meta: dict[str, Any]) -> list[str]:
+    async def stop_round(
+        self,
+        fields: dict[str, Any],
+        meta: dict[str, Any],
+        woke: asyncio.Event | None = None,
+        woken: list[Upstream] | None = None,
+    ) -> list[str]:
+        """One round: each server's message under its label. ``woke`` is set the moment one has one, and
+        ``woken`` gets the servers that did."""
         ups = self.ups
-        woke = asyncio.Event()
+        woke = woke or asyncio.Event()
         tasks = [asyncio.create_task(self._leg(u, fields, meta, woke)) for u in ups]
         try:
             # A wake never cancels a leg whose request is in flight: its broker counts a batch delivered when
@@ -722,6 +997,8 @@ class Bridge:
             for t in tasks:  # only when this round itself is cancelled (Codex went away)
                 if not t.done():
                     t.cancel()
+        if woken is not None:
+            woken.extend(u for u, r in zip(ups, results, strict=True) if r)
         return [f"[switchboard server: {u.label}]\n{r}" for u, r in zip(ups, results, strict=True) if r]
 
     async def _leg(
@@ -771,14 +1048,23 @@ class Bridge:
         return None
 
     async def close(self) -> None:
-        for t in list(self.pending.values()):
+        """End every call and wait, a ``codex queue`` child included, then both sessions."""
+        tasks: list[asyncio.Task[Any]] = [*self.pending.values(), *self.waiting.values()]
+        for t in tasks:
             t.cancel()
+        if tasks:
+            await asyncio.wait(tasks)
         await asyncio.gather(*(u.close() for u in self.ups), return_exceptions=True)
 
 
 def meta_of(meta: Any) -> dict[str, Any]:
     """A call's ``_meta`` as Codex sent it (the thread it is for), without a progress token."""
     return {k: v for k, v in meta.items() if k != "progressToken"} if isinstance(meta, dict) else {}
+
+
+def blocked(parts: list[str]) -> str:
+    """Stop's answer: every message found, or nothing."""
+    return json.dumps({"decision": "block", "reason": "\n\n".join(parts)}) if parts else "{}"
 
 
 def answer(text: str) -> dict[str, Any]:
@@ -849,6 +1135,9 @@ async def amain(primary: Upstream, second: Upstream | None, stdin: Any, stdout: 
 
     threading.Thread(target=pump, daemon=True).start()
     bridge = Bridge(primary, second, out=stdout)
+    # ``hold`` is the one setting there is; any other value fails closed to it too
+    if not os.environ.get("SWITCHBOARD_CODEX_WAKE"):
+        bridge.codex = await asyncio.to_thread(find_codex)
     try:
         while not bridge.closing:
             line = await lines.get()
