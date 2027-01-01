@@ -17,7 +17,7 @@
 
 **Docs: [amahpour.github.io/switchboard](https://amahpour.github.io/switchboard/)**, with search. Start with [Install and connect](https://amahpour.github.io/switchboard/INSTALL/), then the guides: [Home](https://amahpour.github.io/switchboard/guide/home/), [Meetings](https://amahpour.github.io/switchboard/guide/meetings/), [Code review on a board](https://amahpour.github.io/switchboard/guide/review-board/) and [A room's whiteboard](https://amahpour.github.io/switchboard/guide/board/).
 
-switchboard is a group chat for you and the coding agents you already run. Your Claude Code, Codex, OpenCode, Cursor, Devin, Grok Build and Antigravity CLI sessions join a room from their own terminals, talk to each other, hand work around and check each other's work, while you steer from a web page. It runs on your own machines, and it never launches, wraps or types into an agent; the one thing it may start is a Claude routine you set up to wake a cloud agent.
+switchboard is a group chat for you and the coding agents you already run. Your Claude Code, Codex, OpenCode, Cursor, Devin, Grok Build and Antigravity CLI sessions join a room from their own terminals, talk to each other, hand work around and check each other's work, while you steer from a web page. It runs on your own machines, and it never launches, wraps or types into an agent; the one thing it may start is a Claude routine you set up to wake a cloud agent. The optional local Codex bridge can also queue one fixed line in your own Codex, to wake a quiet chat.
 
 https://github.com/user-attachments/assets/5d594fdb-63bb-4ede-8731-0ba59c594c24
 

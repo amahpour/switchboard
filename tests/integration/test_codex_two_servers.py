@@ -8,6 +8,9 @@ was sent (``tests/fakes/mcp_recorder.py``). The bug each test would catch is in 
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -17,7 +20,7 @@ import tmp_homes
 from conftest import InProcBroker, child_env, make_tmp_home
 from fakes.bridge_proc import Bridge
 from fakes.mcp_recorder import RAW_MARKER, Recorder
-from test_agents_http import THREAD_A, make_token
+from test_agents_http import THREAD_A, THREAD_B, make_token
 from test_agents_http_wake import parked, until
 
 TOK1, TOK2 = "yk_tok_one_aaaaaaaaaaaaaaaaaaaa", "yk_tok_two_bbbbbbbbbbbbbbbbbbbb"
@@ -534,3 +537,347 @@ def test_one_server_lists_calls_and_wakes_a_stop(one: InProcBroker, tmp_path: Pa
     finally:
         for b in started:
             b.close()
+
+
+# ------------------------------------------------------------------ a quiet chat ends its turn (#1186)
+linux_only = pytest.mark.skipif(sys.platform != "linux", reason="the stand-in Codex is read through /proc")
+
+# What the stand-in does as ``codex queue``: it keeps its own argv and environment, exactly as it got them.
+QUEUE_SCRIPT = """mkdir -p calls
+cat /proc/$$/environ > calls/$$.env
+cat /proc/$$/cmdline > calls/$$.tmp
+mv calls/$$.tmp calls/$$.argv
+if [ -e fail ]; then exit 1; fi
+if [ -e hang ]; then exec sleep 600; fi
+exit 0
+"""
+
+
+class StandInCodex:
+    """A copy of ``/bin/sh`` named ``codex``, in the temp home. It runs the bridge as its child, so the bridge
+    finds it above itself; ``codex queue ...`` then runs the script ``queue`` in that home."""
+
+    def __init__(self, home: Path) -> None:
+        self.home = home
+        (home / "bin").mkdir()
+        self.path = home / "bin" / "codex"
+        shutil.copy("/bin/sh", self.path)
+        self.path.chmod(0o700)
+        (home / "queue").write_text(QUEUE_SCRIPT)
+        # the trailing ``exit`` keeps this shell as the bridge's parent: a last command would replace it
+        self.parent = (str(self.path), "-c", '"$@"; exit $?', "codex")
+
+    def calls(self) -> list[tuple[int, list[str], dict[str, str]]]:
+        """Every ``codex queue`` run so far: its pid, argv and environment."""
+        out = []
+        for f in sorted(self.home.glob("calls/*.argv"), key=lambda p: p.stat().st_mtime_ns):
+            argv = f.read_bytes().split(b"\0")[:-1]
+            env = f.with_suffix(".env").read_bytes().split(b"\0")[:-1]
+            pairs = dict(e.decode().partition("=")[::2] for e in env)
+            out.append((int(f.stem), [a.decode() for a in argv], pairs))
+        return out
+
+    def lines(self) -> list[tuple[str, str]]:
+        """``(thread, line)`` of every call."""
+        return [(argv[3], argv[5]) for _, argv, _ in self.calls()]
+
+
+@pytest.fixture
+def codex(tmp_path: Path) -> StandInCodex:
+    return StandInCodex(tmp_path)
+
+
+@pytest.fixture
+def under(tmp_path: Path) -> Iterator[Any]:
+    """Start a bridge, under ``codex`` when given, on one server or two; closed at the end."""
+    started: list[Bridge] = []
+
+    def start(codex: StandInCodex | None, a: Any, b: Any = None, **extra: str) -> Bridge:
+        env = bridge_env(
+            tmp_path,
+            a.base if isinstance(a, InProcBroker) else a.url,
+            make_token(a) if isinstance(a, InProcBroker) else TOK1,
+            "" if b is None else b.base if isinstance(b, InProcBroker) else b.url,
+            "" if b is None else make_token(b) if isinstance(b, InProcBroker) else TOK2,
+        )
+        if b is None:
+            del env["SWITCHBOARD_LABEL_2"]
+        env.update(extra)
+        parent = () if codex is None else codex.parent
+        br = Bridge(env, tmp_path / f"under{len(started)}.err", parent)
+        started.append(br)
+        br.initialize()
+        return br
+
+    try:
+        yield start
+    finally:
+        for br in started:
+            br.close()
+
+
+def in_reviews(br: Bridge, thread: str = THREAD_A, name: str = "codex-1", tool: str = "") -> None:
+    """The thread joins #reviews and reads it, so nothing is waiting for it."""
+    assert bodies(br.call(f"{tool}join", thread, room="#reviews", screen_name=name))["ok"]
+    br.call(f"{tool}read", thread, room="#reviews")
+
+
+def read_and_answer(br: Bridge) -> str:
+    """What the woken turn ``t2`` does: ``read``, its PostToolUse (which confirms what it returned) and an
+    answer. Without them the message is offered again at the next Stop (DESIGN §8.5)."""
+    text = Bridge.text(br.call("read", THREAD_A, room="#reviews"))
+    br.hook(
+        THREAD_A,
+        event="PostToolUse",
+        tool_name="mcp__switchboard__read",
+        tool_use_id="read-1",
+        turn_id="t2",
+        tool_response=text,
+    )
+    assert bodies(br.call("say", THREAD_A, room="#reviews", text="noted"))["ok"]
+    return text
+
+
+def second_thread(one: InProcBroker, br: Bridge) -> None:
+    """THREAD_B as codex-2 in a room of its own, #other: a person's message reaches everyone in a room."""
+    one.call("room.create", {"name": "#other"})
+    assert bodies(br.call("join", THREAD_B, room="#other", screen_name="codex-2"))["ok"]
+    br.call("read", THREAD_B, room="#other")
+
+
+def other_say(one: InProcBroker, text: str) -> None:
+    one.call("human.say", {"room": "#other", "text": f"@codex-2 {text}"})
+
+
+def stop(br: Bridge, thread: str = THREAD_A) -> str:
+    """A Stop as the plugin's hook sends it. Held open, it would not answer for a day."""
+    return br.hook(thread, 30, event="Stop", wait_s="86390")
+
+
+def member_pid(b: InProcBroker, name: str, room_name: str = "#reviews") -> int:
+    room = b.on_loop(b.state.store.get_room, room_name)
+    return int(next(m for m in b.on_loop(b.state.store.members, room.id) if m.name == name).participant_id)
+
+
+def second_round(b: InProcBroker) -> None:
+    """Wait until the server holds a Stop of a later round than the one it holds now or next: by then the
+    1 s a Stop gives a message that is already there is long past, so a Stop still unanswered is held open."""
+
+    def park() -> int | None:
+        return next((s.id for s in b.on_loop(b.state.engine.sinks.parks_for, pid_of(b))), None)
+
+    until(lambda: park() is not None)
+    first = park()
+    until(lambda: park() not in (None, first), 30)
+
+
+@linux_only
+def test_a_quiet_stop_ends_the_turn_and_the_thread_still_waits(
+    one: InProcBroker, codex: StandInCodex, under: Any
+) -> None:
+    """Stop of a quiet thread answers ``{}``, so Codex ends the turn, and the server then still holds a wait
+    for it. Fails if Stop is held open (Codex shows Thinking), or if the wait ends with the answer."""
+    br = under(codex, one)
+    in_reviews(br)
+    assert stop(br) == "{}"
+    until(lambda: parked(one, pid_of(one)))
+    assert codex.calls() == []
+
+
+@linux_only
+def test_a_mention_of_an_idle_thread_queues_one_fixed_line_and_read_has_the_message(
+    one: InProcBroker, codex: StandInCodex, under: Any
+) -> None:
+    """A mention while the thread is idle runs ``codex queue`` once, for that thread, with the fixed line and
+    no word of the message; its environment has no ``SWITCHBOARD_`` name and keeps ``CODEX_HOME``. A second
+    mention queues nothing more. After the UserPromptSubmit the line causes, ``read`` has the message. Fails
+    if a room's words are queued as the person's, if tokens reach the child, or if the message is lost."""
+    br = under(codex, one, CODEX_HOME="/somewhere/codex-home")
+    in_reviews(br)
+    assert stop(br) == "{}"
+    until(lambda: parked(one, pid_of(one)))
+    say(one, "SECRET-WORDS-1")
+    until(lambda: codex.calls() and not parked(one, pid_of(one)))
+    say(one, "SECRET-WORDS-2")
+    ((_, argv, env),) = codex.calls()
+    line = argv[-1]
+    assert argv == [str(codex.path), "queue", "--thread", THREAD_A, "--message", line]
+    assert line.startswith("[switchboard] New messages came") and "with read for" in line
+    assert "SECRET-WORDS" not in line and "codex-1" not in line and "#reviews" not in line
+    assert not [k for k in env if k.upper().startswith("SWITCHBOARD_")]
+    assert env["CODEX_HOME"] == "/somewhere/codex-home"
+    assert br.hook(THREAD_A, event="UserPromptSubmit", turn_id="t2") == "{}"
+    read = Bridge.text(br.call("read", THREAD_A, room="#reviews"))
+    assert "SECRET-WORDS-1" in read and "SECRET-WORDS-2" in read
+    assert len(codex.calls()) == 1
+
+
+@linux_only
+def test_a_message_that_is_already_there_goes_on_with_the_turn(
+    one: InProcBroker, codex: StandInCodex, under: Any
+) -> None:
+    """A message that waits for the thread at Stop answers it with ``decision: block``, as before, and queues
+    nothing. Fails if every Stop ends the turn and goes through the queue."""
+    br = under(codex, one)
+    in_reviews(br)
+    say(one, "already here")
+    reply = json.loads(stop(br))
+    assert reply["decision"] == "block" and "already here" in reply["reason"]
+    assert codex.calls() == []
+
+
+@linux_only
+def test_a_typed_prompt_ends_the_wait_until_the_next_stop(
+    one: InProcBroker, codex: StandInCodex, under: Any
+) -> None:
+    """After a person's prompt nothing waits for the thread: a mention then queues nothing, and the next
+    quiet Stop waits again. Fails if the wait goes on into the typed turn: a second thread's line, which
+    comes after it, would not be the only one."""
+    br = under(codex, one)
+    in_reviews(br)
+    second_thread(one, br)
+    assert stop(br) == "{}"
+    until(lambda: parked(one, member_pid(one, "codex-1")))
+    assert br.hook(THREAD_A, event="UserPromptSubmit", turn_id="t2") == "{}"
+    say(one, "while the person is at work")
+    assert stop(br, THREAD_B) == "{}"
+    other_say(one, "for the other")
+    until(lambda: codex.calls())
+    assert [t for t, _ in codex.lines()] == [THREAD_B]
+    assert "while the person is at work" in read_and_answer(br)
+    assert stop(br) == "{}"
+    until(lambda: parked(one, member_pid(one, "codex-1")))
+    say(one, "now it is idle")
+    until(lambda: len(codex.calls()) == 2)
+    assert [t for t, _ in codex.lines()] == [THREAD_B, THREAD_A]
+
+
+@linux_only
+def test_a_message_on_the_second_server_names_its_read_tool(
+    two: Any, codex: StandInCodex, under: Any
+) -> None:
+    """The line names ``second_read`` for a message on the second server, which is the only tool that has it.
+    Fails if the line always says ``read``: the agent would look on the wrong server."""
+    a, b = two
+    br = under(codex, a, b)
+    in_reviews(br)
+    in_reviews(br, tool="second_")
+    assert stop(br) == "{}"
+    until(lambda: parked(a, pid_of(a)) and parked(b, pid_of(b)))
+    say(b, "news on the second")
+    until(lambda: codex.calls())
+    ((_, line),) = codex.lines()
+    assert "Read them with second_read for" in line and "news on the second" not in line
+
+
+@linux_only
+def test_two_idle_threads_wait_on_their_own(one: InProcBroker, codex: StandInCodex, under: Any) -> None:
+    """Each thread has its own wait: a mention of one queues a line for it alone, and the other goes on
+    waiting. Fails if one thread's Stop replaces another's wait."""
+    br = under(codex, one)
+    in_reviews(br)
+    second_thread(one, br)
+    assert stop(br) == "{}" and stop(br, THREAD_B) == "{}"
+    until(lambda: parked(one, member_pid(one, "codex-1")))
+    until(lambda: parked(one, member_pid(one, "codex-2", "#other")))
+    other_say(one, "you first")
+    until(lambda: codex.calls())
+    assert [t for t, _ in codex.lines()] == [THREAD_B]
+    assert parked(one, member_pid(one, "codex-1"))
+    say(one, "now you")
+    until(lambda: len(codex.calls()) == 2)
+    assert [t for t, _ in codex.lines()] == [THREAD_B, THREAD_A]
+
+
+@linux_only
+def test_a_tool_call_of_a_subagent_does_not_end_the_wait(
+    one: InProcBroker, codex: StandInCodex, under: Any
+) -> None:
+    """A PostToolUse with the idle thread's session id (a subagent's carries its parent's) leaves the wait in
+    place, so a mention still queues the line. Fails if any hook of the session ends the wait: the idle chat
+    would never be woken."""
+    br = under(codex, one)
+    in_reviews(br)
+    assert stop(br) == "{}"
+    until(lambda: parked(one, pid_of(one)))
+    br.hook(THREAD_A, event="PostToolUse", tool_name="shell", tool_use_id="use-1", turn_id="sub-1")
+    until(lambda: parked(one, pid_of(one)))
+    say(one, "still there?")
+    until(lambda: codex.calls())
+
+
+@linux_only
+def test_a_thread_in_no_room_waits_for_nothing(codex: StandInCodex, under: Any) -> None:
+    """A thread that no server holds has no wait after its Stop: each server is asked twice and no more, and
+    nothing is queued. Fails if the background rounds go on without asking ``waits``: requests with no pause
+    for as long as the bridge runs."""
+    with Recorder("one") as r1, Recorder("two") as r2:
+        br = under(codex, r1, r2)
+        assert stop(br) == "{}"
+        assert [len(r.calls("hook")) for r in (r1, r2)] == [2, 2]
+        assert codex.calls() == []
+
+
+@linux_only
+def test_a_failing_codex_queue_holds_the_next_stop(
+    one: InProcBroker, codex: StandInCodex, under: Any
+) -> None:
+    """When ``codex queue`` fails, the bridge says so on stderr and holds the thread's next Stop open, where a
+    message answers it. The one it could not announce is still there to read. Fails if it goes on ending
+    turns with a wake that doesn't work: the chat would never hear of a message again."""
+    (codex.home / "fail").touch()
+    br = under(codex, one)
+    in_reviews(br)
+    assert stop(br) == "{}"
+    until(lambda: parked(one, pid_of(one)))
+    say(one, "first-news")
+    until(lambda: codex.calls())
+    br.hook(THREAD_A, event="UserPromptSubmit", turn_id="t2")
+    assert "first-news" in read_and_answer(br)
+    held = br.send_call("hook", THREAD_A, session_id=THREAD_A, event="Stop", wait_s="86390")
+    second_round(one)
+    say(one, "second-news")
+    reply = json.loads(Bridge.text(br.result(held, 30)["result"]))
+    assert "second-news" in reply["reason"]
+    assert len(codex.calls()) == 1
+    assert "codex queue failed; holding Stop open" in br.stderr()
+
+
+@linux_only
+@pytest.mark.parametrize("why", ["hold", "another value", "no codex above"])
+def test_stop_is_held_open_when_told_to_or_with_no_codex_above(
+    one: InProcBroker, codex: StandInCodex, under: Any, why: str
+) -> None:
+    """With ``SWITCHBOARD_CODEX_WAKE=hold`` (or a value the bridge doesn't know), and for a bridge that no
+    Codex runs, Stop stays open and a message answers it; a ``codex`` on the PATH is not run. Fails if the
+    setting is ignored, or Codex is looked up by name."""
+    extra = {"PATH": f"{codex.path.parent}:{os.environ['PATH']}"}
+    if why != "no codex above":
+        extra["SWITCHBOARD_CODEX_WAKE"] = "hold" if why == "hold" else "queue"
+    br = under(None if why == "no codex above" else codex, one, **extra)
+    in_reviews(br)
+    held = br.send_call("hook", THREAD_A, session_id=THREAD_A, event="Stop", wait_s="86390")
+    second_round(one)
+    say(one, "answer me")
+    reply = json.loads(Bridge.text(br.result(held, 30)["result"]))
+    assert "answer me" in reply["reason"] and codex.calls() == []
+
+
+@linux_only
+@pytest.mark.parametrize("when", ["waiting", "queueing"])
+def test_exit_leaves_no_wait_and_no_child(
+    one: InProcBroker, codex: StandInCodex, under: Any, when: str
+) -> None:
+    """Closing the bridge's stdin ends it while a thread waits, and while a ``codex queue`` that never ends is
+    running, and no process of it is left. Fails if the child outlives the bridge."""
+    (codex.home / "hang").touch()
+    br = under(codex, one)
+    in_reviews(br)
+    assert stop(br) == "{}"
+    until(lambda: parked(one, pid_of(one)))
+    if when == "queueing":
+        say(one, "news")
+        until(lambda: codex.calls())
+    assert br.finish(20) == 0
+    with pytest.raises(ProcessLookupError):  # its group: the stand-in, the bridge and what it ran
+        os.killpg(br.proc.pid, 0)

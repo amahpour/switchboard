@@ -1,18 +1,15 @@
 """Live Codex through the local bridge (DESIGN.md §49.19, #1186). Opt-in: ``SWITCHBOARD_LIVE=codex``.
 
-A quiet turn ends at once, a room message then starts a turn through ``codex queue``, and a typed message is answered
-while the bridge waits. One real ``codex`` on a temp CODEX_HOME, as ``test_live_codex.py``; the bridge is this
-checkout's, run by the Python of the test.
+A quiet turn ends at once, a room message then starts a turn through ``codex queue``, and a typed message
+is answered while the bridge waits. One real ``codex`` on a temp CODEX_HOME, as ``test_live_codex.py``; the
+bridge is this checkout's, run by the Python of the test. The tests run in order, on one session.
 """
 
 from __future__ import annotations
 
 import json
-import os
 import sys
-import time
 from collections.abc import Iterator
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -55,7 +52,11 @@ class BridgeRun(CodexRun):
                 row = json.loads(line)
                 pay = row.get("payload") or {}
                 kind = pay.get("type")
-                if row.get("type") == "event_msg" and kind in ("task_started", "task_complete", "turn_aborted"):
+                if row.get("type") == "event_msg" and kind in (
+                    "task_started",
+                    "task_complete",
+                    "turn_aborted",
+                ):
                     out.append({"at": row["timestamp"], "type": kind, "text": ""})
                 elif row.get("type") == "response_item" and kind == "message" and pay.get("role") == "user":
                     text = " ".join(c.get("text") or "" for c in pay.get("content") or [])
@@ -111,15 +112,3 @@ def test_3_a_typed_message_is_answered_while_it_waits(run: BridgeRun) -> None:
     word = f"again-{scenarios.nonce()}"
     asked = run.mention(scenarios.say_text(word))
     run.reply(word, after=asked)
-
-
-def test_4_long_idle(run: BridgeRun) -> None:
-    idle = float(os.environ.get("SB_IDLE_S") or 0)
-    if not idle:
-        pytest.skip("SB_IDLE_S not set")
-    run.wait(run.ended, 30, "idle")
-    time.sleep(idle)
-    word = f"late-{scenarios.nonce()}"
-    asked = run.mention(scenarios.say_text(word))
-    answer = run.reply(word, after=asked)
-    scenarios.record(run, "idle_then_woken", idle=idle, seconds=scenarios.latency(run, asked, answer))
