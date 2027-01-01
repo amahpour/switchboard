@@ -157,15 +157,18 @@ def test_a_token_keeps_at_most_sixteen_keys_the_oldest_go_first(build: InProcBro
 def test_an_evicted_claude_key_is_reclassified_by_its_next_tool_call(
     tmp_home: Path, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An alive connection can outlast the 16-key retention cap. A body without client info leaves the
-    recreated key closed; the authenticated tool context restores Claude scope and the listener (#637).
+    """An alive connection can outlast the 16-key retention cap while its session is in no room. A body
+    without client info leaves the recreated key closed; the authenticated tool context restores Claude
+    scope and the listener (#637).
     Disable the bounded body inspector after eviction to exercise HttpTools' independent classification.
     """
     b = InProcBroker(tmp_home, clock=clock).start()
     claude = None
     try:
         b.call("room.create", {"name": "#build"})
-        claude, token = signed_in_member(b)
+        token = make_token(b, "laptop")
+        claude = SignedIn(b, token, SESSION_1)
+        claude_hook(claude, event="UserPromptSubmit")  # a turn in no room: its key is named, and can go
         for n in range(listener_keys.MAX_PER_TOKEN):
             other = SignedIn(b, token, SESSION_2, "sbl_" + f"{n:064x}")
             try:
@@ -179,8 +182,9 @@ def test_an_evicted_claude_key_is_reclassified_by_its_next_tool_call(
         assert stored(b)[0].harness == "unknown"
         assert listen(b, KEY, SESSION_1, wait=0).status_code == 401
         monkeypatch.setattr(agent_http, "_listener_harness", lambda _raw: "unknown")
-        assert claude.call("read", room="#build")["ok"]
+        assert claude.call("join", room="#build", screen_name="claude-1")["ok"]
         assert stored(b)[0].harness == "claude"
+        assert claude.call("read", room="#build")["ok"]
         from concurrent.futures import ThreadPoolExecutor
 
         p = participant(b, "claude-1")
@@ -210,6 +214,29 @@ def test_the_key_wakes_its_session_through_the_listener(build: InProcBroker) -> 
         build.call("human.say", {"room": "#build", "text": "@claude-1 time to review"})
         r = waiting.result(30)
     assert r.status_code == 200 and "time to review" in r.text, r.text
+
+
+def test_other_runs_on_the_sign_in_leave_a_waiting_session_its_wake(build: InProcBroker) -> None:
+    """Every Claude Code on a machine shares its sign-in, and each ``claude -p`` run claims a key as it
+    connects. More of them than a token keeps keys for must not cost a session that waits in a room its own:
+    its listener's next round was refused 401 ``unknown_key``, and no message woke the session until its
+    next turn. Fails if they push its key out."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    _claude, token = signed_in_member(build)
+    for n in range(listener_keys.MAX_PER_TOKEN + 1):
+        run = SignedIn(build, token, SESSION_2, "sbl_" + f"{n:064x}")
+        try:
+            assert run.discover().status_code == 200
+        finally:
+            run.c.close()
+    p = participant(build, "claude-1")
+    with ThreadPoolExecutor(1) as pool:
+        waiting = pool.submit(listen, build, KEY, SESSION_1)
+        until(lambda: waiting.done() or parked(build, p.id))
+        build.call("human.say", {"room": "#build", "text": "@claude-1 still there?"})
+        r = waiting.result(30)
+    assert r.status_code == 200 and "still there?" in r.text, (r.status_code, r.text)
 
 
 def test_the_key_reports_the_end_of_its_session(build: InProcBroker) -> None:
