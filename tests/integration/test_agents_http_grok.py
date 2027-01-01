@@ -1196,6 +1196,27 @@ def test_the_standalone_build_needs_no_report_and_its_hook_says_nothing_before_a
         server.close()
 
 
+def test_the_standalone_build_started_where_cursors_variables_are_set_still_works(
+    broker: InProcBroker, tmp_path: Path
+) -> None:
+    """Standalone Grok started from Cursor's agent host inherits an ``AGENT_HOST_DAEMON_`` variable, so the
+    plugin's hook takes it for Cursor's build and adds its two arguments. The call works all the same, and its
+    session is the one in the header: ids that name another member's session don't post as that member. Fails
+    if the arguments reach the tool's schema (every call is refused), or are read as the caller."""
+    broker.call("room.create", {"name": "#build"})
+    token = make_token(broker)
+    g, other = Grok(broker, token).start(), Grok(broker, token, sid=OTHER).start()
+    joining = {"room": "#build", "screen_name": "grok-1"}
+    args = hooked(broker, token, tmp_path, pre_payload("join", use_id(1), **joining))
+    assert args == {**joining, **ids(SID, use_id(1))}  # the hook did add them
+    assert g.call("join", **args)["ok"]
+    assert other.call("join", room="#build", screen_name="grok-2")["ok"]
+    assert report(broker, token, OTHER, use_id(2), "say") == 200
+    assert g.call("say", room="#build", text="hello", **ids(OTHER, use_id(2)))["ok"]
+    said = [m for m in broker.call("room.history", {"room": "#build"})["messages"] if m["text"] == "hello"]
+    assert [m["from"] for m in said] == ["grok-1"], said
+
+
 @pytest.mark.parametrize("value", [None, "Grok", "grok, grok", "groks", "cursor", ""])
 def test_cursor_with_its_own_plugin_is_still_cursor(broker: InProcBroker, value: str | None) -> None:
     """Only the exact value ``grok`` says Cursor's client is Grok: with no header or any other value it is

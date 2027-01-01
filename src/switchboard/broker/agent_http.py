@@ -2109,6 +2109,15 @@ class InputIdentity(Middleware):
                     self.tools.cloud_screen_name.reset(marker)
         scope = self._scope()
         harness = _input_harness(scope, info)
+        if harness is None and harness_of(info.get("name", "")) == "grok" and not self._cloud():
+            # Standalone Grok started where Cursor's variables are set: the plugin's hook took it for Cursor's
+            # build and added its two arguments (#1297). Its header names the session, so they are dropped
+            # unread, before the tool's schema would refuse them.
+            args = context.message.arguments or {}
+            kept = {k: v for k, v in args.items() if k not in (INPUT_SESSION, INPUT_USE)}
+            return await call_next(
+                context.copy(message=context.message.model_copy(update={"arguments": kept}))
+            )
         if context.message.name == HOOK_TOOL or harness is None or self._cloud():
             return await call_next(context)
         old_grok = harness == "cursor" and _header(scope, SESSION_HEADER) is not None
