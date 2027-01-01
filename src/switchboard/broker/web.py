@@ -1888,19 +1888,27 @@ def install(app: FastAPI, state: "BrokerState") -> None:
             return _err(404, "not_found", "no such avatar")
         return image_response(request, *got)
 
-    def image_response(request: Request, icon: AgentIcon, data: bytes) -> Response:
-        """One stored image, as a harness's avatar and an agent's picture are both served."""
+    def image_response(request: Request, icon: AgentIcon, data: bytes, *, everyones: bool = True) -> Response:
+        """One stored image, as a harness's avatar and an agent's picture are both served. ``everyones``: every
+        signed-in person may have it. One that isn't is asked for again each time, with an ETag so an
+        unchanged one is not sent again: a cached copy would outlive a sign-out, and the next person on that
+        browser would be shown it with nobody checking their rooms."""
         # the URL carries the image's hash: a request that has the current one may be cached for good
         # (an upload changes the URL), any other is revalidated, so a stale link can't pin old bytes
         cache = (
             "private, max-age=31536000, immutable"
-            if request.query_params.get("v") == icon.version
+            if everyones and request.query_params.get("v") == icon.version
             else "private, no-cache"
         )
+        etag = {} if everyones else {"ETag": f'"{icon.version}"'}
+        known = [t.strip().removeprefix("W/") for t in request.headers.get("if-none-match", "").split(",")]
+        if etag and etag["ETag"] in known:
+            return Response(status_code=304, headers={"Cache-Control": cache, **etag})
         return Response(
             data,
             media_type=icon.mime,
             headers={
+                **etag,
                 "Cache-Control": cache,
                 # every response gets nosniff from SecurityHeaders; said here too, since an image served
                 # under another type than its bytes is the whole risk of an upload
@@ -2599,8 +2607,8 @@ def install(app: FastAPI, state: "BrokerState") -> None:
 
     @app.get("/api/agent-pictures/{picture}/{scheme}")
     async def agent_picture_get(request: Request, picture: str, scheme: str) -> Response:
-        """A file of an agent's picture, to someone who may see a room that agent is or was in (§44). To
-        anyone else it is what an id that doesn't exist is."""
+        """A file of an agent's picture, to someone who may see a room that agent is or was in (§44), asked
+        each time. To anyone else it is what an id that doesn't exist is."""
         _w, no = icon_session(request)
         if no is not None:
             return no
@@ -2612,7 +2620,7 @@ def install(app: FastAPI, state: "BrokerState") -> None:
                 got = state.store.agent_picture(picture, scheme)
         if got is None:
             return _err(404, "not_found", "no such avatar")
-        return image_response(request, *got)
+        return image_response(request, *got, everyones=False)
 
     # Remove a member that is not connected (#814, §49.14): a person on their own agents, an admin on any.
     @app.post("/api/rooms/{slug}/members/{name}/remove")

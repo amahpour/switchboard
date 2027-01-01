@@ -101,10 +101,10 @@ def icons_frames(b: InProcBroker) -> list[str]:
 
 def test_upload_replace_and_remove(broker: InProcBroker) -> None:  # noqa: F811
     """The first file gives the agent an id, which the members frame carries in the look's place; the file is
-    served back with exactly an avatar's headers and caching; each real change is one ``look`` event (no
+    served back with an avatar's headers, and revalidated each time; each real change is one ``look`` event (no
     image in it), one ``icons`` frame and a members frame; the file it has already is none of these; Remove
     takes both schemes, the files and the id away. Fails if a repeat logs, a removed picture leaves a file, or
-    the file is served any other way than §29.11's."""
+    the file is served in any other way, or cached for good."""
     join(session(broker))
     frames, icons = frames_sent(broker), icons_frames(broker)
     r = upload(broker)
@@ -127,7 +127,11 @@ def test_upload_replace_and_remove(broker: InProcBroker) -> None:  # noqa: F811
     assert image.status_code == 200 and image.content == PNG
     h = image.headers
     assert h["content-type"] == "image/png" and h["x-content-type-options"] == "nosniff"
-    assert h["cache-control"] == "private, max-age=31536000, immutable"
+    assert h["cache-control"] == "private, no-cache" and h["etag"] == f'"{got["v"]}"'
+    for known, status in ((h["etag"], 304), (f'"x", W/{h["etag"]}', 304), ('"000000000000"', 200)):
+        again = broker.web.get(f"{url}?v={got['v']}", headers={"If-None-Match": known})
+        assert (again.status_code, again.content) == (status, b"" if status == 304 else PNG)
+        assert again.headers["cache-control"] == "private, no-cache" and again.headers["etag"] == h["etag"]
     assert h["content-security-policy"] == "default-src 'none'; sandbox"
     assert h["cross-origin-resource-policy"] == "same-origin"
     for stale in (url, f"{url}?v=000000000000"):
@@ -563,6 +567,9 @@ def test_only_an_admin_and_only_someone_who_can_see_a_room_of_the_agents(hosted:
         never = call(admin, "GET", f"/api/agent-pictures/{'b' * 32}/light")
         assert (hidden.status_code, hidden.content) == (never.status_code, never.content)
         assert hidden.status_code == 404
+        # whoever has a copy is asked again: a known ETag doesn't get past the room's check
+        known = {**admin.headers(True), "If-None-Match": theirs.headers["etag"]}
+        assert admin.c.get(f"/api/agent-pictures/{pid}/light", headers=known).status_code == 404
 
         join(agent, room="#build")  # a public room: now anyone signed in may see it there
         assert call(admin, "GET", f"/api/agent-pictures/{pid}/light").content == PNG

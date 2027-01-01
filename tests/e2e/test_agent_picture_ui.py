@@ -353,3 +353,44 @@ def test_a_page_that_sees_only_a_room_it_left_gets_the_letters_back(
     expect(line.locator(".look-letters")).to_have_text("MV")
     expect(preview).to_have_class("avatar look c-teal mini")
     expect(preview).to_have_text("MV")
+
+
+def test_the_next_person_on_the_browser_is_not_shown_a_cached_picture(
+    hosted_ui: UI,  # noqa: F811
+    hosted: Hosted,  # noqa: F811
+) -> None:
+    """The admin sees the picture of an agent that is only in a private room, signs out, and bob signs in on
+    the same browser: the same address, with the version the stylesheet gives him too, is a 404. Fails if the
+    browser may keep the file: bob is served the cached copy and nobody checks his rooms."""
+    b = hosted.broker
+
+    def seed() -> None:
+        s = b.state.store
+        room = b.state.service.create_room("#vault", creator="admin", person_id=0, private=True)
+        p = s.upsert_participant("codex", "codex@laptop:keeper", host="laptop", status="idle")
+        s.create_membership(room.id, p.id, "keeper")
+
+    b.on_loop(seed)
+    origin = b.state.web_origin.origin
+    headers = {"Origin": origin, "X-Switchboard": "1", "Content-Type": "image/png"}
+    with httpx.Client(base_url=origin, headers=headers) as admin:
+        admin.cookies.set("switchboard_session", hosted.admin)
+        put = admin.put("/api/rooms/vault/members/keeper/picture/light", content=LIGHT)
+        assert put.status_code == 200
+        members = admin.get("/api/rooms/vault/members").json()["members"]
+    picture = next(m for m in members if m["name"] == "keeper")["look"]["picture"]
+    address = f"/api/agent-pictures/{picture}/light?v={put.json()['v']}"
+    load = "(url) => fetch(url).then(async (r) => [r.status, (await r.arrayBuffer()).byteLength])"
+
+    ctx = hosted_ui.context()
+    for cookie, got in ((hosted.admin, [200, len(LIGHT)]), (hosted.bob, [404, None])):
+        ctx.clear_cookies()
+        ctx.add_cookies([{"name": "switchboard_session", "value": cookie, "url": origin}])
+        page = ctx.new_page()
+        page.goto(origin + "/")
+        expect(page.locator("#st-conn")).to_have_text("Connected")
+        status, size = page.evaluate(load, address)
+        assert status == got[0] and got[1] in (None, size)
+        page.close()
+    # the browser logs the refused request itself: drop that one line, and only that one
+    hosted_ui.problems[:] = [p for p in hosted_ui.problems if "status of 404" not in p]
