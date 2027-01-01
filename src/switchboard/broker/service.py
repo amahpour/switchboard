@@ -892,8 +892,8 @@ class RoomService:
                 if self.store.agent_picture_count() >= AGENT_PICTURES_MAX:
                     raise ServiceError(
                         "conflict",
-                        f"{AGENT_PICTURES_MAX} agents have a picture already, which is the most: "
-                        "remove one first",
+                        f"this server has {AGENT_PICTURES_MAX} pictures already, which is the most: "
+                        "remove one first, from every agent that has it",
                     )
                 new = secrets.token_hex(16)
                 self.store.set_picture(m.screen_name, p.harness, p.host, new)

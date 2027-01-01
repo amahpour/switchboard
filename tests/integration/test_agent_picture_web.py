@@ -50,6 +50,9 @@ PNG_DARK = pictures.png(32, 32, (240, 240, 40, 255))
 WEBP = pictures.webp(40, 40, (30, 30, 200, 255))
 PICTURE = "/api/rooms/build/members/planner/picture"
 ID_RE = re.compile(r"[0-9a-f]{32}")
+CAP_TEXT = (
+    "this server has 100 pictures already, which is the most: remove one first, from every agent that has it"
+)
 
 
 def upload(
@@ -451,7 +454,7 @@ def test_a_hundred_agents_may_have_a_picture_and_one_more_may_not(
     other = "/api/rooms/build/members/helper/picture"
     r = upload(broker, path=other)
     assert r.status_code == 409 and r.json()["error"] == "conflict", r.text
-    assert r.json()["message"] == "100 agents have a picture already, which is the most: remove one first"
+    assert r.json()["message"] == CAP_TEXT
     assert "look" not in member(broker, "helper") and len(held(broker)) == 1
     assert len({i for i, _ in stored(broker)}) == 100
     assert upload(broker, PNG_DARK, "dark").status_code == 200
@@ -690,7 +693,7 @@ def test_the_cap_refuses_a_change_that_would_need_one_more_picture(
     files, logged = stored(broker), events(broker)
     r = upload(broker, PNG_DARK, path=CHAT)
     assert r.status_code == 409 and r.json()["error"] == "conflict", r.text
-    assert r.json()["message"] == "100 agents have a picture already, which is the most: remove one first"
+    assert r.json()["message"] == CAP_TEXT
     assert picture_of(broker, "chat") == pid and picture_of(broker, "builder") == pid
     assert stored(broker) == files and events(broker) == logged and image(broker, pid, "light") == (200, PNG)
 

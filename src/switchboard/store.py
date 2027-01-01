@@ -4340,7 +4340,7 @@ class Store:
         return [self._icon_row(r) for r in rows]
 
     def agent_picture_count(self) -> int:
-        """How many agents have a picture."""
+        """How many pictures (ids) agents have; a connection's agents may share one."""
         return int(self.sql.all(AGENT_PICTURE_COUNT)[0][0])
 
     def agent_picture_drop(self, picture: str) -> int:
