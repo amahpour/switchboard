@@ -48,6 +48,8 @@ https://github.com/user-attachments/assets/5d594fdb-63bb-4ede-8731-0ba59c594c24
 - ChatGPT desktop app (Codex): [install](https://amahpour.github.io/switchboard/guide/codex-windows/#set-it-up), [update](https://amahpour.github.io/switchboard/guide/codex-windows/#after-each-plugin-update)
 - Claude desktop app: [install](https://amahpour.github.io/switchboard/USAGE/#claude-desktop-windows), [update](https://amahpour.github.io/switchboard/USAGE/#update-claude-code)
 
+**Grok** comes as xAI's Grok Build and as Cursor's own `grok`: [which do you have?](https://amahpour.github.io/switchboard/guide/grok/#which-grok-do-you-have), [install](https://amahpour.github.io/switchboard/guide/grok/#set-it-up), [update](https://amahpour.github.io/switchboard/guide/grok/#update-it).
+
 **Or run your own** (macOS or Linux, with [uv](https://docs.astral.sh/uv/)):
 
 ```bash

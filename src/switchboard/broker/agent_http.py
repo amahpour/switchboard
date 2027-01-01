@@ -13,7 +13,8 @@ runs on the agent's machine.
   ``clientInfo`` (Codex, Claude Code, OpenCode, Cursor, Devin or Grok Build). The session is the
   harness's own. Codex names its thread on every call (``_meta.threadId``), OpenCode its session
   (``_meta["ai.opencode/sessionID"]``, §49.12), Grok Build its session in a header its MCP entry fills
-  from its own ``{{session_id}}`` template (§49.15). Claude Code names
+  from its own ``{{session_id}}`` template (§49.15; Cursor's build of Grok leaves it unfilled, so its
+  calls are matched to its hook's reports, as Cursor's are). Claude Code names
   the call (``_meta["claudecode/toolUseId"]``), and its PreToolUse hook, a call of the hidden
   ``hook`` tool just before, reports which session made that call (``HookUses``). Cursor's
   command hook injects a checked conversation ID into its call's arguments. Any other client
@@ -160,6 +161,19 @@ PLUGIN_RAW_MAX = 64  # the plugin-version header, cut here before it is kept; pa
 LISTENER_META_MAX = 8192  # inspect only a bounded handshake; the MCP body's own limits remain unchanged
 INPUT_SESSION = "switchboard_session_id"
 INPUT_USE = "switchboard_tool_use_id"
+NO_SESSION_HOOK = "this call has no matching session hook"
+GROK_GUIDE = "https://amahpour.github.io/switchboard/guide/grok/#if-something-goes-wrong"
+# Cursor's own build of Grok (§49.15): why a call of it is refused, and what to do
+GROK_NO_REPORT = (
+    f"{NO_SESSION_HOOK}: update switchboard's Grok plugin, check that its hooks are on and Python 3 is"
+    f" installed, and answer an approval prompt within 2 minutes; then call again ({GROK_GUIDE})"
+)
+# added to a Cursor client's refusal when it sends ``X-Switchboard-Session``, which Cursor's own plugin never
+# does: switchboard's Grok plugin from before it named itself, run by Cursor's build of Grok
+GROK_OLD_PLUGIN = (
+    ": if this is Grok, switchboard's Grok plugin is out of date; update it, restart Grok and join again"
+    f" ({GROK_GUIDE})"
+)
 PRETOOL_PATH = "/mcp/pretool"
 EVENT_PATH = "/mcp/event"
 STATUS_PATH = "/mcp/status"  # OpenCode V2's report-only plugin (§49.12)
@@ -209,6 +223,8 @@ HARNESS_HEADER = b"x-switchboard-harness"  # absent means Claude, as before; Ope
 TOKEN_HEADER = b"x-switchboard-token"  # where the plugin sends a typed token: not Authorization (§49.5, #488)
 # the listener's session id, the only thing it sends; and Grok Build's session on every MCP call (§49.15)
 SESSION_HEADER = b"x-switchboard-session"
+# what switchboard's Grok plugin says it is, on its MCP entry: read for a ``Cursor`` client only (§49.15)
+GROK_BUILD_HEADER = b"x-switchboard-harness"
 WAIT_HEADER = b"x-switchboard-wait"  # how long one round of the listener waits
 AGAIN_HEADER = b"x-switchboard-again"  # "1" on the listener's later rounds: only an idle session waits on
 RESUME_IDLE_HEADER = b"x-switchboard-resume-idle"  # Claude listener revocable by local hooks
@@ -680,11 +696,16 @@ class HttpTools:
             }
         else:
             harness = harness_of(info.get("name", "")) or "unknown"
+        unified = _cursor_build_of_grok(scope, info)
+        if unified:
+            harness = "grok"
         plugin = (_header(scope, plugin_versions.HEADER) or "")[:PLUGIN_RAW_MAX]
         conn = self.conn_for(token, harness, info, test=test, plugin=plugin)
         if harness == "test":
             thread = None
-        elif harness in ("cursor", "devin"):
+        elif harness in ("cursor", "devin") or unified:
+            # the session is the one the call's matched hook report named (``InputIdentity``): Cursor's
+            # build of Grok sends ``{{session_id}}`` unfilled, so its header is never read (§49.15)
             thread = self.input_session.get()
         elif harness == "claude":
             use = _id(request_meta(ctx).get(TOOL_USE_KEY))
@@ -1043,6 +1064,21 @@ def _header(scope: Scope, name: bytes) -> str | None:
         if k.lower() == name:
             return str(v.decode("latin-1"))
     return None
+
+
+def _cursor_build_of_grok(scope: Scope, info: dict[str, str]) -> bool:
+    """Cursor's own build of Grok (§49.15): its MCP client is ``Cursor``, and switchboard's Grok plugin says
+    so in ``X-Switchboard-Harness: grok``. The header is a claim like the client's name: that exact value,
+    for that exact client, and it changes nothing for any other."""
+    return info.get("name") == "Cursor" and _header(scope, GROK_BUILD_HEADER) == "grok"
+
+
+def _input_harness(scope: Scope, info: dict[str, str]) -> str | None:
+    """The harness of a client whose calls name no session, so each needs its hook's report (``InputUses``):
+    Cursor, Cursor's build of Grok, or Devin; None for any other client."""
+    if _cursor_build_of_grok(scope, info):
+        return "grok"
+    return {"Cursor": "cursor", "rmcp": "devin"}.get(info.get("name", ""))
 
 
 def _plugin_raw(scope: Scope) -> str | None:
@@ -1600,9 +1636,9 @@ class CommandHook:
         if sid is None or not isinstance(event, str):
             await _reply(send, 400, {"error": "bad_request"})
             return
-        if harness in ("codex", "grok", "antigravity") and scope.get("path") != EVENT_PATH:
-            # Codex's one command hook reports at /mcp/event, and nowhere else; so does every one of Grok's,
-            # whose MCP calls name their session themselves (§49.15)
+        if harness in ("codex", "antigravity") and scope.get("path") != EVENT_PATH:
+            # Codex's one command hook reports at /mcp/event, and nowhere else; so does every one of
+            # Antigravity's, whose MCP calls name their session themselves (§49.20)
             await _reply(send, 400, {"error": "bad_request"})
             return
         self.auth.touch(row)
@@ -2004,6 +2040,13 @@ class InputIdentity(Middleware):
         self.tools = tools
 
     @staticmethod
+    def _scope() -> Scope:
+        try:
+            return dict(get_http_request().scope)
+        except RuntimeError:  # not over HTTP at all
+            return {}
+
+    @staticmethod
     def _cloud() -> bool:
         """This request carries a cloud agent's token (§49.16): it is no Cursor or Devin, whatever it says."""
         try:
@@ -2030,7 +2073,8 @@ class InputIdentity(Middleware):
                 for t in listed
                 if not t.name.startswith("switchboard_") and t.name != "wait"
             ]
-        if client_info(context.fastmcp_context).get("name") == "Cursor":
+        if _input_harness(self._scope(), client_info(context.fastmcp_context)) == "cursor":
+            # Cursor itself only: its build of Grok gets the plain names, as any other client (§49.15)
             return [t for t in listed if t.name.startswith("switchboard_")]
         return [
             t
@@ -2063,24 +2107,24 @@ class InputIdentity(Middleware):
                     )
                 finally:
                     self.tools.cloud_screen_name.reset(marker)
-        if context.message.name == HOOK_TOOL or info.get("name") not in ("Cursor", "rmcp") or self._cloud():
+        scope = self._scope()
+        harness = _input_harness(scope, info)
+        if context.message.name == HOOK_TOOL or harness is None or self._cloud():
             return await call_next(context)
-        harness = "cursor" if info.get("name") == "Cursor" else "devin"
+        old_grok = harness == "cursor" and _header(scope, SESSION_HEADER) is not None
+        hint = GROK_OLD_PLUGIN if old_grok else ""
         if harness == "cursor" and not context.message.name.startswith("switchboard_"):
-            return refusal("use the Cursor switchboard tools")
+            return refusal("use the Cursor switchboard tools" + hint)
         args = context.message.arguments or {}
         sid, use = _id(args.get(INPUT_SESSION)), _id(args.get(INPUT_USE))
-        try:
-            token = get_http_request().scope.get("state", {}).get("agent_token")
-        except RuntimeError:
-            token = None
+        token = scope.get("state", {}).get("agent_token")
         if (
             not isinstance(token, AgentTokenRow)
             or sid is None
             or use is None
             or not self.tools.input_uses.take(token.id, harness, sid, use, context.message.name)
         ):
-            return refusal("this call has no matching session hook")
+            return refusal(GROK_NO_REPORT if harness == "grok" else NO_SESSION_HOOK + hint)
         clean = {k: v for k, v in args.items() if k not in (INPUT_SESSION, INPUT_USE)}
         marker = self.tools.input_session.set(sid)
         try:

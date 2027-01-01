@@ -2,10 +2,11 @@
   "mcpServers": {
     "switchboard": {
       "type": "http",
-      "url": "${SWITCHBOARD_URL}/mcp",
+      "url": "${SWITCHBOARD_URL}/mcp?via=plugin",
       "headers": {
         "Authorization": "Bearer ${SWITCHBOARD_AGENT_TOKEN}",
-        "X-Switchboard-Session": "{{session_id}}"
+        "X-Switchboard-Session": "{{session_id}}",
+        "X-Switchboard-Harness": "grok"
       }
     }
   }

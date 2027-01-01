@@ -238,8 +238,9 @@ def test_the_hook_table_answers_grok_only_after_a_tool_and_at_stop() -> None:
 
 def test_the_broker_takes_only_the_events_grok_s_plugin_reports() -> None:
     """What ``/mcp/event`` accepts from Grok is a fixed table by Grok's own names; the engine's events for
-    Grok are exactly what it maps to. No PreToolUse and no permission event: the plugin registers neither, and
-    nothing Grok sends can be answered with a decision."""
+    Grok are exactly what it maps to. No PreToolUse and no permission event is among them (the one hook before
+    a call posts to ``/mcp/pretool``, which only records a report), so nothing Grok sends can be answered with
+    a decision."""
     assert set(agent_http.GROK_EVENTS) == {
         "SessionStart",
         "UserPromptSubmit",
@@ -259,17 +260,23 @@ def test_the_broker_takes_only_the_events_grok_s_plugin_reports() -> None:
 
 
 def test_the_plugin_registers_what_the_script_reports_and_waits_within_grok_s_limits() -> None:
-    """The plugin's hooks.json registers one command per event the script reports, none for PreToolUse or a
-    permission event, and gives the Stop hook longer than the script waits; the script stops listening under
-    Grok's 8 blocks a turn. Its MCP entry reads the token from the environment and sends the session id."""
+    """The plugin's hooks.json registers one command per event the script reports, and exactly one PreToolUse
+    group, for switchboard's own tools only, which can decide nothing (#1297, the maintainer's yes of
+    2027-01-01); no permission event. It gives the Stop hook longer than the script waits; the script stops
+    listening under Grok's 8 blocks a turn. Its MCP entry reads the token from the environment, sends the
+    session id, says it is Grok's, and is at ``/mcp?via=plugin``."""
     hooks = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]
-    assert set(hooks) == set(agent_http.GROK_EVENTS)
-    assert "PreToolUse" not in hooks and not [e for e in hooks if "permission" in e.lower()]
+    assert set(hooks) == set(agent_http.GROK_EVENTS) | {"PreToolUse"}
+    assert not [e for e in hooks if "permission" in e.lower()]
+    command = '"${GROK_PLUGIN_ROOT}/bin/hook"'
+    assert hooks["PreToolUse"] == [
+        {"matcher": "^switchboard__.*", "hooks": [{"type": "command", "command": command, "timeout": 10}]}
+    ]
     for event, groups in hooks.items():
         [group] = groups
         [hook] = group["hooks"]
         assert hook["type"] == "command" and hook["command"] == '"${GROK_PLUGIN_ROOT}/bin/hook"', event
-        assert hook["timeout"] == (3660 if event == "Stop" else 5), event
+        assert hook["timeout"] == {"Stop": 3660, "PreToolUse": 10}.get(event, 5), event
     script = (PLUGIN / "lib" / "hook.py").read_text()
     assert "WAIT_S = 3630" in script and "MAX_WAKES = 7" in script
     mcp = json.loads((PLUGIN / ".mcp.json").read_text())["mcpServers"]
@@ -277,8 +284,10 @@ def test_the_plugin_registers_what_the_script_reports_and_waits_within_grok_s_li
     assert mcp["switchboard"]["headers"] == {
         "Authorization": "Bearer ${SWITCHBOARD_AGENT_TOKEN}",
         "X-Switchboard-Session": "{{session_id}}",
+        "X-Switchboard-Harness": "grok",
     }
-    assert mcp["switchboard"]["url"] == "${SWITCHBOARD_URL}/mcp"
+    # a hosted connector with the same address replaces a plugin's entry at bare /mcp (recorded, 2.0.31)
+    assert mcp["switchboard"]["url"] == "${SWITCHBOARD_URL}/mcp?via=plugin"
     manifest = json.loads((PLUGIN / "plugin.json").read_text())
     assert manifest["name"] == "switchboard" and manifest["version"]
 

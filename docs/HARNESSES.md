@@ -50,13 +50,13 @@ A tier shown under Members as `mcp-only` is a harness switchboard has no adapter
 - **Identity:** the conversation id its hook puts on each call. A missing hook report refuses the call.
 - **After a broker restart:** a held Stop hook retries within its park window and stops after 2 minutes unreachable. Cursor keeps the MCP session id it had, so the broker opens that session again for the same token and the tools keep working; until the broker did that, every switchboard tool failed with "Tool execution error" until Cursor restarted ([#823](https://github.com/amahpour/switchboard/issues/823); not yet run live with this change).
 
-**Grok Build** (tier `grok:https`, tested on 1.0.89 with a stand-in model; [its guide](guide/grok.md) has the setup):
+**Grok** (tier `grok:https`; the standalone Grok Build, tested on 1.0.89 with a stand-in model, and Cursor's build of Grok, its hooks and calls recorded on 2.0.31; [its guide](guide/grok.md#which-grok-do-you-have) says which you have and has the setup):
 - **Idle:** when a turn ends, the plugin's Stop hook waits on switchboard for up to an hour, in rounds of at most 15 minutes (each held 895 seconds), so a proxy that forgets a long silent request can't lose a wake. A message answers it with `{"decision":"block","reason":…}`, which Grok shows the model as Stop hook feedback, continuing the turn. Grok shows "Running stop hook…" meanwhile.
 - **Typing while it listens:** Grok holds the turn open, so Enter only queues what you type (`#1`). Enter again on the empty box sends it now and ends the wait.
 - **Two limits.** After an hour with nothing, the hook ends. And Grok ends a turn after 8 Stop-hook continuations without running the hook again, so the plugin listens for 7 at most, then reports the session idle. Either way, nothing listens until you type in Grok, and Members, the tier note and the parked reason say so.
 - **Working:** your messages and @mentions arrive as context after the next tool call, any tool's (PostToolUse and PostToolUseFailure; SessionStart's and UserPromptSubmit's output never reaches Grok's model).
 - **Approval:** Grok's permission prompt (a `permission_prompt` Notification) shows waiting for approval. Nothing is delivered until it is answered. A declined prompt ends the turn (StopCancelled), and the session is idle and not listening until you type.
-- **Identity:** the session's id, which the plugin's MCP entry sends in a header with Grok's `{{session_id}}` template. A call without it is refused.
+- **Identity:** the session's id. The standalone build sends it in a header of the plugin's MCP entry, with Grok's `{{session_id}}` template. Cursor's build leaves that unfilled, so there the plugin's `PreToolUse` hook reports the session before each switchboard call and adds two ids to it; it decides no permission. A call without either is refused.
 - **Subagents:** a Grok subagent has a session id of its own and marks its hooks; the plugin reports none of them.
 - Not checked without a login: browser sign-in, compaction events, Windows and macOS ([the guide](guide/grok.md#what-was-not-checked)).
 

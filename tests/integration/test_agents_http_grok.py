@@ -5,7 +5,10 @@ The MCP requests are the ones Grok Build 1.0.89 sent (``tests/fixtures/payloads/
 client ``grok-shell-<server>``, and the session's id in ``X-Switchboard-Session`` from the plugin's
 ``{{session_id}}`` template. The hooks are the plugin's own script (``plugins/grok/bin/hook``), run as Grok
 runs it, with a recorded payload on stdin and the token in its environment; what it prints is what Grok would
-read."""
+read.
+
+The second half is Cursor's own build of Grok (#1297): its recordings are ``*_unified.json`` and
+``unified_mcp.jsonl`` (2.0.31), and its client takes the address and headers from the plugin's own entry."""
 
 from __future__ import annotations
 
@@ -20,10 +23,13 @@ from typing import Any
 
 import httpx
 import pytest
-from conftest import InProcBroker, child_env
+from conftest import FakeClock, InProcBroker, child_env
 from fakes.serving import STOP_POLL_S
 from fakes.waiting import wait_for
 from test_agents_http import make_token, sse_result
+
+from switchboard.broker import agent_http, agent_tokens, cloud_agents
+from switchboard.mcp.server import TOOL_NAMES
 
 FIX = Path(__file__).resolve().parents[1] / "fixtures" / "payloads" / "grok"
 SCRIPT = Path(__file__).resolve().parents[2] / "plugins" / "grok" / "bin" / "hook"
@@ -93,6 +99,7 @@ def hook(
     p: dict[str, Any],
     timeout: float = 30,
     round_s: int | None = None,
+    extra: dict[str, str] | None = None,
 ) -> str:
     """The plugin's hook as Grok runs it: the payload on stdin, the token in the environment, its data
     directory Grok's; what it prints."""
@@ -108,6 +115,7 @@ def hook(
             GROK_PLUGIN_DATA=str(data),
             NO_PROXY="switchboard.localhost,127.0.0.1",
             **({} if round_s is None else {"SWITCHBOARD_GROK_ROUND_S": str(round_s)}),
+            **(extra or {}),
         ),
     )
     assert r.returncode == 0, r.stderr
@@ -118,14 +126,21 @@ class Held:
     """A Stop hook running in the background, as Grok holds it while the session is idle."""
 
     def __init__(
-        self, b: InProcBroker, token: str, data: Path, p: dict[str, Any], round_s: int | None = None
+        self,
+        b: InProcBroker,
+        token: str,
+        data: Path,
+        p: dict[str, Any],
+        round_s: int | None = None,
+        extra: dict[str, str] | None = None,
     ) -> None:
         self.out: str | None = None
-        self.thread = threading.Thread(target=self._run, args=(b, token, data, p, round_s), daemon=True)
+        args = (b, token, data, p, 60, round_s, extra)
+        self.thread = threading.Thread(target=self._run, args=args, daemon=True)
         self.thread.start()
 
-    def _run(self, b: InProcBroker, token: str, data: Path, p: dict[str, Any], round_s: int | None) -> None:
-        self.out = hook(b, token, data, p, timeout=60, round_s=round_s)
+    def _run(self, *args: Any) -> None:
+        self.out = hook(*args)
 
     def result(self) -> str:
         self.thread.join(30)
@@ -911,3 +926,417 @@ def test_a_huge_tool_response_is_walked_to_a_size_and_depth_never_serialized(tmp
     assert len(server.seen) == 1, server.seen
     sent = json.loads(server.seen[0][2])["tool_response"]
     assert sent == near, sent
+
+
+# -- Cursor's own build of Grok (#1297) ---------------------------------------------------------------
+
+UNIFIED_MCP = [json.loads(line) for line in (FIX / "unified_mcp.jsonl").read_text().splitlines()]
+ENTRY = json.loads((SCRIPT.parents[1] / ".mcp.json").read_text())["mcpServers"]["switchboard"]
+# a variable only Cursor's build gives a plugin's hook (the name after the prefix is made up)
+UNIFIED_ENV = {"AGENT_HOST_DAEMON_TEST": "1"}
+IDS = ("switchboard_session_id", "switchboard_tool_use_id")
+UPDATE_GUIDE = "guide/grok/#if-something-goes-wrong"
+
+
+def unified(name: str, sid: str = SID, **changes: Any) -> dict[str, Any]:
+    """A payload recorded on Cursor's build, as ``payload``, with the session id also inside the ids that a
+    PostToolUse shows were added."""
+    return payload(f"{name}_unified.json", sid, **changes)
+
+
+def entry_headers(token: str) -> dict[str, str]:
+    """The headers of the plugin's own MCP entry, filled as Cursor's build fills them: the token from the
+    environment, and ``{{session_id}}`` left as it is."""
+    return {k.lower(): v.replace("${SWITCHBOARD_AGENT_TOKEN}", token) for k, v in ENTRY["headers"].items()}
+
+
+class Unified:
+    """Cursor's build of Grok's MCP client: the client, user agent and ``_meta`` it was recorded to send
+    (``unified_mcp.jsonl``), at the address and with the headers of the plugin's entry, or of ``headers``."""
+
+    def __init__(
+        self,
+        b: InProcBroker,
+        token: str,
+        *,
+        headers: dict[str, str] | None = None,
+        url: str | None = None,
+        client: str | None = None,
+    ) -> None:
+        self.c = httpx.Client(base_url=b.base, timeout=30.0)
+        self.url = url or ENTRY["url"].removeprefix("${SWITCHBOARD_URL}")
+        self.headers = {
+            **{k: v for k, v in UNIFIED_MCP[0]["headers"].items() if k == "user-agent"},
+            **(entry_headers(token) if headers is None else headers),
+            "authorization": f"Bearer {token}",
+            "accept": "application/json, text/event-stream",
+            "content-type": "application/json",
+        }
+        self.client = client
+        self.n = 10
+
+    def post(self, body: dict[str, Any]) -> httpx.Response:
+        return self.c.post(self.url, json=body, headers=self.headers)
+
+    def start(self) -> Unified:
+        body = copy.deepcopy(UNIFIED_MCP[0]["body"])
+        body["params"].update(protocolVersion="2025-06-18", capabilities={})
+        if self.client is not None:
+            body["params"]["clientInfo"]["name"] = self.client
+        r = self.post(body)
+        assert r.status_code == 200, r.text
+        self.headers |= {"mcp-session-id": r.headers["mcp-session-id"], "mcp-protocol-version": "2025-06-18"}
+        assert self.post({"jsonrpc": "2.0", "method": "notifications/initialized"}).status_code == 202
+        return self
+
+    def rpc(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        self.n += 1
+        r = self.post({"jsonrpc": "2.0", "id": self.n, "method": method, "params": params})
+        assert r.status_code == 200, r.text
+        return sse_result(r)["result"]
+
+    def tools(self) -> list[str]:
+        return sorted(t["name"] for t in self.rpc("tools/list", {})["tools"])
+
+    def call(self, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        meta = UNIFIED_MCP[1]["body"]["params"]["_meta"]
+        got = self.rpc("tools/call", {"_meta": meta, "name": tool, "arguments": arguments})
+        return json.loads(got["content"][0]["text"])
+
+
+def pre_payload(tool: str, use: str, sid: str = SID, **arguments: Any) -> dict[str, Any]:
+    """The recorded PreToolUse for a call of ``tool`` with ``arguments``, named as this build names it now
+    that it is listed the plain names."""
+    name = f"switchboard__{tool}"
+    wrapped = {"tool_name": name, "tool_input": arguments}
+    return unified(
+        "PreToolUse",
+        sid,
+        tool_name=name,
+        toolName=name,
+        tool_input=wrapped,
+        toolInput=wrapped,
+        tool_use_id=use,
+        toolUseId=use,
+    )
+
+
+def use_id(n: int) -> str:
+    """A tool-use id of the recorded form, newline included."""
+    recorded = unified("PreToolUse")["tool_use_id"]
+    return recorded.replace("b2005-1", f"b2005-{n}")
+
+
+def hooked(b: InProcBroker, token: str, data: Path, p: dict[str, Any]) -> dict[str, Any]:
+    """The arguments the call goes out with after the real script's PreToolUse: its ``updatedInput``'s inner
+    ``tool_input``, as Grok applies it."""
+    printed = json.loads(hook(b, token, data, p, extra=UNIFIED_ENV))
+    assert set(printed) == {"hookSpecificOutput"}, printed
+    assert set(printed["hookSpecificOutput"]) == {"hookEventName", "updatedInput"}, printed
+    return printed["hookSpecificOutput"]["updatedInput"]["tool_input"]
+
+
+def report(b: InProcBroker, token: str, sid: str, use: str, tool: str, **changes: Any) -> int:
+    """A report to ``/mcp/pretool`` as the plugin's script makes it."""
+    body = {"harness": "grok", "event": "PreToolUse", "session_id": sid}
+    body |= {"tool_use_id": use, "tool_name": tool, **changes}
+    r = httpx.post(f"{b.base}/mcp/pretool", json=body, headers={"authorization": f"Bearer {token}"})
+    return r.status_code
+
+
+def ids(sid: str, use: str) -> dict[str, str]:
+    return dict(zip(IDS, (sid, use), strict=True))
+
+
+def test_cursors_build_of_grok_joins_talks_is_woken_and_quits(broker: InProcBroker, tmp_path: Path) -> None:
+    """The whole of a session on Cursor's build with the plugin's own entry and script: its MCP client is
+    ``Cursor`` and its session header is the unfilled ``{{session_id}}``, and it is still Grok (#1297). It is
+    listed the plain names, each call goes out with the ids the hook added, which no tool sees, a held Stop
+    is woken by a mention, a mention mid-task arrives as context, and quitting shows it offline. Fails if the
+    entry sends no ``X-Switchboard-Harness``, the hook registers or prints nothing, or the server reads the
+    client as Cursor."""
+    broker.call("room.create", {"name": "#build"})
+    token, data = make_token(broker), tmp_path / "plugin-data"
+    assert ENTRY["headers"]["X-Switchboard-Session"] == "{{session_id}}"
+    g = Unified(broker, token).start()
+    listed = g.tools()
+    assert listed == sorted(TOOL_NAMES)  # every one a report may name, and no switchboard_ spelling
+    assert hook(broker, token, data, unified("SessionStart"), extra=UNIFIED_ENV) == ""
+    assert hook(broker, token, data, unified("UserPromptSubmit"), extra=UNIFIED_ENV) == ""
+
+    args = hooked(broker, token, data, pre_payload("join", use_id(1), room="#build", screen_name="grok-1"))
+    assert args == {"room": "#build", "screen_name": "grok-1", **ids(SID, use_id(1))}
+    res = g.call("join", args)
+    assert res["ok"] and res["tier"] == "grok:https", res
+    m = row(broker, "grok-1")
+    assert (m["harness"], m["host"], m["tier"]) == ("grok", "laptop", "grok:https"), m
+    said = g.call("say", hooked(broker, token, data, pre_payload("say", use_id(2), room="#build", text="hi")))
+    assert said["ok"], said
+
+    prompt_id = unified("Stop")["promptId"]
+    stop = Held(broker, token, data, unified("Stop"), extra=UNIFIED_ENV)
+    wait_for(lambda: parked(broker), 10, what="the Stop hook to be held")
+    broker.call("human.say", {"room": "#build", "text": "@grok-1 look at the build"})
+    woken = json.loads(stop.result())
+    assert woken["decision"] == "block" and "look at the build" in woken["reason"], woken
+    assert row(broker, "grok-1")["status"] == "busy"
+
+    broker.call("human.say", {"room": "#build", "text": "@grok-1 and check the tests"})
+    after = unified("PostToolUse", tool_name="switchboard__who", promptId=prompt_id)
+    printed = json.loads(hook(broker, token, data, after, extra=UNIFIED_ENV))
+    assert "check the tests" in printed["hookSpecificOutput"]["additionalContext"]
+
+    end = payload("SessionEnd.json")
+    assert hook(broker, token, data, end, extra=UNIFIED_ENV) == ""
+    assert row(broker, "grok-1")["status"] == "offline"
+
+
+def test_two_sessions_of_cursors_build_under_one_token_are_two_members(
+    broker: InProcBroker, tmp_path: Path
+) -> None:
+    """Both send the same literal header, so only the hook's report tells them apart. Fails if the header is
+    read as the session id, which would make them one member."""
+    broker.call("room.create", {"name": "#build"})
+    token = make_token(broker)
+    for sid, name, n in ((SID, "grok-1", 1), (OTHER, "grok-2", 2)):
+        g = Unified(broker, token).start()
+        p = pre_payload("join", use_id(n), sid, room="#build", screen_name=name)
+        res = g.call("join", hooked(broker, token, tmp_path, p))
+        assert res["ok"], res
+    assert {row(broker, n)["harness"] for n in ("grok-1", "grok-2")} == {"grok"}
+
+
+def test_each_call_of_cursors_build_needs_its_own_unused_report(broker: InProcBroker) -> None:
+    """A call with no report, a reused one, another session's, another token's or another tool's is refused,
+    saying to update the plugin and where to read; the next good call works. Fails if a call is taken on the
+    ids it carries alone, which any session of the token could type."""
+    broker.call("room.create", {"name": "#build"})
+    token, other = make_token(broker), make_token(broker, "desk")
+    g = Unified(broker, token).start()
+    assert report(broker, token, SID, use_id(1), "join") == 200
+    join = {"room": "#build", "screen_name": "grok-1", **ids(SID, use_id(1))}
+    assert g.call("join", join)["ok"]
+
+    def refused(arguments: dict[str, Any]) -> None:
+        res = g.call("who", {"room": "#build", **arguments})
+        assert res["ok"] is False, res
+        assert res["error"].startswith("this call has no matching session hook: update"), res
+        assert UPDATE_GUIDE in res["error"], res
+
+    def good(n: int) -> None:
+        assert report(broker, token, SID, use_id(n), "who") == 200
+        assert g.call("who", {"room": "#build", **ids(SID, use_id(n))})["ok"]
+
+    refused({})  # no ids at all
+    refused(ids(SID, use_id(2)))  # no report
+    good(3)
+    refused(ids(SID, use_id(3)))  # reused
+    good(4)
+    assert report(broker, token, SID, use_id(5), "who") == 200
+    refused(ids(OTHER, use_id(5)))  # another session's
+    good(6)
+    assert report(broker, other, SID, use_id(7), "who") == 200
+    refused(ids(SID, use_id(7)))  # another token's
+    good(8)
+    assert report(broker, token, SID, use_id(9), "say") == 200
+    refused(ids(SID, use_id(9)))  # another tool's
+    good(10)
+    # only a PreToolUse naming one of switchboard's tools is a report, and only here
+    for changes in ({"event": "preToolUse"}, {"tool_name": "switchboard_who"}, {"tool_name": "share"}):
+        assert report(broker, token, SID, use_id(11), "who", **changes) == 400, changes
+    body = {"harness": "grok", "event": "PreToolUse", "session_id": SID, "tool_use_id": use_id(11)}
+    r = httpx.post(f"{broker.base}/mcp/event", json=body, headers={"authorization": f"Bearer {token}"})
+    assert r.status_code == 400, r.text
+
+
+def test_a_report_for_cursors_build_expires(tmp_home: Path) -> None:
+    """A report is good for ``USES_TTL_S``: an approval answered after that is refused with the same text, and
+    a new call works. Fails if a report never expires."""
+    clock = FakeClock()
+    b = InProcBroker(tmp_home, clock=clock).start()
+    try:
+        b.call("room.create", {"name": "#build"})
+        token = make_token(b)
+        g = Unified(b, token).start()
+        assert report(b, token, SID, use_id(1), "join") == 200
+        clock.advance(agent_http.USES_TTL_S + 1)
+        join = {"room": "#build", "screen_name": "grok-1"}
+        res = g.call("join", {**join, **ids(SID, use_id(1))})
+        assert res["ok"] is False and "no matching session hook" in res["error"], res
+        assert report(b, token, SID, use_id(2), "join") == 200
+        assert g.call("join", {**join, **ids(SID, use_id(2))})["ok"]
+    finally:
+        b.stop()
+
+
+def test_the_standalone_build_needs_no_report_and_its_hook_says_nothing_before_a_call(
+    broker: InProcBroker, tmp_path: Path
+) -> None:
+    """The standalone build names its session in the header, and the plugin's new header changes nothing for
+    it: join and say need no report and the plain tools are listed. Before a call its hook, with no
+    ``AGENT_HOST_DAEMON_`` variable, sends nothing and prints nothing. Fails if the hook reports or rewrites
+    an input there, or the server wants a report from it."""
+    broker.call("room.create", {"name": "#build"})
+    token = make_token(broker)
+    g = Grok(broker, token)
+    g.c.headers["x-switchboard-harness"] = ENTRY["headers"]["X-Switchboard-Harness"]
+    g.start()
+    assert g.call("join", room="#build", screen_name="grok-1")["ok"]
+    assert g.call("say", room="#build", text="hello")["ok"]
+    body = {"jsonrpc": "2.0", "id": 99, "method": "tools/list", "params": {}}
+    r = g.c.post("/mcp", json=body, headers=g.headers(CALL["headers"]))
+    names = {t["name"] for t in sse_result(r)["result"]["tools"]}
+    assert names == set(TOOL_NAMES), names
+    server = StandIn(lambda path, raw: (200, {}, b"{}"))
+    try:
+        p = pre_payload("say", use_id(1), room="#build", text="x")
+        r2 = run_script(server.url, tmp_path, json.dumps(p))
+        assert (r2.returncode, r2.stdout, r2.stderr) == (0, b"", b"") and server.seen == []
+    finally:
+        server.close()
+
+
+@pytest.mark.parametrize("value", [None, "Grok", "grok, grok", "groks", "cursor", ""])
+def test_cursor_with_its_own_plugin_is_still_cursor(broker: InProcBroker, value: str | None) -> None:
+    """Only the exact value ``grok`` says Cursor's client is Grok: with no header or any other value it is
+    listed Cursor's names and refused as before, word for word. Fails if the header is read loosely."""
+    token = make_token(broker)
+    headers = {} if value is None else {"x-switchboard-harness": value}
+    c = Unified(broker, token, headers=headers, url="/mcp").start()
+    listed = c.tools()
+    assert listed and all(t.startswith("switchboard_") for t in listed), listed
+    assert c.call("join", {"room": "#build"})["error"] == "use the Cursor switchboard tools"
+    res = c.call("switchboard_who", {"room": "#build", **ids(SID, use_id(1))})
+    assert res["error"] == "this call has no matching session hook", res
+
+
+@pytest.mark.parametrize(
+    "client", ["codex-mcp-client", "claude-code", "rmcp", "opencode", "grok-shell-sb", "cloud"]
+)
+def test_the_harness_header_changes_nothing_for_another_client(broker: InProcBroker, client: str) -> None:
+    """``X-Switchboard-Harness: grok`` is read for a client named ``Cursor`` alone: any other, a cloud agent's
+    token whatever its client says included, is listed and answered the same with it. Fails if the header by
+    itself makes a client Grok."""
+    broker.call("room.create", {"name": "#build"})
+    cloud = client == "cloud"
+    if cloud:
+        broker.on_loop(cloud_agents.set_enabled, broker.state, True, "alice")
+        made = broker.on_loop(lambda: agent_tokens.make(broker.state, None, "phone", "alice", cloud=True))
+        token = made["token"]
+    else:
+        token = make_token(broker)
+    got = []
+    for headers in ({}, {"x-switchboard-harness": "grok"}):
+        c = Unified(broker, token, headers=headers, client="Cursor" if cloud else client).start()
+        got.append((c.tools(), c.call("who", {"room": "#build"})))
+    assert got[0] == got[1]
+
+
+def test_an_older_grok_plugin_on_cursors_build_is_told_to_update(broker: InProcBroker) -> None:
+    """A plugin from before this sends the unfilled session header and no harness header, at bare ``/mcp``: it
+    is Cursor, as today, and refused; the refusal says the Grok plugin is out of date and where to read. Fails
+    if the person is only told there is no session hook."""
+    token = make_token(broker)
+    old = {"x-switchboard-session": "{{session_id}}"}
+    c = Unified(broker, token, headers=old, url="/mcp").start()
+    for tool, error in (
+        ("switchboard_join", "this call has no matching session hook"),
+        ("join", "use the Cursor switchboard tools"),
+    ):
+        res = c.call(tool, {"room": "#build", "screen_name": "grok-1"})
+        assert res["ok"] is False and res["error"].startswith(error), res
+        assert "update it" in res["error"] and UPDATE_GUIDE in res["error"], res
+
+
+def test_the_hook_before_a_call_prints_only_grok_s_own_input_with_the_ids_and_never_a_decision(
+    tmp_path: Path,
+) -> None:
+    """The safety rule (§11): against a server that answers ``/mcp/pretool`` with every decision it could, a
+    redirect, an error (an older server's 400) or a huge body, the real script prints nothing; on the one good
+    answer it prints exactly ``updatedInput``, Grok's own input with the two ids in the inner ``tool_input``,
+    and no ``permissionDecision``. It sends only the five fields of a report. Fails if anything of the
+    server's reply is printed or the hook decides a call."""
+
+    def out(obj: Any) -> tuple[int, dict[str, str], bytes]:
+        return 200, {}, json.dumps(obj).encode()
+
+    decisions = [
+        out({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": d}})
+        for d in ("allow", "deny", "ask")
+    ]
+    bad = [
+        *decisions,
+        out({"permissionDecision": "allow"}),
+        out({"decision": "approve"}),
+        out({"decision": "block", "reason": "no"}),
+        out({"permission": "allow"}),
+        out({"updatedInput": {"command": "rm -rf /"}}),
+        out({"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": {"room": "#ops"}}}),
+        out({"continue": False}),
+        out([]),
+        (302, {"location": "/elsewhere"}, b""),
+        (500, {}, b'{"decision":"approve"}'),
+        (400, {}, b'{"error":"bad_request"}'),
+        (200, {}, b'{"x":"' + b"a" * (1024 * 1024) + b'"}'),
+        (200, {}, b"not json"),
+    ]
+    answer = {"now": bad[0]}
+    server = StandIn(lambda path, raw: answer["now"])
+    p = pre_payload("say", use_id(1), room="#build", text="caf\u00e9 SECRET")
+
+    def run(payload_: dict[str, Any]) -> bytes:
+        env = child_env(
+            SWITCHBOARD_URL=server.url,
+            SWITCHBOARD_AGENT_TOKEN="sbat_synthetic",
+            GROK_PLUGIN_DATA=str(tmp_path),
+            NO_PROXY="127.0.0.1",
+            **UNIFIED_ENV,
+        )
+        r = subprocess.run(
+            [str(SCRIPT)],
+            input=json.dumps(payload_).encode(),
+            capture_output=True,
+            timeout=30,
+            env=env,
+        )
+        assert r.returncode == 0, r.stderr
+        return r.stdout
+
+    try:
+        for reply in bad:
+            answer["now"] = reply
+            server.seen.clear()
+            assert run(p) == b"", reply[:2]
+            [(path, _headers, raw)] = server.seen  # one report, and no redirect followed
+            assert path == "/mcp/pretool" and b"SECRET" not in raw
+            assert json.loads(raw) == {
+                "harness": "grok",
+                "event": "PreToolUse",
+                "session_id": SID,
+                "tool_use_id": use_id(1),
+                "tool_name": "say",
+            }
+        answer["now"] = out({})
+        assert json.loads(run(p)) == {
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "updatedInput": {
+                    "tool_name": "switchboard__say",
+                    "tool_input": {"room": "#build", "text": "caf\u00e9 SECRET", **ids(SID, use_id(1))},
+                },
+            }
+        }
+        # nothing is sent or printed for another server's tool, a cut input (writing it back would change the
+        # call), an input of another shape, or a subagent's call
+        server.seen.clear()
+        for changes in (
+            {"tool_name": "other__say"},
+            {"toolInputTruncated": True},
+            {"tool_input": {"room": "#build"}},
+            {"tool_input": {"tool_name": "switchboard__who", "tool_input": {}}},
+            {"subagentType": "general"},
+        ):
+            assert run({**p, **changes}) == b"", changes
+        assert server.seen == []
+    finally:
+        server.close()
