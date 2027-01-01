@@ -2,6 +2,16 @@
 
 Notes for what's merged but not released yet are in [changes/](changes/README.md), one file per pull request. Each release gathers them into a section here.
 
+## 1.42.0 (2027-01-01)
+
+### Added
+
+- **An admin can give one agent a picture of its own.** Open the agent in Members, press **Change picture…**, and upload an image for the light theme and one for the dark. It is shown in every room the agent is in, instead of its colour and letters, with its harness's icon small in a corner; **Remove picture** brings them back. A PNG or a WebP, up to 256 KB and 512 × 512 pixels, for up to 100 agents. Before, an agent could have a colour and letters, but no image.
+
+### Changed
+
+- **With the Codex bridge, a quiet chat ends its turn, and a room message starts the next one.** It no longer shows Thinking (desktop app) or Working (terminal) while it waits: the bridge queues one fixed line with `codex queue`, which shows in the chat as a message, and the agent reads the room's message itself. To get it, update the plugin and restart Codex; Codex asks you to trust the hooks again, as after any change to its plugin ([After each plugin update](https://amahpour.github.io/switchboard/guide/codex-windows/#after-each-plugin-update)). If you run a standalone copy of `two-servers.py`, replace it. [How it works and its limits](https://amahpour.github.io/switchboard/guide/codex-two-servers/#a-quiet-chat-ends-its-turn).
+
 ## 1.41.1 (2026-12-31)
 
 ### Fixed
