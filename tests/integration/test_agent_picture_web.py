@@ -3,7 +3,8 @@ image for one agent (its name, harness and device) through any room it is in, ev
 the colour and letters, only someone who may see one of those rooms is served the files, and nothing an agent
 is sent mentions it.
 
-The agents are Codex sessions over HTTPS (``test_agent_look_web``'s helpers), the hosted broker's people are
+The agents are Codex sessions over HTTPS (``test_agent_look_web``'s helpers) and, for a connection's shared
+picture (#1296), a cloud token's named agents (``test_cloud_agents``' client); the hosted broker's people are
 ``test_people``'s, and the pictures are generated (``tests/fakes/pictures.py``)."""
 
 from __future__ import annotations
@@ -11,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from typing import Any
 
 import httpx
@@ -36,6 +37,8 @@ from test_agent_look_web import (
     session,
 )
 from test_agents_http import HOSTED, Codex, make_token
+from test_cloud_agents import Cloud, admin_switch
+from test_cloud_agents import make_token as make_cloud_token
 from test_people import join_as_bob, set_up
 
 from switchboard.broker import agent_icons
@@ -47,6 +50,9 @@ PNG_DARK = pictures.png(32, 32, (240, 240, 40, 255))
 WEBP = pictures.webp(40, 40, (30, 30, 200, 255))
 PICTURE = "/api/rooms/build/members/planner/picture"
 ID_RE = re.compile(r"[0-9a-f]{32}")
+CAP_TEXT = (
+    "this server has 100 pictures already, which is the most: remove one first, from every agent that has it"
+)
 
 
 def upload(
@@ -448,7 +454,7 @@ def test_a_hundred_agents_may_have_a_picture_and_one_more_may_not(
     other = "/api/rooms/build/members/helper/picture"
     r = upload(broker, path=other)
     assert r.status_code == 409 and r.json()["error"] == "conflict", r.text
-    assert r.json()["message"] == "100 agents have a picture already, which is the most: remove one first"
+    assert r.json()["message"] == CAP_TEXT
     assert "look" not in member(broker, "helper") and len(held(broker)) == 1
     assert len({i for i, _ in stored(broker)}) == 100
     assert upload(broker, PNG_DARK, "dark").status_code == 200
@@ -581,5 +587,174 @@ def test_only_an_admin_and_only_someone_who_can_see_a_room_of_the_agents(hosted:
     finally:
         if agent is not None:
             agent.c.close()
+        bob.close()
+        admin.close()
+
+
+# ------------------------------------------------------- a cloud connection's agents share one (#1296)
+CHAT = "/api/rooms/build/members/chat/picture"
+BUILDER = "/api/rooms/build/members/builder/picture"
+
+
+def named(clients: list[Cloud], b: InProcBroker, token: str, name: str, room: str = "#build") -> Cloud:
+    """A new connection of the cloud token, joined as ``name``."""
+    c = Cloud(b, token)
+    clients.append(c)
+    assert c.start().call("join", room=room, screen_name=name)["ok"]
+    return c
+
+
+@pytest.fixture
+def connection(broker: InProcBroker) -> Iterator[Any]:  # noqa: F811
+    """Join a named agent of one cloud token; each call is a new connection."""
+    admin_switch(broker, True)
+    token = make_cloud_token(broker, "phone-chat", cloud=True)
+    clients: list[Cloud] = []
+    yield lambda name, room="#build": named(clients, broker, token, name, room)
+    for c in clients:
+        c.close()
+
+
+def image(b: InProcBroker, pid: str, scheme: str) -> tuple[int, bytes]:
+    r = b.web.get(f"/api/agent-pictures/{pid}/{scheme}")
+    return r.status_code, r.content if r.status_code == 200 else b""
+
+
+def test_a_second_named_agent_starts_with_the_connections_picture(
+    broker: InProcBroker,  # noqa: F811
+    connection: Any,
+) -> None:
+    """One cloud token, a picture on its first agent: a second name shows it in Members and on its first
+    line, and still after a restart. Fails if it starts with the grey tile."""
+    connection("chat")
+    assert upload(broker, path=CHAT).status_code == 200
+    pid = picture_of(broker, "chat")
+    builder = connection("builder")
+    assert builder.call("say", room="#build", text="taking it")["ok"]
+
+    def seen() -> list[Any]:
+        msgs = broker.web.get("/api/rooms/build/messages").json()["messages"]
+        line = next(m for m in msgs if m["text"] == "taking it")
+        return [member(broker, "builder").get("look"), line.get("look")]
+
+    assert seen() == [{"picture": pid}] * 2
+    broker.restart()
+    broker.web = broker.web_client()
+    assert seen() == [{"picture": pid}] * 2
+
+
+def test_a_change_to_a_shared_picture_changes_that_agent_only(
+    broker: InProcBroker,  # noqa: F811
+    connection: Any,
+) -> None:
+    """chat and builder share an id. The file they have already writes nothing. Another light image for chat
+    gives chat a new id with that file and its old dark one; builder keeps its id and both its files. Fails
+    if builder's tile changes, chat loses its other image, or a repeat gives a new id."""
+    connection("chat")
+    assert upload(broker, path=CHAT).status_code == 200
+    assert upload(broker, WEBP, "dark", CHAT, "image/webp").status_code == 200
+    old = picture_of(broker, "chat")
+    connection("builder")
+    assert old and picture_of(broker, "builder") == old
+
+    frames, icons, before = frames_sent(broker), icons_frames(broker), len(events(broker))
+    assert upload(broker, path=CHAT).status_code == 200  # the same file again
+    assert picture_of(broker, "chat") == old and stored(broker) == [(old, "light"), (old, "dark")]
+    assert frames == [] and icons == [] and len(events(broker)) == before
+
+    assert upload(broker, PNG_DARK, path=CHAT).status_code == 200
+    new = picture_of(broker, "chat")
+    assert new and new != old and picture_of(broker, "builder") == old
+    assert image(broker, new, "light") == (200, PNG_DARK) and image(broker, new, "dark") == (200, WEBP)
+    assert image(broker, old, "light") == (200, PNG) and image(broker, old, "dark") == (200, WEBP)
+    assert icons == ["icons"] and len(events(broker)) == before + 1
+
+    # chat's is its own now: a further change stays under its id
+    assert upload(broker, PNG, "dark", CHAT).status_code == 200
+    assert picture_of(broker, "chat") == new and image(broker, old, "dark") == (200, WEBP)
+
+
+def test_the_cap_refuses_a_change_that_would_need_one_more_picture(
+    broker: InProcBroker,  # noqa: F811
+    connection: Any,
+) -> None:
+    """With 100 pictures, one of them shared by two agents, a new image for one would be the 101st: the same
+    409, and nothing changes. Fails if the cap is only checked for an agent with no picture."""
+    connection("chat")
+    assert upload(broker, path=CHAT).status_code == 200
+    connection("builder")
+    pid = picture_of(broker, "chat")
+
+    def fill() -> None:
+        for i in range(99):
+            broker.state.store.agent_picture_set(f"{i:032x}", "light", "image/png", PNG, 1, 1, "0" * 64)
+
+    broker.on_loop(fill)
+    files, logged = stored(broker), events(broker)
+    r = upload(broker, PNG_DARK, path=CHAT)
+    assert r.status_code == 409 and r.json()["error"] == "conflict", r.text
+    assert r.json()["message"] == CAP_TEXT
+    assert picture_of(broker, "chat") == pid and picture_of(broker, "builder") == pid
+    assert stored(broker) == files and events(broker) == logged and image(broker, pid, "light") == (200, PNG)
+
+
+def test_removing_a_shared_picture_from_one_agent_keeps_it_for_the_other(
+    broker: InProcBroker,  # noqa: F811
+    connection: Any,
+) -> None:
+    """Remove on one of two leaves the other's image loading; on the last it deletes the files. Fails if
+    Remove takes the other's image, or leaves a file nobody has."""
+    connection("chat")
+    assert upload(broker, path=CHAT).status_code == 200
+    connection("builder")
+    pid = picture_of(broker, "chat")
+    assert pid
+    assert remove(broker, CHAT).status_code == 200
+    assert "look" not in member(broker, "chat") and picture_of(broker, "builder") == pid
+    assert image(broker, pid, "light") == (200, PNG)
+    assert remove(broker, BUILDER).status_code == 200
+    assert stored(broker) == [] and image(broker, pid, "light") == (404, b"")
+
+
+def test_a_shared_picture_is_served_to_whoever_sees_a_room_of_either_agent(hosted: InProcBroker) -> None:
+    """bob's cloud agent chat is only in bob's private #secret: the admin, who sees no room of its, gets a
+    404. builder, on the same connection, then joins public #build with the same picture, and the admin, who
+    sees only that room, may load it. Fails if the rooms of one agent with the id alone decide."""
+    admin = set_up(hosted)
+    bob = join_as_bob(hosted, admin)
+    clients: list[Cloud] = []
+    try:
+        assert bob.post("/api/rooms", {"name": "#secret", "private": True}).status_code == 200
+        assert admin.post("/api/rooms", {"name": "#build"}).status_code == 200
+        admin_switch(hosted, True)
+        person = hosted.on_loop(hosted.state.store.person_named, "bob")
+        token = make_cloud_token(hosted, "phone-chat", cloud=True, person=person.id)
+
+        def joined(name: str, room: str) -> None:
+            c = Cloud(hosted, token)
+            url = f"http://127.0.0.1:{hosted.port}"
+            c.c = httpx.Client(base_url=url, timeout=30.0, headers={"host": HOSTED})
+            clients.append(c)
+            assert c.start().call("join", room=room, screen_name=name)["ok"]
+
+        joined("chat", "#secret")
+        pid = "c" * 32
+
+        def plant() -> None:
+            store = hosted.state.store
+            store.set_picture("chat", "cloud", "phone-chat", pid)
+            store.agent_picture_set(pid, "light", "image/png", PNG, 64, 48, "0" * 64)
+
+        hosted.on_loop(plant)
+        url = f"/api/agent-pictures/{pid}/light"
+        assert admin.c.get(url, headers=admin.headers(True)).status_code == 404
+        joined("builder", "#build")
+        got = admin.c.get(url, headers=admin.headers(True))
+        assert (got.status_code, got.content) == (200, PNG)
+        members = admin.c.get("/api/rooms/build/members", headers=admin.headers(True)).json()["members"]
+        assert [m.get("look") for m in members] == [{"picture": pid}]
+    finally:
+        for c in clients:
+            c.close()
         bob.close()
         admin.close()

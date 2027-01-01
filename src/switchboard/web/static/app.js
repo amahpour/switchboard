@@ -10572,7 +10572,8 @@
     }
     await openDialog({
       kind: 'picture', title: 'A picture for ' + m.name,
-      body: 'Shown in every room this agent is in, instead of its colour and letters.',
+      body: 'Shown in every room this agent is in, instead of its colour and letters.'
+        + (m.harness === 'cloud' ? ' A new agent on the same connection starts with it.' : ''),
       action: 'Close',
       build: function (form, stillHere) {
         const slots = el('div');

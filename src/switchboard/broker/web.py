@@ -40,7 +40,7 @@ The agents' avatars (§29.11): ``GET /api/agent-icons`` (what is set and the lim
 An agent's own (§29.12), all but the last an admin's: ``PUT``/``DELETE
 /api/rooms/{slug}/members/{name}/look`` is its colour and letters, ``PUT …/picture/{scheme}`` and
 ``DELETE …/picture`` its picture, and ``GET /api/agent-pictures/{id}/{scheme}`` answers a signed-in person who
-may see a room that agent is or was in.
+may see a room an agent with that picture is or was in.
 
 A room's call (§54): ``GET /api/rooms/{slug}/call`` is its details for the one person looking, with
 whether they may end it. Read-only, and never a link, a key or its hash.
@@ -2607,8 +2607,8 @@ def install(app: FastAPI, state: "BrokerState") -> None:
 
     @app.get("/api/agent-pictures/{picture}/{scheme}")
     async def agent_picture_get(request: Request, picture: str, scheme: str) -> Response:
-        """A file of an agent's picture, to someone who may see a room that agent is or was in (§44), asked
-        each time. To anyone else it is what an id that doesn't exist is."""
+        """A file of an agent's picture, to someone who may see a room an agent with it is or was in (§44),
+        asked each time. To anyone else it is what an id that doesn't exist is."""
         _w, no = icon_session(request)
         if no is not None:
             return no

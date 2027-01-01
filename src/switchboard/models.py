@@ -212,7 +212,7 @@ _LOOK_LETTERS_RE = re.compile(r"[A-Za-z0-9]{1,2}")
 # ``agent_pictures`` rows of its files share. Where an agent has one it is shown instead of the colour and
 # letters, so the store hands the page's readers the id in the look's place.
 _PICTURE_ID_RE = re.compile(r"[0-9a-f]{32}")
-AGENT_PICTURES_MAX = 100  # how many agents on a server may have a picture
+AGENT_PICTURES_MAX = 100  # how many pictures (ids) a server holds; a connection's agents may share one
 
 
 def parse_picture(value: object) -> str | None:
