@@ -477,9 +477,10 @@ def test_the_store_matches_a_name_without_case_and_usage_keeps_an_earlier_holder
         first = joined("codex", "one", "Planner", room.id)
         store.set_look("planner", "codex", "laptop", "teal:QZ")
         assert store.get_membership(first.id).look == "teal:QZ"
-        assert store.agent_rooms("PLANNER", "codex", "laptop") == ["#build"]
+        assert store.agent_rooms("PLANNER", "codex", "laptop") == [("#build", True)]
         assert joined("codex", "two", "planner", docs.id).look == "teal:QZ"
         store.end_membership(first.id, "left")
+        assert store.agent_rooms("planner", "codex", "laptop") == [("#build", False), ("#docs", True)]
         assert joined("claude", "three", "planner", room.id).look is None
         who, looks = store.usage_agents([room.id])
         assert who[(room.id, "planner")] == ("claude", "laptop")

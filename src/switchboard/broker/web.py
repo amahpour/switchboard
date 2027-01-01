@@ -37,6 +37,11 @@ The agents' avatars (§29.11): ``GET /api/agent-icons`` (what is set and the lim
 ``DELETE /api/agent-icons/{harness}`` are the owner's. The icon of each platform a call can be on
 (``zoom``, ``meet``, ``teams``, #623) is one more name in the same routes.
 
+An agent's own (§29.12), all but the last an admin's: ``PUT``/``DELETE
+/api/rooms/{slug}/members/{name}/look`` is its colour and letters, ``PUT …/picture/{scheme}`` and
+``DELETE …/picture`` its picture, and ``GET /api/agent-pictures/{id}/{scheme}`` answers a signed-in person who
+may see a room that agent is or was in.
+
 A room's call (§54): ``GET /api/rooms/{slug}/call`` is its details for the one person looking, with
 whether they may end it. Read-only, and never a link, a key or its hash.
 """
@@ -118,7 +123,16 @@ from switchboard.files import (
 from switchboard.files import (
     new_file_id as new_part_id,
 )
-from switchboard.models import LOOK_COLORS, InvalidName, look_field, normalize_room, parse_look
+from switchboard.models import (
+    LOOK_COLORS,
+    AgentIcon,
+    InvalidName,
+    Room,
+    look_field,
+    normalize_room,
+    parse_look,
+    parse_picture,
+)
 from switchboard.redact import notice as redact_notice
 from switchboard.reviews import ReviewError
 from switchboard.store import Conflict
@@ -1859,7 +1873,7 @@ def install(app: FastAPI, state: "BrokerState") -> None:
         if no is not None:
             return no
         return Response(
-            agent_icons.stylesheet(state.store.agent_icons()),
+            agent_icons.stylesheet(state.store.agent_icons(), state.store.agent_pictures()),
             media_type="text/css",
             headers={"Cache-Control": "no-cache"},
         )
@@ -1872,18 +1886,29 @@ def install(app: FastAPI, state: "BrokerState") -> None:
         got = None if icon_unknown(harness, scheme) is not None else state.store.agent_icon(harness, scheme)
         if got is None:
             return _err(404, "not_found", "no such avatar")
-        icon, data = got
+        return image_response(request, *got)
+
+    def image_response(request: Request, icon: AgentIcon, data: bytes, *, everyones: bool = True) -> Response:
+        """One stored image, as a harness's avatar and an agent's picture are both served. ``everyones``: any
+        signed-in person may have it. One that isn't is asked for again each time, with an ETag so an
+        unchanged one is not sent again: a cached copy would outlive a sign-out, and the next person on that
+        browser would be shown it with nobody checking their rooms."""
         # the URL carries the image's hash: a request that has the current one may be cached for good
         # (an upload changes the URL), any other is revalidated, so a stale link can't pin old bytes
         cache = (
             "private, max-age=31536000, immutable"
-            if request.query_params.get("v") == icon.version
+            if everyones and request.query_params.get("v") == icon.version
             else "private, no-cache"
         )
+        etag = {} if everyones else {"ETag": f'"{icon.version}"'}
+        known = [t.strip().removeprefix("W/") for t in request.headers.get("if-none-match", "").split(",")]
+        if etag and etag["ETag"] in known:
+            return Response(status_code=304, headers={"Cache-Control": cache, **etag})
         return Response(
             data,
             media_type=icon.mime,
             headers={
+                **etag,
                 "Cache-Control": cache,
                 # every response gets nosniff from SecurityHeaders; said here too, since an image served
                 # under another type than its bytes is the whole risk of an upload
@@ -1893,15 +1918,8 @@ def install(app: FastAPI, state: "BrokerState") -> None:
             },
         )
 
-    @app.put("/api/agent-icons/{harness}/{scheme}")
-    async def agent_icon_put(request: Request, harness: str, scheme: str) -> Response:
-        """Upload the avatar for ``harness`` in ``scheme``: the request body is the file, its
-        Content-Type what it says it is. Judged by its bytes (``agent_icons.check``) before it is kept."""
-        w, no = icon_admin(request)
-        if no is not None or w is None:
-            return no or unauthorized()
-        if (bad := icon_unknown(harness, scheme)) is not None:
-            return bad
+    async def checked_upload(request: Request) -> tuple[agent_icons.Checked, bytes] | Response:
+        """An uploaded image's bytes, read up to the cap and judged by them, or the refusal to answer with."""
         raw = await _capped_body(request, agent_icons.MAX_BYTES)
         try:
             if raw is None:
@@ -1912,6 +1930,21 @@ def install(app: FastAPI, state: "BrokerState") -> None:
             return _err(e.status, e.code, e.message)
         if no_room(len(raw)):
             return _err(507, "insufficient_storage", DISK_FULL)
+        return got, raw
+
+    @app.put("/api/agent-icons/{harness}/{scheme}")
+    async def agent_icon_put(request: Request, harness: str, scheme: str) -> Response:
+        """Upload the avatar for ``harness`` in ``scheme``: the request body is the file, its
+        Content-Type what it says it is. Judged by its bytes (``checked_upload``) before it is kept."""
+        w, no = icon_admin(request)
+        if no is not None or w is None:
+            return no or unauthorized()
+        if (bad := icon_unknown(harness, scheme)) is not None:
+            return bad
+        upload = await checked_upload(request)
+        if isinstance(upload, Response):
+            return upload
+        got, raw = upload
         icon = state.store.agent_icon_set(harness, scheme, got.mime, raw, got.width, got.height, got.sha256)
         state.store.add_event(
             "icons",
@@ -2525,6 +2558,69 @@ def install(app: FastAPI, state: "BrokerState") -> None:
     @app.delete("/api/rooms/{slug}/members/{name}/look")
     async def member_look_clear(request: Request, slug: str, name: str) -> Response:
         return set_look(request, slug, name, None)
+
+    # An agent's own picture (#1281, §29.12): the look's rules (an admin, before the body is read, a room they
+    # can see) with the avatar uploads' check, limits and serving.
+    def picture_room(request: Request, slug: str, name: str) -> tuple[people.Who, Room] | Response:
+        w = who(request)
+        if w is None or w.must_reset:
+            return unauthorized()
+        if not w.is_admin:
+            return _err(403, "forbidden", "only an admin changes an agent's picture")
+        try:
+            room = state.service.room_for(slug, viewer(request))
+            state.service.agent_in(room, name)
+        except ServiceError as e:
+            return _svc_err(e)
+        return w, room
+
+    @app.put("/api/rooms/{slug}/members/{name}/picture/{scheme}")
+    async def member_picture_set(request: Request, slug: str, name: str, scheme: str) -> Response:
+        """One scheme of an agent's picture: the body is the file, as for an avatar."""
+        got = picture_room(request, slug, name)
+        if isinstance(got, Response):
+            return got
+        w, room = got
+        if scheme not in agent_icons.SCHEMES:
+            return _err(404, "not_found", "no such avatar")
+        upload = await checked_upload(request)
+        if isinstance(upload, Response):
+            return upload
+        checked, raw = upload
+        try:
+            icon = state.service.set_picture(room, name, scheme, checked, raw, w.name)
+        except ServiceError as e:
+            return _svc_err(e)
+        return _ok(agent_icons.picture_json(icon))
+
+    @app.delete("/api/rooms/{slug}/members/{name}/picture")
+    async def member_picture_remove(request: Request, slug: str, name: str) -> Response:
+        """Remove an agent's picture, both schemes: its colour and letters, or its icon, come back."""
+        got = picture_room(request, slug, name)
+        if isinstance(got, Response):
+            return got
+        w, room = got
+        try:
+            return _ok({"removed": state.service.remove_picture(room, name, w.name)})
+        except ServiceError as e:
+            return _svc_err(e)
+
+    @app.get("/api/agent-pictures/{picture}/{scheme}")
+    async def agent_picture_get(request: Request, picture: str, scheme: str) -> Response:
+        """A file of an agent's picture, to someone who may see a room that agent is or was in (§44), asked
+        each time. To anyone else it is what an id that doesn't exist is."""
+        _w, no = icon_session(request)
+        if no is not None:
+            return no
+        got = None
+        if parse_picture(picture) and scheme in agent_icons.SCHEMES:
+            seen_by = viewer(request)
+            rooms = (state.store.room_by_id(i) for i in state.store.picture_rooms(picture))
+            if any(r is not None and state.service.visible(r, seen_by) for r in rooms):
+                got = state.store.agent_picture(picture, scheme)
+        if got is None:
+            return _err(404, "not_found", "no such avatar")
+        return image_response(request, *got, everyones=False)
 
     # Remove a member that is not connected (#814, §49.14): a person on their own agents, an admin on any.
     @app.post("/api/rooms/{slug}/members/{name}/remove")

@@ -25,6 +25,7 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
+from fakes import pictures
 from playwright.sync_api import Page, expect
 from test_web_ui import PHONE, UI, open_room, open_settings, review_room, tap_more, ui, world  # noqa: F401
 from ui_world import next_frames, wait_js
@@ -234,6 +235,20 @@ def s_look(env: UI, page: Page, phone: bool, slug: str) -> str:
     return "#app-dialog"
 
 
+def s_picture(env: UI, page: Page, phone: bool, slug: str) -> str:
+    """Change picture… (#1281), with a picture stored, so both slots and Remove are there."""
+    assert env.world.web is not None
+    headers = {**env.world.broker.write_headers(), "Content-Type": "image/png"}
+    path = f"/api/rooms/{slug}/members/codex-1/picture/light"
+    assert env.world.web.put(path, content=pictures.png(64, 64), headers=headers).status_code == 200
+    if phone:
+        page.click("#buddy-toggle")
+    page.click('#buddy-list .member[data-name="codex-1"] .m-open')
+    page.click("#insp-picture")
+    expect(page.locator("#app-dialog h2")).to_have_text("A picture for codex-1")
+    return "#app-dialog"
+
+
 def s_members(env: UI, page: Page, phone: bool, slug: str) -> str:
     if phone:
         page.click("#buddy-toggle")
@@ -329,6 +344,7 @@ SURFACES: dict[str, tuple[Opener, bool]] = {
     "new-room": (s_new_room, False),
     "coordinator": (s_coordinator, False),
     "look": (s_look, False),
+    "picture": (s_picture, False),
     "members": (s_members, False),
     "agent-panel": (s_agent_panel, False),
     "catchup-menu": (s_catchup, False),

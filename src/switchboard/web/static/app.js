@@ -250,7 +250,7 @@
         const openerKey = opener && opener.dataset ? opener.dataset.focus || null : null;
         const openerBox = openerKey && opener.parentElement ? opener.parentElement.closest('[id]') : null;
         const settings = options.kind === 'settings';
-        unsetAttr(dlg, 'aria-describedby');  // shared: only the look dialog sets it
+        unsetAttr(dlg, 'aria-describedby');  // shared: only the look and picture dialogs set it
         const form = el(settings ? 'div' : 'form', 'app-dialog-form' + (settings ? ' settings-content' : ''));
         form.noValidate = true;
         const title = el('h2', null, options.title);
@@ -420,6 +420,11 @@
             removeBtn.id = 'app-dialog-coord-remove';
           }
         }
+        // an agent's picture (#1281, §29.12): the upload card's slots, sent as soon as a file is chosen
+        if (options.kind === 'picture') {
+          dlg.setAttribute('aria-describedby', 'app-dialog-body');
+          removeBtn = options.build(form, function () { return dlg.open && form.parentNode === dlg; });
+        }
         // an agent's look (#1281): a preview at the log's size, the colours as radios, two letters
         let lookRadios = null, lookLetters = null, lookError = null, lookValue = null;
         if (options.kind === 'look') {
@@ -467,6 +472,12 @@
           lookLetters.addEventListener('input', draw);
           draw();
           form.append(preview, colours, label, lookLetters, lookError);
+          if (options.pictured) {
+            const line = el('p', 'fine', 'This agent has a picture, which is shown instead of these.');
+            line.id = 'app-dialog-look-pictured';
+            form.insertBefore(line, preview);
+            dlg.setAttribute('aria-describedby', 'app-dialog-body app-dialog-note app-dialog-look-pictured');
+          }
           if (options.clearLabel) {
             removeBtn = btn('btn', options.clearLabel);
             removeBtn.id = 'app-dialog-look-clear';
@@ -516,7 +527,7 @@
         const action = btn(options.danger ? 'btn-danger' : 'btn-primary', options.action);
         action.id = 'app-dialog-action';
         action.type = 'submit';
-        if (options.kind === 'notice') cancel.classList.add('hidden');
+        if (options.kind === 'notice' || options.kind === 'picture') cancel.classList.add('hidden');
         if (!settings) {
           if (removeBtn) buttons.append(removeBtn, el('span', 'dialog-spacer'));
           buttons.append(cancel, action);
@@ -574,7 +585,7 @@
               if (had && had.focus && (!at || at === document.body || at === dlg)) had.focus();
             }
           };
-          if (removeBtn) {
+          if (removeBtn && options.kind !== 'picture') {  // the picture's removes for itself, and stays open
             removeBtn.type = 'button';
             removeBtn.addEventListener('click', function () {
               if (options.kind === 'look') { saveLook(null); return; }
@@ -616,7 +627,7 @@
         if (validWake) validWake();
         dlg.showModal();
         (settings ? (settingsFocus || $('settings-close'))
-          : (name || rulesInput || budgetInput || (lookRadios && lookRadios.find(function (x) { return x.checked; })) || voiceBox || coordBoxes[Object.keys(coordBoxes)[0]] || personPick || handoffPick || (options.danger ? cancel : action))).focus();
+          : (name || rulesInput || budgetInput || (options.kind === 'picture' && dlg.querySelector('.agent-icon-slot-row button')) || (lookRadios && lookRadios.find(function (x) { return x.checked; })) || voiceBox || coordBoxes[Object.keys(coordBoxes)[0]] || personPick || handoffPick || (options.danger ? cancel : action))).focus();
       });
     });
     dialogQueue = next.then(function () {}, function () {});
@@ -701,16 +712,18 @@
   }
   function harnessOf(h) { return HARNESS[h] || HARNESS.unknown; }
 
-  // An agent's look (#1281, §29.12): the colour and letters an admin gave it, shown in every room it is in. A colour
-  // becomes a class only if it is one of these, and letters only if they are one or two of A-Z and 0-9: else the tile
-  // is drawn as ever.
+  // An agent's look (#1281, §29.12): the colour and letters an admin gave it, or the picture, which is shown instead
+  // of them, in every room it is in. A colour becomes a class only if it is one of these, letters only if they are one
+  // or two of A-Z and 0-9, and a picture only if its id is 32 hex digits: else the tile is drawn as ever.
   const LOOK_COLORS = ['blue', 'teal', 'green', 'olive', 'orange', 'red', 'pink', 'violet'];
   const LOOK_LETTERS = /^[A-Z0-9]{1,2}$/;
+  const PICTURE_ID = /^[0-9a-f]{32}$/;
   function lookOf(o) {
     const l = o && o.look;
+    if (l && typeof l.picture === 'string' && PICTURE_ID.test(l.picture)) return l;
     return l && LOOK_COLORS.indexOf(l.color) >= 0 && typeof l.letters === 'string' && LOOK_LETTERS.test(l.letters) ? l : null;
   }
-  function lookKey(o) { const l = lookOf(o); return l ? l.color + ':' + l.letters : ''; }
+  function lookKey(o) { const l = lookOf(o); return l ? l.picture || l.color + ':' + l.letters : ''; }
   // The letters the dialog opens with: the first of the name's first and last part (dispatch-linux: DL, claude-1:
   // C1), or the first two of a one-part name (codex: CO).
   function lettersFor(name) {
@@ -981,8 +994,9 @@
     if (kind === 'human') a = el('span', 'avatar human', (name || '?').charAt(0).toUpperCase());
     else if (kind === 'system') a = el('span', 'avatar sys', '⚙');
     else if (look) {
-      a = el('span', 'avatar look c-' + look.color);
-      a.append(el('span', 'look-letters', look.letters));
+      // a picture is the broker's stylesheet's to draw (.avatar.p-<id>): nothing under it, so no letters flash
+      a = el('span', look.picture ? 'avatar pic p-' + look.picture : 'avatar look c-' + look.color);
+      if (!look.picture) a.append(el('span', 'look-letters', look.letters));
       // its harness's own tile in a corner, so nobody mistakes which tool it is; 16 px has no room for one
       if (!(extra && extra.split(' ').includes('mini'))) a.append(avatar(harness, 'agent', name, 'look-badge'));
     } else {
@@ -3669,7 +3683,11 @@
       look.id = 'insp-look';
       look.dataset.focus = 'look';
       look.addEventListener('click', function () { openLook(m); });
-      row.append(look);
+      const picture = btn('btn', 'Change picture…');
+      picture.id = 'insp-picture';
+      picture.dataset.focus = 'picture';
+      picture.addEventListener('click', function () { openPicture(m); });
+      row.append(look, picture);
     }
     refs.hold = hold;
     refs.quiet = quietBtn;
@@ -4676,7 +4694,7 @@
     const r = f.room ? state.rooms.get(f.room) : null;
     const ins = state.inspect;
     // anything that can change what waits, got done or is live: the home page asks again (#626)
-    if (f.t === 'msg' || f.t === 'room' || f.t === 'members' || f.t === 'review' || f.t === 'rooms') {
+    if (f.t === 'msg' || f.t === 'room' || f.t === 'members' || f.t === 'look' || f.t === 'review' || f.t === 'rooms') {
       scheduleHome(homeFrameMatters(f, r));
     }
     if (f.t === 'msg' && f.msg) {
@@ -4766,6 +4784,9 @@
       // an agent's avatar was set or reset (§29.11): the stylesheet, and the list if Settings shows it
       refreshAgentIcons();
       if (document.getElementById('settings-agent-icons-body')) loadAgentIcons();
+    } else if (f.t === 'look') {
+      // an agent that has left this room has another look (§29.12): its lines here take it
+      if (r && f.agent) applyLooks([], [f.agent]);
     } else if (f.t === 'people') {
       // who is on this switchboard, and who has a page open (#354): the People list
       const owners = showOwners();
@@ -5983,13 +6004,25 @@
     reset.addEventListener('click', function () { resetAgentIcon(h, name); });
     head.append(isCallIcon(h) ? callAvatar(h, 'lg') : avatar(h, 'agent', name, 'lg'), who, reset);
     row.append(head);
+    row.append(iconSlots({
+      have: have, name: name, busy: state.agentIconBusy,
+      ids: 'agent-icon', key: h + '-', slot: h,
+      upload: function (scheme, input) { uploadAgentIcon(h, name, scheme, input); },
+    }));
+    return row;
+  }
+
+  // The Light and Dark slots of an upload card (§29.11, and an agent's picture, §29.12): for each, a preview of the
+  // stored file on a swatch of the surface it is for (the broker's stylesheet draws it, `slot-<slot>-<scheme>`), its
+  // size, and Upload or Replace, which opens the file chooser; `upload` gets the input once a file is chosen.
+  function iconSlots(o) {
     const slots = el('div', 'agent-icon-slots');
     for (const scheme of ['light', 'dark']) {
-      const cur = have[scheme];
+      const cur = o.have[scheme];
       const slot = el('div', 'agent-icon-slot-row');
-      const swatch = el('span', 'agent-icon-slot ' + scheme + (cur ? ' slot-' + h + '-' + scheme : ' empty'));
+      const swatch = el('span', 'agent-icon-slot ' + scheme + (cur ? ' slot-' + o.slot + '-' + scheme : ' empty'));
       swatch.setAttribute('role', 'img');
-      swatch.setAttribute('aria-label', name + ' ' + scheme + ' image: '
+      swatch.setAttribute('aria-label', o.name + ' ' + scheme + ' image: '
         + (cur ? cur.width + ' by ' + cur.height + ' pixels' : 'none'));
       const caption = el('span', 'agent-icon-slot-text');
       caption.append(el('span', 'settings-label', scheme === 'light' ? 'Light' : 'Dark'),
@@ -6000,19 +6033,24 @@
       input.accept = 'image/png,image/webp';
       input.hidden = true;
       input.tabIndex = -1;
-      input.id = 'agent-icon-file-' + h + '-' + scheme;
-      input.addEventListener('change', function () { uploadAgentIcon(h, name, scheme, input); });
+      input.id = o.ids + '-file-' + o.key + scheme;
+      input.addEventListener('change', function () { o.upload(scheme, input); });
       const pick = btn('btn', cur ? 'Replace' : 'Upload');
-      pick.id = 'agent-icon-upload-' + h + '-' + scheme;
-      pick.dataset.focus = 'upload-' + h + '-' + scheme;
-      pick.setAttribute('aria-label', (cur ? 'Replace' : 'Upload') + ' the ' + scheme + ' image for ' + name);
-      pick.disabled = state.agentIconBusy;
+      pick.id = o.ids + '-upload-' + o.key + scheme;
+      pick.dataset.focus = 'upload-' + o.key + scheme;
+      pick.setAttribute('aria-label', (cur ? 'Replace' : 'Upload') + ' the ' + scheme + ' image for ' + o.name);
+      pick.disabled = o.busy;
       pick.addEventListener('click', function () { input.click(); });
       slot.append(swatch, caption, pick, input);
       slots.append(slot);
     }
-    row.append(slots);
-    return row;
+    return slots;
+  }
+
+  // A file over the byte limit is refused here, in the broker's words, before it is sent; null when it fits.
+  function tooBig(file, bytes) {
+    if (file.size <= bytes) return null;
+    return iconSentence('that file is ' + Math.ceil(file.size / 1024) + ' KB: the most is ' + Math.round(bytes / 1024) + ' KB');
   }
 
   function renderAgentIcons() {
@@ -6045,9 +6083,9 @@
     if (!file || state.agentIconBusy || !state.agentIcons) return;
     const limits = state.agentIcons.limits;
     state.agentIconMsg = null;
-    if (file.size > limits.bytes) {
-      state.agentIconMsg = { bad: true, text: iconSentence('that file is ' + Math.ceil(file.size / 1024)
-        + ' KB: the most is ' + Math.round(limits.bytes / 1024) + ' KB') };
+    const big = tooBig(file, limits.bytes);
+    if (big) {
+      state.agentIconMsg = { bad: true, text: big };
       renderAgentIcons();
       return;
     }
@@ -10515,18 +10553,121 @@
     else await submitText('/coordinator ' + m.name + ' ' + (answer.actions.length ? answer.actions.join(',') : 'none'));
   }
 
+  // Change picture (#1281, §29.12): the light and dark images of one agent, set from this room for all of them. Each
+  // file is sent as soon as it is chosen, as in Settings; the dialog stays open, and the members and icons frames that
+  // follow draw the change. An answer that comes after the dialog is gone touches no other dialog.
+  async function openPicture(m) {
+    const r = activeRoom();
+    if (!r) return;
+    const member = '/api/rooms/' + encodeURIComponent(r.slug) + '/members/' + encodeURIComponent(m.name);
+    let detail, limits;
+    try {
+      [detail, limits] = await Promise.all([api('GET', member), api('GET', '/api/agent-icons').then(function (x) { return x.limits; })]);
+    } catch (e) {
+      pictureNotChanged(String(e.message || e));
+      return;
+    }
+    function pictureNotChanged(why) {
+      lookNotSaved('Picture of ' + m.name + ' in ' + r.name + ' not changed: ' + why, 'Picture not changed');
+    }
+    await openDialog({
+      kind: 'picture', title: 'A picture for ' + m.name,
+      body: 'Shown in every room this agent is in, instead of its colour and letters.',
+      action: 'Close',
+      build: function (form, stillHere) {
+        const slots = el('div');
+        const status = el('p', 'fine agent-icons-status');
+        status.id = 'agent-picture-status';
+        status.setAttribute('role', 'status');
+        const error = el('p', 'app-dialog-error agent-icons-error');
+        error.id = 'agent-picture-error';
+        error.setAttribute('role', 'alert');
+        const remove = btn('btn-danger', 'Remove picture');
+        remove.id = 'app-dialog-picture-remove';
+        let busy = false;
+        const draw = function () {
+          const look = lookOf(detail.member);
+          const have = {};
+          for (const i of detail.pictures || []) have[i.scheme] = i;
+          slots.replaceChildren(iconSlots({
+            have: have, name: m.name, busy: busy, ids: 'agent-picture', key: '',
+            slot: look && look.picture ? 'p-' + look.picture : '', upload: upload,
+          }));
+          remove.disabled = busy || !(have.light || have.dark);
+        };
+        // one request at a time; focus ends on the button used, or on `then` when that one is off by now
+        const run = async function (request, done, used, then) {
+          busy = true;
+          status.textContent = '';
+          error.textContent = '';
+          draw();
+          try {
+            await request();
+            const now = await api('GET', member);
+            await refreshAgentIcons();
+            if (!stillHere()) return;
+            detail = now;
+            status.textContent = done;
+          } catch (e) {
+            const why = String(e.message || e);
+            if (!stillHere()) { pictureNotChanged(why); return; }
+            error.textContent = iconSentence(why);
+          }
+          busy = false;
+          draw();
+          const back = used();
+          if (back && !back.disabled) back.focus();
+          else then().focus();
+        };
+        const pick = function (scheme) { return form.querySelector('#agent-picture-upload-' + scheme); };
+        function upload(scheme, input) {
+          const file = input.files && input.files[0];
+          input.value = '';  // the same file may be chosen again
+          if (!file || busy) return;
+          const big = tooBig(file, limits.bytes);
+          if (big) { status.textContent = ''; error.textContent = big; return; }
+          run(function () { return api('PUT', member + '/picture/' + scheme, null, file); },
+            'Set the ' + scheme + ' image for ' + m.name + '.', function () { return pick(scheme); },
+            function () { return pick('light'); });
+        }
+        remove.addEventListener('click', function () {
+          if (busy) return;
+          run(function () { return api('DELETE', member + '/picture'); },
+            'Removed the picture of ' + m.name + '.', function () { return remove; },
+            function () { return pick('light'); });
+        });
+        remove.type = 'button';
+        draw();
+        form.append(slots, status, error);
+        return remove;
+      },
+    });
+  }
+
   // Change look (#1281, §29.12): the colour and letters of one agent, set from this room for all of them. The dialog
   // saves for itself, so a refusal stays in it; the members frames that follow draw the change.
   async function openLook(m) {
     const r = activeRoom();
     if (!r) return;
-    const current = lookOf(m);
+    const member = '/api/rooms/' + encodeURIComponent(r.slug) + '/members/' + encodeURIComponent(m.name);
+    const path = member + '/look';
+    const shown = lookOf(m);
+    const pictured = !!(shown && shown.picture);
+    let current = shown;
+    if (pictured) {  // the frames carry the picture in the look's place: the detail says what is under it
+      try {
+        current = lookOf({ look: (await api('GET', member)).own_look });
+      } catch (e) {
+        lookNotSaved('Look of ' + m.name + ' in ' + r.name + ' not opened: ' + String(e.message || e));
+        return;
+      }
+    }
     const used = r.members.filter(function (x) { return x.name !== m.name; }).map(function (x) { return (lookOf(x) || {}).color; });
-    const path = '/api/rooms/' + encodeURIComponent(r.slug) + '/members/' + encodeURIComponent(m.name) + '/look';
     await openDialog({
       kind: 'look', title: 'Look of ' + m.name, body: 'A colour and letters for its tile.',
       note: 'Shown in every room this agent is in.',
       agent: m,
+      pictured: pictured,
       initial: current || { color: LOOK_COLORS.find(function (c) { return used.indexOf(c) < 0; }) || LOOK_COLORS[0], letters: lettersFor(m.name) },
       clearLabel: current ? 'Use the ' + harnessOf(avatarOf(m))[1] + ' icon' : null,
       save: function (look) { return look ? api('PUT', path, look) : api('DELETE', path); },
@@ -10537,9 +10678,9 @@
 
   // A refusal that came after its dialog was closed: a line in the log, as other actions say theirs, or a
   // notice where no log is on screen (Home, Usage, a board).
-  function lookNotSaved(text) {
+  function lookNotSaved(text, title) {
     if ($('log').offsetParent !== null) renderLocal(text, true);
-    else openDialog({ kind: 'notice', title: 'Look not changed', body: text, action: 'Close' });
+    else openDialog({ kind: 'notice', title: title || 'Look not changed', body: text, action: 'Close' });
   }
 
   // The room's hands-free call settings (§52.3). Only what changed is sent, as the commands a person would type.
