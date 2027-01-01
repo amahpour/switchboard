@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import secrets
 from pathlib import Path
 from typing import Any
 
@@ -97,6 +98,125 @@ def test_a_file_is_dropped_only_when_no_membership_refers_to_it(store: Store) ->
     assert store.agent_picture_drop(ONE) == 0
     store.set_picture("planner", "codex", "laptop", None)
     assert store.agent_picture_drop(ONE) == 2 and store.agent_pictures() == []
+
+
+def token(store: Store, device: str = "laptop", person: int | None = None, **kw: Any) -> int:
+    """A live cloud token for ``device``; its id."""
+    digest = hashlib.sha256(secrets.token_bytes(16)).hexdigest()
+    got = store.agent_token_add(person, device, digest, cloud=True, **kw)
+    assert got is not None
+    return got.id
+
+
+def cloud(store: Store, name: str, room_id: int, host: str = "laptop", sid: str = "") -> Any:
+    return joined(store, f"{sid}{name}", name, room_id, harness="cloud", host=host)
+
+
+@pytest.fixture
+def room(store: Store) -> int:
+    return store.create_room("#build", "alice", 0, 20).id
+
+
+@pytest.mark.postgres
+def test_a_new_cloud_agent_takes_its_connections_picture_and_not_the_look(store: Store, room: int) -> None:
+    """A name its device has never had starts with the picture, and no colour or letters. Fails if it starts
+    grey, or if the look is inherited too."""
+    token(store)
+    cloud(store, "chat", room)
+    store.set_look("chat", "cloud", "laptop", "teal:CH")
+    store.set_picture("chat", "cloud", "laptop", ONE)
+    new = cloud(store, "builder", room)
+    assert (new.picture, new.look) == (ONE, None)
+
+
+@pytest.mark.postgres
+def test_of_two_pictures_the_newest_memberships_is_taken(store: Store, room: int) -> None:
+    """Of the connection's agents' pictures, the one on the newest membership that has one: a newer
+    membership with none is passed over. Fails if the oldest is taken, or the newest membership's NULL."""
+    token(store)
+    for name in ("first", "second", "blank"):
+        cloud(store, name, room)
+    store.set_picture("first", "cloud", "laptop", TWO)
+    store.set_picture("second", "cloud", "laptop", ONE)
+    assert cloud(store, "new", room).picture == ONE
+
+
+@pytest.mark.postgres
+def test_another_devices_picture_is_not_taken_even_from_the_same_sign_in(store: Store, room: int) -> None:
+    """The device is the connection, not the app it signed in from. Fails if a picture crosses devices."""
+    for device in ("laptop", "desktop"):
+        token(store, device, via="oauth", signed_in_from="claude.ai")
+    cloud(store, "chat", room)
+    store.set_picture("chat", "cloud", "laptop", ONE)
+    assert cloud(store, "builder", room, host="desktop").picture is None
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize(("has", "joins"), [("codex", "cloud"), ("cloud", "codex")])
+def test_only_cloud_agents_share_a_picture_between_themselves(
+    store: Store, room: int, has: str, joins: str
+) -> None:
+    """A coding agent's picture is not a new cloud agent's, nor a cloud agent's a new coding agent's, on one
+    device. Fails if the inheriting looks at one of the two harnesses only."""
+    token(store)
+    joined(store, "one", "has", room, harness=has)
+    store.set_picture("has", has, "laptop", ONE)
+    assert joined(store, "two", "new", room, harness=joins).picture is None
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("had", ["never", "removed"])
+def test_an_agent_seen_before_with_no_picture_gets_none(store: Store, room: int, had: str) -> None:
+    """A name that was there before, its picture never set or removed, stays without one on its next join,
+    in any case of the name. Fails if the connection's picture comes back to it."""
+    token(store)
+    cloud(store, "chat", room)
+    old = cloud(store, "builder", room)
+    store.set_picture("chat", "cloud", "laptop", ONE)
+    if had == "removed":
+        store.set_picture("builder", "cloud", "laptop", TWO)
+        store.set_picture("builder", "cloud", "laptop", None)
+    store.end_membership(old.id, "left")
+    assert cloud(store, "Builder", room, sid="again-").picture is None
+
+
+@pytest.mark.postgres
+def test_an_agents_own_picture_wins_over_a_newer_one(store: Store, room: int) -> None:
+    """A name seen before keeps its own, though another agent's membership is newer. Fails if a rejoin takes
+    the connection's newest."""
+    token(store)
+    old = cloud(store, "builder", room)
+    cloud(store, "chat", room)
+    store.set_picture("builder", "cloud", "laptop", TWO)
+    store.set_picture("chat", "cloud", "laptop", ONE)
+    store.end_membership(old.id, "left")
+    assert cloud(store, "builder", room, sid="again-").picture == TWO
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize(
+    ("people", "want"), [((3, 3), ONE), ((None, None), ONE), ((3, 4), None), ((None, 4), None)]
+)
+def test_a_device_two_people_had_a_token_for_passes_no_picture_on(
+    store: Store, room: int, people: tuple[int | None, int | None], want: str | None
+) -> None:
+    """A device name can be freed and taken by somebody else. Every token it had, revoked ones too, must be
+    one person's (the owner counts as one). Fails if the next person's agent wears the last one's picture,
+    or if one person's new token loses theirs."""
+    first = token(store, person=people[0])
+    cloud(store, "chat", room)
+    store.set_picture("chat", "cloud", "laptop", ONE)
+    assert store.agent_token_revoke(first, people[0]) is not None
+    token(store, person=people[1])
+    assert cloud(store, "builder", room).picture == want
+
+
+@pytest.mark.postgres
+def test_with_no_token_for_the_device_nothing_is_inherited(store: Store, room: int) -> None:
+    """No token says whose the device is, so it fails closed. Fails if no rows count as one person."""
+    cloud(store, "chat", room)
+    store.set_picture("chat", "cloud", "laptop", ONE)
+    assert cloud(store, "builder", room).picture is None
 
 
 def test_deleting_a_room_deletes_the_pictures_nobody_else_has(tmp_path: Path, clock: FakeClock) -> None:

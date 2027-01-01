@@ -877,25 +877,29 @@ class RoomService:
     ) -> AgentIcon:
         """Give the agent ``name``, found in ``room``, one scheme of a picture of its own (#1281, §29.12), in
         every room. An admin's act, which the route checked; ``checked`` is ``agent_icons.check``'s answer
-        for ``data``. The first file gives the agent a new id, unless ``AGENT_PICTURES_MAX`` agents have
-        one. One event, then the ``icons`` frame (the stylesheet changed) and a look's frames. The file it has
-        already writes no event and sends no frame."""
+        for ``data``. The first file gives the agent a new id, and so does a change to a picture another agent
+        has too (§29.12), with the other scheme's file copied to it, unless there are ``AGENT_PICTURES_MAX``
+        ids already. One event, then the ``icons`` frame (the stylesheet changed) and a look's frames. The
+        file it has already writes no event and sends no frame."""
         m, p = self.agent_in(room, name)
         picture = m.picture
         with self.store.tx():
-            if picture is None:
+            if picture is not None:
+                for had in self.store.agent_pictures(picture):
+                    if had.scheme == scheme and had.sha256 == checked.sha256:
+                        return had
+            if picture is None or self.store.picture_shared(picture, m.screen_name, p.harness, p.host):
                 if self.store.agent_picture_count() >= AGENT_PICTURES_MAX:
                     raise ServiceError(
                         "conflict",
                         f"{AGENT_PICTURES_MAX} agents have a picture already, which is the most: "
                         "remove one first",
                     )
-                picture = secrets.token_hex(16)
-                self.store.set_picture(m.screen_name, p.harness, p.host, picture)
-            else:
-                for had in self.store.agent_pictures(picture):
-                    if had.scheme == scheme and had.sha256 == checked.sha256:
-                        return had
+                new = secrets.token_hex(16)
+                self.store.set_picture(m.screen_name, p.harness, p.host, new)
+                if picture is not None:
+                    self.store.agent_picture_copy(picture, new, scheme)
+                picture = new
             icon = self.store.agent_picture_set(
                 picture, scheme, checked.mime, data, checked.width, checked.height, checked.sha256
             )

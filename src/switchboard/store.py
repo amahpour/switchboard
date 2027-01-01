@@ -724,7 +724,12 @@ MEMBERSHIP_SET_PICTURE = text(
     "UPDATE memberships SET picture=:picture WHERE screen_name=:name AND participant_id IN"
     " (SELECT id FROM participants WHERE harness=:harness AND host=:host)"
 )
-# every room that agent is or was in: who may be served its picture
+# whether another agent (another name, harness or device) holds that id too (§29.12)
+PICTURE_SHARED = text(
+    "SELECT 1 FROM memberships m JOIN participants p ON p.id=m.participant_id WHERE m.picture=:picture"
+    " AND NOT (m.screen_name=:name AND p.harness=:harness AND p.host=:host) LIMIT 1"
+)
+# every room an agent with that id is or was in: who may be served the picture
 PICTURE_ROOMS = text("SELECT DISTINCT room_id FROM memberships WHERE picture=:picture ORDER BY room_id")
 # every room that agent is or was in, whose pages hear of a changed look, and whether it is in it now
 AGENT_ROOMS = text(
@@ -956,13 +961,28 @@ _NEWEST_OF_AGENT = (
     "  JOIN participants me ON me.harness=p.harness AND me.host=p.host"
     "  WHERE me.id=:participant AND m.screen_name=:name ORDER BY m.id DESC LIMIT 1)"
 )
+# whose picture a new membership takes. An agent seen before: its newest membership's, NULL included. A new
+# cloud agent: the newest one a cloud agent on its device has, only while every token of that device, revoked
+# ones too, is one person's (none at all is no inheriting): a freed device name may be somebody else's now
+_PICTURE_OF_NEW = (
+    "CASE WHEN EXISTS"
+    + _NEWEST_OF_AGENT.format("id")
+    + " THEN "
+    + _NEWEST_OF_AGENT.format("picture")
+    + " ELSE"
+    " (SELECT m.picture FROM memberships m JOIN participants p ON p.id=m.participant_id"
+    "  JOIN participants me ON me.host=p.host"
+    "  WHERE me.id=:participant AND me.harness='cloud' AND p.harness='cloud' AND m.picture IS NOT NULL"
+    "  AND (SELECT COUNT(DISTINCT COALESCE(t.person_id, 0)) FROM agent_tokens t WHERE t.device=me.host)=1"
+    "  ORDER BY m.id DESC LIMIT 1) END"
+)
 MEMBERSHIP_INSERT = text(
     "INSERT INTO memberships(room_id, participant_id, screen_name,"
     " joined_at, join_msg_id, join_code_hash, quiet, look, picture)"
     " VALUES(:room, :participant, :name, :now, :last, :code, :quiet, "
     + _NEWEST_OF_AGENT.format("look")
     + ", "
-    + _NEWEST_OF_AGENT.format("picture")
+    + _PICTURE_OF_NEW
     + ") RETURNING id"
 )
 MEMBERSHIP_BY_ID = text("SELECT * FROM memberships WHERE id=:id")
@@ -1171,6 +1191,12 @@ AGENT_PICTURE_SET = text(
 _PICTURE_META = (
     "SELECT picture AS harness, scheme, mime, width, height, length(data) AS size, sha256, updated_at"
     " FROM agent_pictures"
+)
+# every file of one id under another, but the scheme about to be uploaded
+AGENT_PICTURE_COPY = text(
+    "INSERT INTO agent_pictures(picture, scheme, mime, data, width, height, sha256, updated_at)"
+    " SELECT CAST(:new AS TEXT), scheme, mime, data, width, height, sha256, updated_at"
+    " FROM agent_pictures WHERE picture=:picture AND scheme<>:scheme"
 )
 AGENT_PICTURE = text(
     "SELECT picture AS harness, *, length(data) AS size FROM agent_pictures"
@@ -4295,6 +4321,11 @@ class Store:
             )
         return AgentIcon(picture, scheme, mime, width, height, len(data), sha256, now)
 
+    def agent_picture_copy(self, picture: str, new: str, but: str) -> None:
+        """Copy the files of ``picture`` to the id ``new``, all but the scheme ``but``."""
+        with self.sql.tx():
+            self.sql.run(AGENT_PICTURE_COPY, {"picture": picture, "new": new, "scheme": but})
+
     def agent_picture(self, picture: str, scheme: str) -> tuple[AgentIcon, bytes] | None:
         """One file of a picture and its bytes, or None."""
         r = self.sql.one(AGENT_PICTURE, {"picture": picture, "scheme": scheme})
@@ -4318,7 +4349,7 @@ class Store:
             return self.sql.run(AGENT_PICTURE_DROP, {"picture": picture})
 
     def picture_rooms(self, picture: str) -> list[int]:
-        """The ids of every room the agent with that picture is or was in."""
+        """The ids of every room an agent with that picture is or was in."""
         return [int(r[0]) for r in self.sql.all(PICTURE_ROOMS, {"picture": picture})]
 
     # ------------------------------------------------------------ preferences
@@ -4633,7 +4664,8 @@ class Store:
         """``quiet`` is a resumed join's old flag, carried over from the membership it replaces (#974, §50),
         or else the room's own setting (#975, §50.1), written in the same insert. ``takes_role_of`` is the
         resumed membership's id: the room's coordinator role moves to this one in the same transaction. The
-        new row takes the agent's look and picture from its newest membership anywhere (#1281)."""
+        new row takes the agent's look and picture from its newest membership anywhere (#1281); a cloud
+        agent with no membership yet takes its connection's picture (#1296)."""
         now = self.clock.now()
         with self.sql.tx():
             last = self.last_message_id(room_id)
@@ -4673,6 +4705,11 @@ class Store:
                 MEMBERSHIP_SET_PICTURE,
                 {"picture": picture, "name": screen_name, "harness": harness, "host": host},
             )
+
+    def picture_shared(self, picture: str, screen_name: str, harness: str, host: str) -> bool:
+        """Whether an agent other than that one has the picture id too."""
+        args = {"picture": picture, "name": screen_name, "harness": harness, "host": host}
+        return self.sql.one(PICTURE_SHARED, args) is not None
 
     def agent_rooms(self, screen_name: str, harness: str, host: str) -> list[tuple[str, bool]]:
         """Every room the agent of that name, harness and device is or was in, and whether it is there now."""

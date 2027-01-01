@@ -86,7 +86,7 @@ PORTED = {
     # agent avatars
     "_icon_row", "agent_icon_set", "agent_icon", "agent_icons", "agent_icon_reset",
     "agent_picture_set", "agent_picture", "agent_pictures", "agent_picture_count", "agent_picture_drop",
-    "picture_rooms", "set_picture",
+    "picture_rooms", "set_picture", "picture_shared", "agent_picture_copy",
     # broker settings
     "setting_get", "setting_set", "setting_delete", "settings_with_prefix", "settings_replace_prefix",
     # a cloud agent's routine wake (#1060), a cloud token's named agents (#1064)

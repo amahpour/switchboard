@@ -186,6 +186,26 @@ def test_an_admin_uploads_by_keyboard_every_tile_shows_it_and_remove_brings_the_
     expect(preview).to_have_class("avatar look c-teal mini")
 
 
+@pytest.mark.parametrize(
+    ("harness", "more"), [("cloud", " A new agent on the same connection starts with it."), ("codex", "")]
+)
+def test_the_dialog_says_a_cloud_connections_new_agent_starts_with_it(
+    ui: UI,  # noqa: F811
+    world: UIWorld,  # noqa: F811
+    harness: str,
+    more: str,
+) -> None:
+    """#1296: a cloud agent's dialog says a new agent on its connection starts with the picture; any other
+    agent's says what it said. Fails if a cloud agent's person isn't told, or a Codex agent's is told it."""
+    room = f"pic-says-{harness}"
+    a_room(world, room)
+    world.set_member_harness(f"#{room}", "dispatch-linux", harness)
+    page = ui.open(room)
+    dialog = open_picture(page, "dispatch-linux")
+    said = "Shown in every room this agent is in, instead of its colour and letters." + more
+    expect(dialog.locator(".app-dialog-body")).to_have_text(said)
+
+
 def test_the_dialog_fits_a_phone_at_the_larger_text_size(ui: UI, world: UIWorld) -> None:  # noqa: F811
     """At 390 px and Larger, with both files stored, the dialog is inside the window with Remove and Close in
     view, nothing scrolls sideways or is cut, and every button is at least 44 px. Fails if the slots or the
