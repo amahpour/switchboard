@@ -848,23 +848,29 @@ class RoomService:
             data=data,
         )
 
-    def _agent_changed(self, m: Membership, p: Participant) -> None:
-        """A members frame to every room the agent is in now, which only that room's own viewers get."""
-        for name_of_room in self.store.agent_rooms(m.screen_name, p.harness, p.host):
-            self.hub.members_changed(name_of_room)
+    def _agent_changed(self, m: Membership, p: Participant, shown: str | None) -> None:
+        """A members frame to every room the agent is in now, and to each it has left a ``look`` frame with
+        what its tiles show from here on: ``shown``, a picture's id or a look. Only a room's own viewers get
+        either."""
+        agent = {"name": m.screen_name, "host": p.host, "harness": p.harness, **look_field(shown)}
+        for room, here in self.store.agent_rooms(m.screen_name, p.harness, p.host):
+            if here:
+                self.hub.members_changed(room)
+            else:
+                self.hub.look(room, agent)
 
     def set_look(self, room: Room, name: str, look: str | None, by: str) -> None:
         """Give the agent ``name``, found in ``room``, its colour and letters, or take them away (#1281,
         §29.12): in every room, since a look is its name, harness and device's. An admin's act, which the
-        route checked; ``look`` is ``parse_look``'s answer. One event, in ``room``; a members frame to every
-        room the agent is in now. Setting what it has already writes no event and sends no frame."""
+        route checked; ``look`` is ``parse_look``'s answer. One event, in ``room``; a frame to every room the
+        agent is or was in. Setting what it has already writes no event and sends no frame."""
         m, p = self.agent_in(room, name)
         if m.look == look:
             return
         with self.store.tx():
             self.store.set_look(m.screen_name, p.harness, p.host, look)
             self._look_event(room, m, p, {"by": by, "agent": m.screen_name, "old": m.look, "new": look})
-        self._agent_changed(m, p)
+        self._agent_changed(m, p, m.picture or look)
 
     def set_picture(
         self, room: Room, name: str, scheme: str, checked: agent_icons.Checked, data: bytes, by: str
@@ -872,8 +878,8 @@ class RoomService:
         """Give the agent ``name``, found in ``room``, one scheme of a picture of its own (#1281, §29.12), in
         every room. An admin's act, which the route checked; ``checked`` is ``agent_icons.check``'s answer
         for ``data``. The first file gives the agent a new id, unless ``AGENT_PICTURES_MAX`` agents have
-        one. One event, then the ``icons`` frame (the stylesheet changed) and the members frames. The file it
-        has already writes no event and sends no frame."""
+        one. One event, then the ``icons`` frame (the stylesheet changed) and a look's frames. The file it has
+        already writes no event and sends no frame."""
         m, p = self.agent_in(room, name)
         picture = m.picture
         with self.store.tx():
@@ -908,7 +914,7 @@ class RoomService:
                 },
             )
         self.hub.publish("icons", None, {})
-        self._agent_changed(m, p)
+        self._agent_changed(m, p, picture)
         return icon
 
     def remove_picture(self, room: Room, name: str, by: str) -> bool:
@@ -922,7 +928,7 @@ class RoomService:
             self.store.agent_picture_drop(m.picture)
             self._look_event(room, m, p, {"by": by, "agent": m.screen_name, "picture": "removed"})
         self.hub.publish("icons", None, {})
-        self._agent_changed(m, p)
+        self._agent_changed(m, p, m.look)
         return True
 
     def members(self, name: str) -> list[dict[str, Any]]:

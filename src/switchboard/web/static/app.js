@@ -4694,7 +4694,7 @@
     const r = f.room ? state.rooms.get(f.room) : null;
     const ins = state.inspect;
     // anything that can change what waits, got done or is live: the home page asks again (#626)
-    if (f.t === 'msg' || f.t === 'room' || f.t === 'members' || f.t === 'review' || f.t === 'rooms') {
+    if (f.t === 'msg' || f.t === 'room' || f.t === 'members' || f.t === 'look' || f.t === 'review' || f.t === 'rooms') {
       scheduleHome(homeFrameMatters(f, r));
     }
     if (f.t === 'msg' && f.msg) {
@@ -4784,6 +4784,9 @@
       // an agent's avatar was set or reset (§29.11): the stylesheet, and the list if Settings shows it
       refreshAgentIcons();
       if (document.getElementById('settings-agent-icons-body')) loadAgentIcons();
+    } else if (f.t === 'look') {
+      // an agent that has left this room has another look (§29.12): its lines here take it
+      if (r && f.agent) applyLooks([], [f.agent]);
     } else if (f.t === 'people') {
       // who is on this switchboard, and who has a page open (#354): the People list
       const owners = showOwners();

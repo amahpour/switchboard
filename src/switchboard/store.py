@@ -726,11 +726,12 @@ MEMBERSHIP_SET_PICTURE = text(
 )
 # every room that agent is or was in: who may be served its picture
 PICTURE_ROOMS = text("SELECT DISTINCT room_id FROM memberships WHERE picture=:picture ORDER BY room_id")
-# the rooms that agent is in now, whose pages hear of a changed look
+# every room that agent is or was in, whose pages hear of a changed look, and whether it is in it now
 AGENT_ROOMS = text(
-    "SELECT r.name FROM memberships m JOIN participants p ON p.id=m.participant_id"
-    " JOIN rooms r ON r.id=m.room_id WHERE m.screen_name=:name AND m.left_at IS NULL"
-    " AND p.harness=:harness AND p.host=:host ORDER BY r.id"
+    "SELECT r.name AS name, MAX(CASE WHEN m.left_at IS NULL THEN 1 ELSE 0 END) AS here"
+    " FROM memberships m JOIN participants p ON p.id=m.participant_id"
+    " JOIN rooms r ON r.id=m.room_id WHERE m.screen_name=:name"
+    " AND p.harness=:harness AND p.host=:host GROUP BY r.id, r.name ORDER BY r.id"
 )
 CLAIMS_ELSEWHERE = text(
     "SELECT c.key, c.membership_id, m.screen_name, c.expires_at, c.note, c.room_id, p.host"
@@ -4673,10 +4674,10 @@ class Store:
                 {"picture": picture, "name": screen_name, "harness": harness, "host": host},
             )
 
-    def agent_rooms(self, screen_name: str, harness: str, host: str) -> list[str]:
-        """The rooms the agent of that name, harness and device is in now."""
+    def agent_rooms(self, screen_name: str, harness: str, host: str) -> list[tuple[str, bool]]:
+        """Every room the agent of that name, harness and device is or was in, and whether it is there now."""
         rows = self.sql.all(AGENT_ROOMS, {"name": screen_name, "harness": harness, "host": host})
-        return [str(r["name"]) for r in rows]
+        return [(str(r["name"]), bool(r["here"])) for r in rows]
 
     def get_membership(self, membership_id: int) -> Membership | None:
         return cast(

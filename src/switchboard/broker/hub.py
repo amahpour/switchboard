@@ -69,10 +69,11 @@ class WsSubscriber(Subscriber):
     """A browser WebSocket. Frames are the §5.5 server->client shapes, plus ``people``: everyone
     on a hosted broker and who has a page open (§44.8), ``pins``: a room's pinned decisions
     (§48), ``icons``: an agent's avatar was set or reset (§29.11; the page fetches its stylesheet),
+    ``look``: an agent that has left the room has another look (§29.12),
     and ``board``: a room's whiteboard changed (§56). ``review`` is the pull-request board, a
     different thing."""
 
-    kinds: frozenset[str] = Subscriber.kinds | {"review", "people", "pins", "icons", "file", "board"}
+    kinds: frozenset[str] = Subscriber.kinds | {"review", "people", "pins", "icons", "look", "file", "board"}
 
     def __init__(self) -> None:
         super().__init__()
@@ -165,6 +166,11 @@ class Hub:
     def pins(self, room: str, pins: list[dict[str, Any]]) -> int:
         """A room's pinned messages after a pin or an unpin (§48); the web UI subscribes to it."""
         return self.publish("pins", room, {"pins": pins})
+
+    def look(self, room: str, agent: dict[str, Any]) -> int:
+        """The look an agent that has left ``room`` has now (§29.12): its lines there still show it, and no
+        members frame of that room names it."""
+        return self.publish("look", room, {"agent": agent})
 
     def unsubscribe_person(self, room: str, person: int) -> None:
         """A person left a private room (§44): their pages stop getting its frames at once."""

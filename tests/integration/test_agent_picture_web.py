@@ -8,8 +8,10 @@ The agents are Codex sessions over HTTPS (``test_agent_look_web``'s helpers), th
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
+from collections.abc import AsyncIterator
 from typing import Any
 
 import httpx
@@ -35,6 +37,8 @@ from test_agent_look_web import (
 )
 from test_agents_http import HOSTED, Codex, make_token
 from test_people import join_as_bob, set_up
+
+from switchboard.broker import agent_icons
 
 pytest_plugins = ("test_people",)  # makes its hosted fixture available to this module
 
@@ -313,13 +317,77 @@ def test_a_refused_file_changes_nothing(
 
 
 def test_a_streamed_body_is_cut_at_the_cap(broker: InProcBroker) -> None:  # noqa: F811
-    """A body with no Content-Length is read only up to the cap. Fails if the cap trusts the header."""
+    """A body with no Content-Length is read only up to the cap, and the rest is never taken. The app is
+    called with no server between, so a chunk is made only when the route asks for one, and they are counted.
+    Fails if the route reads the body whole before it judges it: the answer is the same 413, 4 MB later."""
     join(session(broker))
-    sent = iter([pictures.PNG_SIGNATURE] + [b"\x00" * 65536] * 8)
-    headers = {**broker.write_headers(), "Content-Type": "image/png"}
-    r = broker.web.put(f"{PICTURE}/light", content=sent, headers=headers)
+    made: list[int] = []
+
+    async def body() -> AsyncIterator[bytes]:
+        for _ in range(64):
+            made.append(65536)
+            yield b"\x00" * 65536
+
+    async def send() -> httpx.Response:
+        app = httpx.ASGITransport(app=broker.app)
+        headers = {**broker.write_headers(), "Content-Type": "image/png"}
+        async with httpx.AsyncClient(transport=app, base_url=broker.base, cookies=broker.web.cookies) as c:
+            r = await c.put(f"{PICTURE}/light", content=body(), headers=headers)
+            assert "content-length" not in r.request.headers
+            return r
+
+    assert broker.loop is not None
+    r = asyncio.run_coroutine_threadsafe(send(), broker.loop).result(60)
     assert (r.status_code, r.json()["error"]) == (413, "too_large"), r.text
+    assert sum(made) <= agent_icons.MAX_BYTES + 65536
     assert stored(broker) == [] and held(broker) == set()
+
+
+def test_a_room_the_agent_has_left_hears_of_it_too(broker: InProcBroker) -> None:  # noqa: F811
+    """planner has left #build and is in #docs: each change, of the picture and of the colour and letters
+    under it, sends #docs a members frame and #build a ``look`` frame with what its old lines show from then
+    on, and a repeat sends neither. Fails if a page that sees only #build is told nothing: a removed
+    picture's tiles there would be empty, since the stylesheet has lost the rule."""
+    agent = session(broker)
+    join(agent)
+    say(agent, "done here")
+    join(agent, room="#docs")
+    assert agent.call("leave", THREAD_A, room="#build")["ok"]
+    docs = "/api/rooms/docs/members/planner/picture"
+    looks: list[tuple[str | None, Any]] = []
+
+    def spy() -> None:
+        real = broker.state.hub.publish
+
+        def record(kind: str, room: str | None, data: dict[str, Any]) -> int:
+            if kind == "look":
+                looks.append((room, data["agent"]))
+            return real(kind, room, data)
+
+        broker.state.hub.publish = record
+
+    broker.on_loop(spy)
+    frames = frames_sent(broker)
+    who = {"name": "planner", "host": "laptop", "harness": "codex"}
+
+    def told(look: dict[str, str] | None) -> None:
+        assert frames == ["#docs"]
+        assert looks == [("#build", who if look is None else {**who, "look": look})]
+        frames.clear()
+        looks.clear()
+
+    assert upload(broker, path=docs).status_code == 200
+    pid = picture_of(broker, room="docs")
+    assert pid
+    told({"picture": pid})
+    assert upload(broker, path=docs).status_code == 200  # the same file again
+    assert frames == [] and looks == []
+    assert put(broker, TEAL, "/api/rooms/docs/members/planner/look").status_code == 200
+    told({"picture": pid})  # the picture still covers it
+    assert remove(broker, docs).status_code == 200
+    told(TEAL)
+    line = broker.web.get("/api/rooms/build/messages").json()["messages"]
+    assert next(x for x in line if x["text"] == "done here")["look"] == TEAL  # as a reload shows it
 
 
 def test_who_and_what_else_is_refused_changes_nothing(broker: InProcBroker) -> None:  # noqa: F811

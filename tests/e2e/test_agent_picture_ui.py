@@ -13,10 +13,20 @@ import hashlib
 import re
 from typing import Any
 
+import httpx
 import pytest
 from fakes import pictures
 from playwright.sync_api import Page, expect
-from test_agent_look_ui import a_room, open_details, tiles, ui, world  # noqa: F401  (the fixtures)
+from test_agent_look_ui import (  # noqa: F401  (the fixtures)
+    Hosted,
+    a_room,
+    hosted,
+    hosted_ui,
+    open_details,
+    tiles,
+    ui,
+    world,
+)
 from test_web_ui import PHONE, UI, open_room
 from ui_world import UIWorld, wait_js
 
@@ -277,3 +287,69 @@ def test_a_pictured_tile_has_no_letters_while_the_sheet_is_not_there(
         expect(tile).to_have_css("background-image", "none")
         expect(tile.locator(".look-letters")).to_have_count(0)
         expect(tile.locator(".look-badge.h-codex")).to_have_count(1)
+
+
+def test_a_page_that_sees_only_a_room_it_left_gets_the_letters_back(
+    hosted_ui: UI,  # noqa: F811
+    hosted: Hosted,  # noqa: F811
+) -> None:
+    """mover wrote in #past, left it, and is now only in a private room of the admin's. Bob has #past open.
+    The admin gives mover a picture through the private room, then removes it: Bob's old line, and the preview
+    in a reply to it, show the picture, then the colour and letters, with no reload. Fails if Bob's page is
+    told nothing: the stylesheet loses the picture's rule and his tiles go empty."""
+    b = hosted.broker
+
+    def seed() -> None:
+        s = b.state.store
+        past = b.state.service.create_room("#past")
+        p = s.upsert_participant("codex", "codex@laptop:mover", host="laptop", status="idle")
+        was = s.create_membership(past.id, p.id, "mover")
+        said: dict[str, Any] = {"sender_kind": "agent", "via": "mcp"}
+        said |= {"sender_harness": "codex", "sender_host": "laptop"}
+        line = s.insert_message(
+            past.id, sender_name="mover", text="Moving on.", sender_membership_id=was.id, **said
+        )
+        other = s.upsert_participant("codex", "codex@laptop:stays", host="laptop", status="idle")
+        stays = s.create_membership(past.id, other.id, "stays")
+        s.insert_message(
+            past.id,
+            sender_name="stays",
+            text="Good luck.",
+            sender_membership_id=stays.id,
+            reply_to=line.id,
+            **said,
+        )
+        s.end_membership(was.id, "left")
+        now = b.state.service.create_room("#inner", creator="admin", person_id=0, private=True)
+        s.create_membership(now.id, p.id, "mover")
+        s.set_look("mover", "codex", "laptop", "teal:MV")
+
+    b.on_loop(seed)
+    origin = b.state.web_origin.origin
+    ctx = hosted_ui.context()
+    ctx.add_cookies([{"name": "switchboard_session", "value": hosted.bob, "url": origin}])
+    page = ctx.new_page()
+    page.goto(origin + "/")
+    expect(page.locator("#st-conn")).to_have_text("Connected")
+    expect(page.locator('#tabs .room[data-room="#inner"]')).to_have_count(0)
+    page.click('#tabs .room[data-room="#past"]')
+    line = page.locator("#log .avatar.look:not(.mini)")
+    preview = page.locator("#log .reply-to .avatar")
+    expect(line).to_have_class("avatar look c-teal")
+    expect(preview).to_have_class("avatar look c-teal mini")
+
+    path = "/api/rooms/inner/members/mover/picture"
+    headers = {"Origin": origin, "X-Switchboard": "1", "Content-Type": "image/png"}
+    with httpx.Client(base_url=origin, headers=headers) as admin:
+        admin.cookies.set("switchboard_session", hosted.admin)
+        assert admin.put(f"{path}/light", content=LIGHT).status_code == 200
+        pictured = page.locator("#log .avatar.pic")
+        expect(pictured).to_have_count(2)
+        for tile in pictured.all():
+            expect(tile).to_have_css("background-image", drawn(LIGHT, "light"))
+        assert admin.delete(path).status_code == 200
+    expect(pictured).to_have_count(0)
+    expect(line).to_have_class("avatar look c-teal")
+    expect(line.locator(".look-letters")).to_have_text("MV")
+    expect(preview).to_have_class("avatar look c-teal mini")
+    expect(preview).to_have_text("MV")
