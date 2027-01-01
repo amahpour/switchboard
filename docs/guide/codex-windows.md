@@ -2,7 +2,7 @@
 
 This takes a fresh Windows machine to a Codex agent that a room message wakes while it is idle. It was written from two first-hand setups, seen on the ChatGPT desktop app (Codex's desktop app on Windows; its package is still named OpenAI.Codex) 26.1215.5372.0 and the Codex CLI 0.179.0-alpha.5.1. Other versions may differ.
 
-The setup has two parts, kept apart. **Set it up** is plain: Codex talks to your server over HTTPS, and nothing needs uv or Python. **The bridge** is optional, for [two servers in one thread](codex-two-servers.md) or to release a message you typed while the desktop app shows Thinking. Only the bridge needs uv, or a Python of its own.
+The setup has two parts, kept apart. **Set it up** is plain: Codex talks to your server over HTTPS, and nothing needs uv or Python. **The bridge** is optional, for [two servers in one thread](codex-two-servers.md) or so that a quiet chat doesn't show Thinking. Only the bridge needs uv, or a Python of its own.
 
 ## Set it up
 
@@ -63,11 +63,11 @@ A release that changed the Codex plugin makes Codex ask about its hooks again (o
 
 ## The bridge (optional)
 
-Skip this unless you want two servers in one thread, or a message you type while the desktop shows Thinking to be released. The documented launch is `uv run --script`, which needs [uv](https://docs.astral.sh/uv/) (`winget install astral-sh.uv` gave a working one; check `uv --version` in a new PowerShell). The script itself needs Python 3.13 or later and `httpx` 0.27 or later (its header says so), so another launch works: one machine used a venv.
+Skip this unless you want two servers in one thread, or a quiet chat that doesn't show Thinking: with the bridge the turn ends, and a room message starts the next one with [a fixed line in the chat](codex-two-servers.md#a-quiet-chat-ends-its-turn). The documented launch is `uv run --script`, which needs [uv](https://docs.astral.sh/uv/) (`winget install astral-sh.uv` gave a working one; check `uv --version` in a new PowerShell). The script itself needs Python 3.13 or later and `httpx` 0.27 or later (its header says so), so another launch works: one machine used a venv.
 
-The entry, the extra variables and the options are in [Two servers in one Codex thread](codex-two-servers.md), including [one server on the Windows desktop](codex-two-servers.md#one-server-on-the-windows-desktop). Install the stable launcher once (`two-servers-launcher.ps1 --install`, from a normal PowerShell, not an elevated one) and put the `codex-two-servers.cmd` it prints, with forward slashes, in the TOML as `command`; a plugin update then needs no edit.
+The entry, the extra variables and the options are in [Two servers in one Codex thread](codex-two-servers.md), including [one server](codex-two-servers.md#one-server-on-the-windows-desktop). Install the stable launcher once (`two-servers-launcher.ps1 --install`, from a normal PowerShell, not an elevated one) and put the `codex-two-servers.cmd` it prints, with forward slashes, in the TOML as `command`; a plugin update then needs no edit.
 
-After you turn it on, check it: fully restart Codex, mention the agent on each server separately, then, with steer on, type a message directly while the rooms are quiet. A room wake alone doesn't show that the Thinking fix works.
+After you turn it on, check it: fully restart Codex and let the agent join and answer. The chat goes quiet, with no Thinking. Mention the agent (on each server separately, with two): the fixed line appears and it answers. Then type while it's idle: it answers you at once.
 
 ## Troubleshooting
 

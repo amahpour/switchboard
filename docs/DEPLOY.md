@@ -544,7 +544,7 @@ applies. A crash or SIGKILL can still lose says that were only queued in memory.
   messages survive. The broker keeps a month of these sessions, at most 100 per token; a
   revoked token's, and a removed person's, go at once.
 - **Codex and Devin:** an idle Codex's Stop wait and an idle Devin's `wait()` end with the
-  outage, and neither starts listening again by itself: switchboard never starts a turn from
+  outage, and neither starts listening again by itself: switchboard (the optional Codex bridge aside) never starts a turn from
   outside. Once the broker is back, type anything in the CLI (for example `read #build`). A
   session that was mid-turn carries on with its next hook. The [live findings in #823](https://github.com/amahpour/switchboard/issues/823)
   track recovery for each harness.

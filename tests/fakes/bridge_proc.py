@@ -23,11 +23,12 @@ READ_S = 60.0  # a ceiling for a loaded runner, not a wait: reads return when th
 
 
 class Bridge:
-    def __init__(self, env: dict[str, str], log: Path) -> None:
+    def __init__(self, env: dict[str, str], log: Path, parent: tuple[str, ...] = ()) -> None:
+        """``parent`` is the command that runs the bridge as its child, such as a stand-in Codex's."""
         self.log = log
         self.errfile = log.open("wb")
         self.proc = subprocess.Popen(
-            [sys.executable, str(BRIDGE)],
+            [*parent, sys.executable, str(BRIDGE)],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=self.errfile,

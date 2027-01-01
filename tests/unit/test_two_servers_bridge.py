@@ -580,3 +580,286 @@ def test_the_read_bounds_come_from_the_open_handle(
     seen: dict[Path, tuple[int, int]] = {}
     assert not ts.desktop_steered((tmp_path,), sid, start + dt.timedelta(seconds=1), seen)
     assert seen[log][0] == len(junk) + len(line.encode())
+
+
+# ------------------------------------------------------------------ the wait after a quiet Stop (#1186)
+THREAD = "00000000-0000-4000-8000-0000000000a1"
+QUIET = {"session_id": THREAD, "wait_s": "86390"}
+
+
+def test_process_of_gives_this_processes_parent_and_program() -> None:
+    """The walk up to Codex needs each process's parent and program, from /proc, libproc and Windows' own
+    calls. Fails if a platform's branch gives the wrong parent or no program: Codex would not be found, or
+    another program would be run in its place. Runs in the suite on Linux and macOS, and in CI's Windows
+    job."""
+    got = ts.process_of(os.getpid())
+    assert got is not None
+    parent, program = got
+    assert parent == os.getppid()
+    assert program.is_absolute() and program.name.lower().startswith("python"), program
+
+
+@pytest.mark.parametrize(
+    ("chain", "found"),
+    [
+        (["/usr/bin/uv", "/opt/codex/codex", "/bin/zsh"], "/opt/codex/codex"),
+        (["/opt/codex/Codex.exe"], "/opt/codex/Codex.exe"),
+        (["/opt/near/codex", "/opt/far/codex"], "/opt/near/codex"),
+        (["/usr/bin/codex-helper", "/bin/sh"], None),
+        (["codex"], None),
+    ],
+)
+def test_codex_is_the_nearest_ancestor_of_that_name(
+    monkeypatch: pytest.MonkeyPatch, chain: list[str], found: str | None
+) -> None:
+    """Only a process above the bridge whose program is ``codex`` or ``codex.exe``, the nearest one, and only
+    by a full path. Fails if a name like it, a farther one or a bare name is run."""
+    tree = {100 + i: (101 + i, Path(exe)) for i, exe in enumerate(chain)}
+    tree[os.getpid()] = (100, Path("/usr/bin/python3"))
+    tree[100 + len(chain)] = (1, Path("/sbin/init"))
+    monkeypatch.setattr(ts, "process_of", tree.get)
+    monkeypatch.setattr(ts.Path, "is_absolute", lambda p: p.as_posix().startswith("/"))  # on Windows too
+    assert ts.find_codex() == (None if found is None else Path(found))
+
+
+class Held:
+    """A bridge with a Codex, over one server that holds every Stop until ``news`` and a ``codex queue``
+    that takes the line only when ``taken``. Every wait is for an event."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, answer: bool = True) -> None:
+        self.br = one_server(["say"])
+        self.br.codex = Path("/opt/codex/codex")
+        self.news, self.asked, self.queueing, self.taken = (asyncio.Event() for _ in range(4))
+        self.queued: list[str] = []
+        self.events: list[str] = []
+        self.answer = answer
+        monkeypatch.setattr(ts, "GRACE_S", 0.01)
+        monkeypatch.setattr(self.br, "_hook_call", self.hook_call)
+        monkeypatch.setattr(ts, "queue_line", self.queue_line)
+
+    async def hook_call(self, up: Any, fields: Any, meta: Any, read_s: float) -> str:
+        self.events.append(fields["event"])
+        if fields["event"] != "Stop":
+            return "{}"
+        self.asked.set()
+        await self.news.wait()
+        return NEWS
+
+    async def queue_line(self, codex: Path, sid: str, line: str) -> bool:
+        self.queued.append(line)
+        self.queueing.set()
+        await self.taken.wait()
+        return self.answer
+
+    async def stop(self) -> str:
+        return await self.br.stop({"event": "Stop", **QUIET}, {})
+
+    async def prompt(self) -> None:
+        await self.br.hook({"event": "UserPromptSubmit", "session_id": THREAD}, {})
+
+
+async def steps() -> None:
+    """Every step the other tasks can take on their own."""
+    for _ in range(100):
+        await asyncio.sleep(0)
+
+
+def test_a_new_prompt_ends_the_wait_before_the_server_hears_of_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """UserPromptSubmit has cancelled the thread's wait, and its rounds, by the time the server is told of the
+    prompt. Fails if the wait goes on: it would queue a line into a chat whose person is at work."""
+
+    async def run() -> None:
+        held = Held(monkeypatch)
+        assert await held.stop() == "{}"
+        wait = held.br.waiting[THREAD]
+        forwarded = held.hook_call
+
+        async def check(up: Any, fields: Any, meta: Any, read_s: float) -> str:
+            if fields["event"] == "UserPromptSubmit":
+                assert wait.done() and not held.br.waiting
+            return await forwarded(up, fields, meta, read_s)
+
+        monkeypatch.setattr(held.br, "_hook_call", check)
+        await held.prompt()
+        assert held.events[-1] == "UserPromptSubmit" and held.queued == []
+
+    asyncio.run(run())
+
+
+def test_a_prompt_before_the_stop_has_answered_leaves_no_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A prompt in the second a Stop looks for a message ends that Stop's rounds, before the server is told of
+    it, and the Stop answers ``{}`` with no wait behind it. Fails if only a wait that has begun is ended: this
+    one would begin after the prompt, and queue a line into the person's turn."""
+
+    async def run() -> None:
+        held = Held(monkeypatch)
+        monkeypatch.setattr(ts, "GRACE_S", 3600.0)
+        stop = asyncio.create_task(held.stop())
+        await held.asked.wait()
+        rounds = held.br.looking[THREAD].rounds
+        forwarded = held.hook_call
+
+        async def check(up: Any, fields: Any, meta: Any, read_s: float) -> str:
+            assert rounds is not None and rounds.cancelled()
+            return await forwarded(up, fields, meta, read_s)
+
+        monkeypatch.setattr(held.br, "_hook_call", check)
+        await held.prompt()
+        await steps()
+        assert stop.done() and stop.result() == "{}"
+        assert held.events == ["Stop", "UserPromptSubmit"]
+        assert not held.br.waiting and not held.br.looking and held.queued == []
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("took", [True, False])
+def test_a_prompt_while_a_stop_waits_for_a_line_leaves_no_wait(
+    monkeypatch: pytest.MonkeyPatch, took: bool
+) -> None:
+    """A Stop lets the line on its way finish before it asks a server. A prompt in that time means its turn is
+    not the newest, so it answers ``{}`` and asks nothing. Fails if it begins a wait after the prompt, or if
+    it is held open then because that line failed."""
+
+    async def run() -> None:
+        held = Held(monkeypatch, answer=took)
+        assert await held.stop() == "{}"
+        held.news.set()
+        await held.queueing.wait()
+        held.news.clear()
+        stop = asyncio.create_task(held.stop())
+        await steps()
+        await held.prompt()
+        held.taken.set()
+        await steps()
+        assert stop.done() and stop.result() == "{}"
+        assert held.events == ["Stop", "UserPromptSubmit"]
+        assert not held.br.waiting and not held.br.looking and len(held.queued) == 1
+
+    asyncio.run(run())
+
+
+def test_a_prompt_does_not_drop_a_message_a_stop_has_found(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One server has handed its message over and the other's request is still open when a prompt comes: the
+    Stop answers with the message. Fails if the prompt ends the rounds then, since the server may count a
+    message it has answered with as delivered, and nobody would see it."""
+
+    async def run() -> None:
+        held = Held(monkeypatch)
+        held.br.second = ts.Upstream("second", "http://127.0.0.1:2/mcp", "t2", "two")
+        late = asyncio.Event()
+
+        async def hook_call(up: Any, fields: Any, meta: Any, read_s: float) -> str:
+            if fields["event"] == "Stop" and up is held.br.second:
+                held.asked.set()
+                await late.wait()
+            return NEWS if fields["event"] == "Stop" and up is held.br.primary else "{}"
+
+        monkeypatch.setattr(held.br, "_hook_call", hook_call)
+        stop = asyncio.create_task(held.stop())
+        await held.asked.wait()
+        await held.br.looking[THREAD].woke.wait()
+        await held.prompt()
+        late.set()
+        assert json.loads(await stop)["reason"] == "[switchboard server: one]\nnews"
+        assert not held.br.waiting and not held.br.looking and held.queued == []
+
+    asyncio.run(run())
+
+
+def test_a_thread_never_has_two_lines_on_the_way(monkeypatch: pytest.MonkeyPatch) -> None:
+    """While ``codex queue`` is taking a thread's line, a prompt goes straight on and leaves it to finish, and
+    the next Stop waits for it before it asks any server. Fails if the prompt kills it (the line may or may
+    not be stored) or the Stop starts a second wait that could queue a second line beside it."""
+
+    async def run() -> None:
+        held = Held(monkeypatch)
+        assert await held.stop() == "{}"
+        held.news.set()
+        await held.queueing.wait()
+        first = held.br.waiting[THREAD]
+        await held.prompt()
+        assert not first.done(), "a line on its way was cut off"
+        held.news.clear()
+        held.asked.clear()
+        second = asyncio.create_task(held.stop())
+        await steps()
+        assert not held.asked.is_set() and not second.done()
+        held.taken.set()
+        assert await second == "{}"
+        assert first.done() and len(held.queued) == 1
+        await held.br.end_wait(THREAD)
+
+    asyncio.run(run())
+
+
+def test_two_stops_at_once_leave_one_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two Stops of one thread that overlap leave one wait, so one message queues one line. Fails if the first
+    one's rounds go on untracked and each queues its own."""
+
+    async def run() -> None:
+        held = Held(monkeypatch)
+        held.taken.set()
+        assert await asyncio.gather(held.stop(), held.stop()) == ["{}", "{}"]
+        held.news.set()
+        await asyncio.wait([held.br.waiting[THREAD]])
+        assert len(held.queued) == 1 and not held.br.waiting
+
+    asyncio.run(run())
+
+
+def test_a_wait_that_fails_says_so_and_holds_the_next_stop(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An exception in the background wait is said on stderr, by its type only, and the next Stop is held
+    open. Fails if it vanishes in the task: every later message would be found by nothing, with no sign."""
+
+    async def run() -> None:
+        held = Held(monkeypatch)
+
+        async def broken(*args: Any) -> bool:
+            raise RuntimeError("upstream words and a path")
+
+        monkeypatch.setattr(ts, "queue_line", broken)
+        assert await held.stop() == "{}"
+        wait = held.br.waiting[THREAD]
+        held.news.set()
+        await asyncio.wait([wait])
+        assert wait.exception() is None and held.br.codex is None
+        assert json.loads(await held.stop())["reason"] == "[switchboard server: one]\nnews"
+
+    asyncio.run(run())
+    err = capsys.readouterr().err
+    assert "RuntimeError" in err and "holding Stop open" in err and "upstream words" not in err
+
+
+QUEUE = """
+import json, os, sys
+window = 0
+if sys.platform == "win32":
+    import ctypes
+    window = ctypes.windll.kernel32.GetConsoleWindow()
+ours = sorted(k for k in os.environ if k.upper().startswith("SWITCHBOARD_"))
+with open("ran.json", "w") as f:
+    json.dump({"argv": sys.argv, "ours": ours, "window": window}, f)
+sys.exit(3 if sys.argv[-1] == "refuse" else 0)
+"""
+
+
+def test_queue_line_runs_one_command_and_says_whether_it_took_the_line(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """``queue_line`` as a real process, on Windows too: these five arguments, nothing named ``SWITCHBOARD_``
+    and, on Windows, no console window (the desktop app has none to share, so one would pop up at each
+    message). Python stands in for Codex: it runs the script named ``queue`` in the home. Fails if a token
+    reaches the child, or a refusal counts as a line on its way."""
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(tmp_path))
+    monkeypatch.setenv("SWITCHBOARD_AGENT_TOKEN", "a-token")
+    (tmp_path / "queue").write_text(QUEUE)
+    python = Path(sys.executable)
+    assert asyncio.run(ts.queue_line(python, THREAD, "two words")) is True
+    ran = json.loads((tmp_path / "ran.json").read_text())
+    assert ran == {"argv": ["queue", "--thread", THREAD, "--message", "two words"], "ours": [], "window": 0}
+    assert asyncio.run(ts.queue_line(python, THREAD, "refuse")) is False
+    assert asyncio.run(ts.queue_line(tmp_path / "gone", THREAD, "two words")) is False
