@@ -713,12 +713,16 @@ def test_a_prompt_before_the_stop_has_answered_leaves_no_wait(monkeypatch: pytes
     asyncio.run(run())
 
 
-def test_a_prompt_while_a_stop_waits_for_a_line_leaves_no_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("took", [True, False])
+def test_a_prompt_while_a_stop_waits_for_a_line_leaves_no_wait(
+    monkeypatch: pytest.MonkeyPatch, took: bool
+) -> None:
     """A Stop lets the line on its way finish before it asks a server. A prompt in that time means its turn is
-    not the newest, so it answers ``{}`` and asks nothing. Fails if it begins a wait after the prompt."""
+    not the newest, so it answers ``{}`` and asks nothing. Fails if it begins a wait after the prompt, or if
+    it is held open then because that line failed."""
 
     async def run() -> None:
-        held = Held(monkeypatch)
+        held = Held(monkeypatch, answer=took)
         assert await held.stop() == "{}"
         held.news.set()
         await held.queueing.wait()
@@ -727,7 +731,8 @@ def test_a_prompt_while_a_stop_waits_for_a_line_leaves_no_wait(monkeypatch: pyte
         await steps()
         await held.prompt()
         held.taken.set()
-        assert await stop == "{}"
+        await steps()
+        assert stop.done() and stop.result() == "{}"
         assert held.events == ["Stop", "UserPromptSubmit"]
         assert not held.br.waiting and not held.br.looking and len(held.queued) == 1
 

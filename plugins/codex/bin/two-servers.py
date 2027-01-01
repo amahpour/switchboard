@@ -591,6 +591,8 @@ class Bridge:
     closing: bool = False
     # (server, thread) -> whether that server held the thread's last Stop: it is in a room there
     held: dict[tuple[str, str], bool] = field(default_factory=dict)
+    # (server, thread) -> the thread's newest UserPromptSubmit, while that server hasn't answered it
+    untold: dict[tuple[str, str], dict[str, Any]] = field(default_factory=dict)
     codex: Path | None = None  # the Codex to wake with a queued line; None holds a quiet Stop open instead
     # thread -> its one wait after a quiet Stop; and the threads whose line ``codex queue`` is taking now
     waiting: dict[str, asyncio.Task[None]] = field(default_factory=dict)
@@ -743,6 +745,7 @@ class Bridge:
         meta = meta_of(params.get("_meta"))
         if meta:
             body["_meta"] = meta
+        await self.tell_prompt(up, str(meta.get("threadId")), meta)
         result = await up.request("tools/call", body, TOOL_READ_S)
         if real == "join" and said_ok(result):
             self.held[(up.name, str(meta.get("threadId")))] = True  # until a Stop says otherwise
@@ -782,11 +785,27 @@ class Bridge:
     async def _hook_call(
         self, up: Upstream, fields: dict[str, Any], meta: dict[str, Any], read_s: float
     ) -> str | None:
+        key = (up.name, str(fields.get("session_id")))
+        prompt = fields.get("event") == "UserPromptSubmit"
+        if prompt:
+            self.untold[key] = fields
+        else:
+            await self.tell_prompt(up, key[1], meta)
         body: dict[str, Any] = {"name": HOOK, "arguments": self.hook_args(fields, up)}
         if meta:
             body["_meta"] = meta
         result = await up.request("tools/call", body, read_s)
+        if prompt and self.untold.get(key) is fields:
+            del self.untold[key]
         return text_of(result)
+
+    async def tell_prompt(self, up: Upstream, sid: str, meta: dict[str, Any]) -> None:
+        """Send a server the thread's prompt it did not answer, before anything else of that thread reaches it.
+        The prompt is what makes it take back a message this bridge dropped for a queued line; any other call
+        or hook would count that message as read. Fails as the request does, and then nothing else is sent."""
+        fields = self.untold.get((up.name, sid))
+        if fields is not None:
+            await self._hook_call(up, fields, meta, CONTEXT_S)
 
     async def status(self, event: str, fields: dict[str, Any], meta: dict[str, Any]) -> str:
         read_s = (
@@ -821,10 +840,10 @@ class Bridge:
         look = Look()
         try:
             await self.end_wait(sid, look)
-            if self.codex is None or not THREAD_ID.fullmatch(sid):
-                return blocked(await self.rounds(fields, meta, held=True))
             if self.looking.get(sid) is not look:
                 return "{}"
+            if self.codex is None or not THREAD_ID.fullmatch(sid):
+                return blocked(await self.rounds(fields, meta, held=True))
             rounds = asyncio.create_task(self.rounds(fields, meta, look.woke, look.woken, held=False))
             look.rounds = rounds
             flag = asyncio.create_task(look.woke.wait())
@@ -887,7 +906,8 @@ class Bridge:
     ) -> None:
         """The wait after a quiet Stop: once the rounds find a message, drop its text and queue the fixed
         line, one for the whole idle stretch. A failure is said on stderr, and from the next Stop on the
-        bridge holds Stop open, which needs no ``codex queue``."""
+        bridge holds Stop open, which needs no ``codex queue``. This thread has no Stop open then, so nothing
+        listens for it until its person types (§49.19)."""
         try:
             if not await rounds:
                 return

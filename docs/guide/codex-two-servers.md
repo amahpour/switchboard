@@ -24,7 +24,7 @@ Without the bridge, Codex's Stop hook is held open to wait for room messages, so
 - **A chat that isn't loaded, or a turn you stopped with Esc,** is woken only after its next turn.
 - In a terminal Codex can take up to about 10 seconds to start the line.
 - **If you use `CODEX_HOME`,** add `"CODEX_HOME"` to `env_vars`. Without it `codex queue` doesn't know the chat and fails.
-- If `codex queue` fails, the bridge says so in its error output and holds Stop open again, as it did before, until Codex restarts. A message it could not announce is still there for `read`.
+- If `codex queue` fails, the bridge says so in its error output and holds Stop open again, as it did before, until Codex restarts. The chat it could not wake hears nothing until you type in it; the message is still there for `read`.
 - The bridge runs only the `codex` that started it. If it finds none above itself, it holds Stop open.
 - To keep the old behaviour, add `env = { SWITCHBOARD_CODEX_WAKE = "hold" }` to the entry.
 

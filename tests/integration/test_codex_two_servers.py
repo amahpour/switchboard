@@ -7,6 +7,8 @@ was sent (``tests/fakes/mcp_recorder.py``). The bug each test would catch is in 
 
 from __future__ import annotations
 
+import asyncio
+import importlib.util
 import json
 import os
 import shutil
@@ -18,13 +20,20 @@ from typing import Any
 import pytest
 import tmp_homes
 from conftest import InProcBroker, child_env, make_tmp_home
-from fakes.bridge_proc import Bridge
+from fakes.bridge_proc import BRIDGE, Bridge
 from fakes.mcp_recorder import RAW_MARKER, Recorder
 from test_agents_http import THREAD_A, THREAD_B, make_token
 from test_agents_http_wake import parked, until
 
 TOK1, TOK2 = "yk_tok_one_aaaaaaaaaaaaaaaaaaaa", "yk_tok_two_bbbbbbbbbbbbbbbbbbbb"
 HOME, HOSTED = "home server", "hosted one"
+
+# the bridge as a module, for the one test that has to drop a request of its own
+spec = importlib.util.spec_from_file_location("two_servers_in_process", BRIDGE)
+assert spec is not None and spec.loader is not None
+ts: Any = importlib.util.module_from_spec(spec)
+sys.modules["two_servers_in_process"] = ts
+spec.loader.exec_module(ts)
 
 
 @pytest.fixture
@@ -816,6 +825,58 @@ def test_a_thread_in_no_room_waits_for_nothing(codex: StandInCodex, under: Any) 
         assert stop(br) == "{}"
         assert [len(r.calls("hook")) for r in (r1, r2)] == [2, 2]
         assert codex.calls() == []
+
+
+@pytest.mark.parametrize("first", ["read", "another tool's hook"])
+def test_a_message_survives_a_server_that_missed_the_wakes_prompt(
+    one: InProcBroker, monkeypatch: pytest.MonkeyPatch, first: str
+) -> None:
+    """The server handed its message over, the line was queued, and the woken turn's UserPromptSubmit did not
+    reach the server; what the turn does first does. The agent still gets the message, from ``read`` or as
+    that hook's context, because the bridge sends the prompt again before it. Fails without that: the server
+    counts the message as read by the first call it hears, and ``read`` says there is nothing new. The bridge
+    runs in this process, so that one request can be dropped; the server is real."""
+    meta = {"threadId": THREAD_A}
+    up = ts.Upstream("primary", f"{one.base}/mcp", make_token(one), HOME)
+    br = ts.Bridge(up)
+    br.codex = Path("/opt/codex/codex")
+    sent, dropped = up.request, []
+
+    async def request(method: str, params: dict[str, Any], read_s: float) -> dict[str, Any]:
+        if params.get("arguments", {}).get("event") == "UserPromptSubmit" and not dropped:
+            dropped.append(params)
+            raise ts.Unavailable("away")
+        return await sent(method, params, read_s)
+
+    async def tool(name: str, **args: Any) -> str:
+        return str(ts.text_of(await br.tools_call({"name": name, "arguments": args, "_meta": meta})))
+
+    async def hook(event: str, **args: Any) -> str:
+        return str(ts.text_of(await br.hook({"event": event, "session_id": THREAD_A, **args}, meta)))
+
+    async def run() -> str:
+        queued = asyncio.Event()
+
+        async def queue_line(codex: Path, sid: str, line: str) -> bool:
+            queued.set()
+            return True
+
+        monkeypatch.setattr(ts, "queue_line", queue_line)
+        await tool("join", room="#reviews", screen_name="codex-1")
+        await tool("read", room="#reviews")
+        await hook("Stop", wait_s="86390", turn_id="t1")
+        await asyncio.to_thread(say, one, "the-news")
+        await asyncio.wait_for(queued.wait(), 30)
+        monkeypatch.setattr(up, "request", request)
+        text = await hook("UserPromptSubmit", turn_id="t2")
+        if first != "read":
+            text += await hook("PostToolUse", turn_id="t2", tool_name="Bash", tool_use_id="b-1")
+        text += await tool("read", room="#reviews")
+        await br.close()
+        return text
+
+    text = asyncio.run(run())
+    assert len(dropped) == 1 and "the-news" in text, text
 
 
 @linux_only
