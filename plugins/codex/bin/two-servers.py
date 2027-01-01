@@ -795,8 +795,11 @@ class Bridge:
         if meta:
             body["_meta"] = meta
         result = await up.request("tools/call", body, read_s)
-        if prompt and self.untold.get(key) is fields:
-            del self.untold[key]
+        if prompt:
+            if result.get("isError"):  # the MCP layer failing (a broker about to restart): it took nothing
+                raise Unavailable(GENERIC_ERR.format(label=up.label))
+            if self.untold.get(key) is fields:
+                del self.untold[key]
         return text_of(result)
 
     async def tell_prompt(self, up: Upstream, sid: str, meta: dict[str, Any]) -> None:

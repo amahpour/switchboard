@@ -827,15 +827,17 @@ def test_a_thread_in_no_room_waits_for_nothing(codex: StandInCodex, under: Any) 
         assert codex.calls() == []
 
 
+@pytest.mark.parametrize("missed", ["no answer", "a tool error"])
 @pytest.mark.parametrize("first", ["read", "another tool's hook"])
 def test_a_message_survives_a_server_that_missed_the_wakes_prompt(
-    one: InProcBroker, monkeypatch: pytest.MonkeyPatch, first: str
+    one: InProcBroker, monkeypatch: pytest.MonkeyPatch, first: str, missed: str
 ) -> None:
     """The server handed its message over, the line was queued, and the woken turn's UserPromptSubmit did not
-    reach the server; what the turn does first does. The agent still gets the message, from ``read`` or as
-    that hook's context, because the bridge sends the prompt again before it. Fails without that: the server
-    counts the message as read by the first call it hears, and ``read`` says there is nothing new. The bridge
-    runs in this process, so that one request can be dropped; the server is real."""
+    reach the server, or got a tool error from one about to restart; what the turn does first does. The agent
+    still gets the message, from ``read`` or as that hook's context, because the bridge sends the prompt again
+    before it. Fails without that: the server counts the message as read by the first call it hears, and
+    ``read`` says there is nothing new. The bridge runs in this process, so that one request can be dropped;
+    the server is real."""
     meta = {"threadId": THREAD_A}
     up = ts.Upstream("primary", f"{one.base}/mcp", make_token(one), HOME)
     br = ts.Bridge(up)
@@ -845,6 +847,8 @@ def test_a_message_survives_a_server_that_missed_the_wakes_prompt(
     async def request(method: str, params: dict[str, Any], read_s: float) -> dict[str, Any]:
         if params.get("arguments", {}).get("event") == "UserPromptSubmit" and not dropped:
             dropped.append(params)
+            if missed == "a tool error":
+                return {"isError": True, "content": [{"type": "text", "text": "restarting"}]}
             raise ts.Unavailable("away")
         return await sent(method, params, read_s)
 
