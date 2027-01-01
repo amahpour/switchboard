@@ -745,3 +745,35 @@ def test_a_wait_that_fails_says_so_and_holds_the_next_stop(
     asyncio.run(run())
     err = capsys.readouterr().err
     assert "RuntimeError" in err and "holding Stop open" in err and "upstream words" not in err
+
+
+QUEUE = """
+import json, os, sys
+window = 0
+if sys.platform == "win32":
+    import ctypes
+    window = ctypes.windll.kernel32.GetConsoleWindow()
+ours = sorted(k for k in os.environ if k.upper().startswith("SWITCHBOARD_"))
+with open("ran.json", "w") as f:
+    json.dump({"argv": sys.argv, "ours": ours, "window": window}, f)
+sys.exit(3 if sys.argv[-1] == "refuse" else 0)
+"""
+
+
+def test_queue_line_runs_one_command_and_says_whether_it_took_the_line(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """``queue_line`` as a real process, on Windows too: these five arguments, nothing named ``SWITCHBOARD_``
+    and, on Windows, no console window (the desktop app has none to share, so one would pop up at each
+    message). Python stands in for Codex: it runs the script named ``queue`` in the home. Fails if a token
+    reaches the child, or a refusal counts as a line on its way."""
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(tmp_path))
+    monkeypatch.setenv("SWITCHBOARD_AGENT_TOKEN", "a-token")
+    (tmp_path / "queue").write_text(QUEUE)
+    python = Path(sys.executable)
+    assert asyncio.run(ts.queue_line(python, THREAD, "two words")) is True
+    ran = json.loads((tmp_path / "ran.json").read_text())
+    assert ran == {"argv": ["queue", "--thread", THREAD, "--message", "two words"], "ours": [], "window": 0}
+    assert asyncio.run(ts.queue_line(python, THREAD, "refuse")) is False
+    assert asyncio.run(ts.queue_line(tmp_path / "gone", THREAD, "two words")) is False

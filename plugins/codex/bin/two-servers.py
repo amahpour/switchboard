@@ -468,6 +468,8 @@ WAKE_LINE = (
 )
 THREAD_ID = re.compile(r"[0-9a-fA-F-]{36}")
 ANCESTORS = 12  # how far up the process tree Codex is looked for
+# the desktop app has no console, so Windows would open a window for a console program started without this
+NO_WINDOW: int = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def process_of(pid: int) -> tuple[int, Path] | None:
@@ -555,7 +557,7 @@ async def queue_line(codex: Path, sid: str, line: str) -> bool:
         proc = await asyncio.create_subprocess_exec(
             str(codex), "queue", "--thread", sid, "--message", line,
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
-            cwd=Path.home(),
+            cwd=Path.home(), creationflags=NO_WINDOW,
         )  # fmt: skip
     except OSError:
         return False
