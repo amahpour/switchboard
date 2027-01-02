@@ -25,6 +25,11 @@ dependencies = [
     "websockets==17.1",
     "fastmcp==4.0.9",
     "mcp==2.2.0",
+    # not imported here: fastmcp and mcp bring these four, and older ones have security advisories
+    "authlib>=1.9.1",
+    "dnspython>=2.9.2",
+    "joserfc>=1.7.6",
+    "opentelemetry-api>=1.45.2",
     "fido2==2.2.1",
     "cryptography==50.0.1",
     "truststore==0.10.4",

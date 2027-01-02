@@ -79,7 +79,10 @@ def dependencies(out: Path) -> list[str]:
     if export.returncode:
         raise RuntimeError(f"uv could not export uv.lock: {export.stderr.strip()}")
     report = out / "pip-audit.json"
-    tool("pip-audit", "-r", str(requirements), "--no-deps", "--format=json", "--output", str(report))
+    # the list is complete, so pip has nothing to resolve; without --disable-pip, pip-audit still makes a
+    # virtual environment first, and its ensurepip crashes on some Macs
+    flags = ("--no-deps", "--disable-pip", "--format=json")
+    tool("pip-audit", "-r", str(requirements), *flags, "--output", str(report))
     rows = json.loads(report.read_text())["dependencies"]
     advisories = sum(len(row["vulns"]) for row in rows)
     return [

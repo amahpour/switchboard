@@ -3,7 +3,13 @@
 
 from __future__ import annotations
 
+import importlib.util
+import json
+import subprocess
 from pathlib import Path
+from typing import Any
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -33,6 +39,31 @@ def test_local_fast_scan_is_named_in_the_workflow_docs() -> None:
     assert (ROOT / "scripts/security_scan.py").is_file()
     for name in ("CLAUDE.md", ".claude/skills/work-on-an-issue/SKILL.md", "CONTRIBUTING.md"):
         assert command in (ROOT / name).read_text()
+
+
+def test_the_library_scan_needs_no_virtual_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without --disable-pip, pip-audit makes a virtual environment before it reads the pinned list, and on a
+    Mac whose ensurepip crashes the scan ended in a missing pip-audit.json. Fails if the flag goes, or if
+    --no-deps does, which pip-audit needs beside it for a list without hashes."""
+    spec = importlib.util.spec_from_file_location("security_scan", ROOT / "scripts/security_scan.py")
+    assert spec is not None and spec.loader is not None
+    scan = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(scan)
+    asked: list[tuple[str, ...]] = []
+
+    def tool(name: str, *args: str) -> subprocess.CompletedProcess[str]:
+        asked.append((name, *args))
+        row: dict[str, Any] = {"name": "left-pad", "version": "1", "vulns": [{"id": "A"}, {"id": "B"}]}
+        Path(args[args.index("--output") + 1]).write_text(json.dumps({"dependencies": [row]}))
+        return subprocess.CompletedProcess(args, 1, "", "")
+
+    monkeypatch.setattr(scan, "tool", tool)
+    monkeypatch.setattr(scan, "mermaid_osv", lambda out: "Mermaid")
+    assert scan.dependencies(tmp_path)[0] == "pip-audit: 2 advisory/advisories in 1 locked packages"
+    assert len(asked) == 1 and asked[0][0] == "pip-audit"
+    assert {"--disable-pip", "--no-deps"} <= set(asked[0])
 
 
 def test_security_reports_run_after_each_merge_to_main_and_in_no_pull_request() -> None:
