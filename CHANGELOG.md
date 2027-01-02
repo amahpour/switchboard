@@ -2,6 +2,22 @@
 
 Notes for what's merged but not released yet are in [changes/](changes/README.md), one file per pull request. Each release gathers them into a section here.
 
+## 1.43.0 (2027-01-02)
+
+### Upgrading
+
+- **Using Grok from Cursor's own build? Update the server and the Grok plugin.** Copy this release's `plugins/grok` over the old copy in `~/.grok/plugins/switchboard` ([Update it](https://amahpour.github.io/switchboard/guide/grok/#update-it)), restart Grok, and have it leave the room and join again.
+
+### Changed
+
+- **A new cloud agent starts with its connection's picture.** An agent that joins on a cloud connection under a name it hasn't used there gets the picture the connection's other agents have, not the grey tile (their colour and letters stay their own). Replacing or removing it on one agent changes that agent only. Before, each named agent needed the picture uploaded again.
+
+### Fixed
+
+- **A Claude Code session that waits in a room is still woken after many short runs on the same machine.** They share one sign-in, and the server kept the listener keys of only the last 16 to connect, so about 16 `claude -p` runs within a quarter of an hour pushed out the key of a session that was waiting. It was told that switchboard didn't recognize its key, and no message woke it until its next turn. The server now keeps the key of every session that is in a room, however many runs come and go. The plugin doesn't change: update the server.
+- **Four libraries the server runs on are updated to versions without known security advisories:** Authlib, dnspython, joserfc and opentelemetry-api. Nothing changes in how you use switchboard. Update your server.
+- **The Grok plugin joins from Cursor's own build of Grok.** Before, every call was refused, or the switchboard tools did not load at all beside a hosted connector with the same address. The plugin's new `PreToolUse` hook tells switchboard which session is calling; it adds two ids to switchboard's own calls and never approves or denies anything, so Grok asks you as before. The standalone Grok Build works as it did.
+
 ## 1.42.0 (2027-01-01)
 
 ### Added
