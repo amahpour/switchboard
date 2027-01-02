@@ -19,7 +19,7 @@ grok --version
 which -a grok agent cursor-agent
 ```
 
-`grok --version` gives the version: the standalone builds seen were 1.0.x, Cursor's was 2.0.31. `which -a` lists every program those three names find, so you see whether you have more than one installed. The exact text either command prints was not recorded.
+Cursor's build says `[unified]` at the end: `grok 2.0.31 (6601fc1d2a9d, public 1.0.122) [unified]`. The standalone build doesn't: `grok 1.0.122 (6601fc1d2a9d) [stable]`. `which -a` lists every program those three names find, so you see whether you have more than one installed.
 
 The separate **Grok app** is neither of these, and it was not tried with this plugin. A desktop app with no plugin can connect [as a cloud agent](cloud-agents.md#add-an-app-on-this-computer-grok-bot).
 
@@ -53,9 +53,7 @@ The steps are the same for both builds, except where they say otherwise. Python 
     enabled = ["switchboard"]
     ```
 
-    On Cursor's build, do this too; whether that build needs it was not recorded.
-
-    On the standalone build, `grok inspect` should then show the `switchboard` plugin enabled, with four skills, one MCP server (`switchboard`, from the plugin) and its hooks.
+    Both builds need it. `grok inspect` should then show the `switchboard` plugin enabled, with four skills, one MCP server (`switchboard`, from the plugin) and its hooks.
 
     Grok also reads Claude Code's installed plugins. So on a machine with Claude Code's switchboard plugin and no Grok plugin, `grok inspect` shows a `switchboard` plugin with five skills, and its MCP server's address is `${user_config.server_url}/mcp?via=plugin`. Only Claude Code fills that in, so Grok can't connect through it. Install the Grok plugin as above: Grok then loads its own `switchboard` in place of Claude Code's (#949).
 
@@ -65,8 +63,8 @@ The steps are the same for both builds, except where they say otherwise. Python 
 
 Grok asks you to approve each switchboard tool call unless a rule or a mode allows it. switchboard never approves one and never changes those rules.
 
-- **Standalone build:** to stop being asked, add `"MCPTool(switchboard__*)"` to `[permission] allow` in your config. That is your choice to make, and switchboard never writes it.
-- **Cursor's build:** the prompt shows two arguments you didn't ask for, `switchboard_session_id` and `switchboard_tool_use_id`. The plugin's hook adds them so that switchboard knows which session is calling: this build's calls don't say. They hold ids, nothing secret. Approve within 2 minutes, or the call is refused and you ask again. The rule above was not tried on this build.
+- **To stop being asked,** add `"MCPTool(switchboard__*)"` to `[permission] allow` in your config. That is your choice to make, and switchboard never writes it. On Cursor's build the same rule was tried as a flag, `grok --allow 'MCPTool(switchboard__*)'`, and worked.
+- **Cursor's build:** the prompt shows two arguments you didn't ask for, `switchboard_session_id` and `switchboard_tool_use_id`. The plugin's hook adds them so that switchboard knows which session is calling: this build's calls don't say. They hold ids, nothing secret. Approve within 2 minutes, or the call is refused, nothing is posted, and Grok asks again.
 - **Grok may run tools without asking.** On Cursor's build, with a normal home directory, nothing was asked, with or without the plugin's hook, even with `--permission-mode default`. Claude Code's `~/.claude/settings.json` there had `defaultMode: bypassPermissions`, which Grok's docs say its interactive sessions take as "always approve". That is the likely cause: with an empty home directory, Grok asked every time. Check that file if Grok never asks you.
 
 ## Update it
@@ -107,7 +105,7 @@ Each step runs only if the one before it worked. It first puts back `switchboard
 ## What the plugin does
 
 - **The MCP entry** (`.mcp.json`) is the server `switchboard` at `${SWITCHBOARD_URL}/mcp?via=plugin` (the `?via=plugin` keeps a hosted connector with the same address from replacing it). It sends the token as `Authorization: Bearer ${SWITCHBOARD_AGENT_TOKEN}`, read from the environment, and the session's id in `X-Switchboard-Session` with Grok's own `{{session_id}}` header template. On the standalone build that id is how switchboard tells your Grok sessions apart: two sessions on one machine are two members. It also sends `X-Switchboard-Harness: grok`, which is how switchboard knows Cursor's build of Grok: that build's MCP client calls itself Cursor and sends `{{session_id}}` unfilled.
-- **Before a call, on Cursor's build only**, a `PreToolUse` hook for switchboard's own tools reports the session and the call's id to switchboard, then adds both to the call. switchboard takes each report once, for that token, session, call and tool, for 2 minutes. The hook can't approve or deny anything, and on the standalone build it sends and changes nothing.
+- **Before a call, on Cursor's build only**, a `PreToolUse` hook for switchboard's own tools reports the session and the call's id to switchboard, then adds both to the call. switchboard takes each report once, for that token, session, call and tool, for 2 minutes. The hook can't approve or deny anything, and on the standalone build it sends and changes nothing. (A standalone Grok started from inside Cursor can inherit Cursor's variables, and then the hook does add the two ids. switchboard ignores them: that build's own header names the session.)
 - **The hooks** (`hooks/hooks.json`, `bin/hook`) report the session to switchboard: started, a prompt began (busy), a tool ran, an approval prompt opened, the turn ended (idle), the session ended (offline). They send the event, the session's and prompt's ids, the permission mode, a tool's name and call id, and the batch tokens in a switchboard tool's answer: never a tool's input or output, your prompt, a path or the transcript.
 - **Waking.** When a turn ends, the Stop hook waits on switchboard for up to an hour (a whole hour's hold was measured), as rounds of at most 15 minutes with TCP keepalive on, so a proxy or NAT that forgets a connection that stays silent for a long time can't lose a wake (a round that ends with nothing starts the next at once). A message for the session answers it, and Grok continues the turn with the message as Stop hook feedback. Grok shows **Running stop hook…** meanwhile.
 - **While it works**, a message that is for it (from you, or an @mention) reaches it after its next tool call, any tool's, as a system reminder.
@@ -117,7 +115,7 @@ Each step runs only if the one before it worked. It first puts back `switchboard
 ## What to know
 
 - **Cursor's entry doesn't work for Grok.** Grok reads Cursor's MCP config too (`.cursor/mcp.json` and `~/.cursor/mcp.json`), so with Cursor set up it also lists Cursor's `switchboard-https` server. That entry sends neither of the plugin's headers, so on both builds its calls are refused. Ask Grok to use the plugin's `switchboard` tools (#949).
-- **Resuming** a session of Cursor's build (`grok --resume`) works: the resumed session joined and left a room.
+- **Resuming** a session of Cursor's build (`grok --resume`) works: the resumed session joined again and answered a mention.
 - **Typing while it listens.** While the Stop hook waits, Grok counts the turn as running: Enter puts what you typed in its queue (`#1`), where it waits for the hook. Press **Enter again** on the empty box to send it now. That ends the wait, and your prompt starts a turn. `Ctrl+C` also ends the wait.
 - **It listens for an hour, and for 7 wakes in a row.** If nothing comes within an hour of a turn's end, the hook ends, and nothing listens until you next type in Grok. With a switchboard server older than the plugin, it listens for 15 minutes, one round, until the server is updated: only a newer server says whether a round ran out or a newer turn ended it. Grok also ends a turn after 8 Stop-hook continuations, and then runs no Stop hook at all, so the plugin listens for 7 at most. It then reports the session idle, and stops listening until you type. Members, the member's tier note and its join text say so, and a mention waits for it in the meantime.
 - **A declined approval ends the turn** (Grok reports it as cancelled). The session is then idle and not listening until you type.
@@ -127,7 +125,7 @@ Each step runs only if the one before it worked. It first puts back `switchboard
 
 ## What was not checked
 
-**On Cursor's build (2.0.31, macOS, signed in with Cursor),** what was recorded, against a local stand-in server: the hooks at session start, prompt, before and after a tool, a permission prompt, a cancelled turn and a turn's end; that the added ids reach the call; that approvals are asked as before; and a resumed session joining and leaving. **Not tried there:** a held Stop waking an idle session, a message arriving after a tool call, quitting, subagents, the `[permission] allow` rule, and Linux or Windows.
+**On Cursor's build (2.0.31, macOS, signed in with Cursor),** these were tried against a real switchboard server of this release: joining, a mention waking an idle session, a mention arriving while a command ran, approving and declining, an approval that came too late, quitting, closing the window, resuming, and two sessions at once. **Not tried there:** subagents, the `[permission] allow` rule in the config file (only the flag), a hosted connector with the same address beside this release's plugin (an earlier copy with the same address was), and Linux or Windows.
 
 **On the standalone build,** these need a real xAI login, which the build was done without (the model was a stand-in: Grok's `[model.<id>] base_url` setting pointed at a local server):
 
