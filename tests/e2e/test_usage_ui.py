@@ -335,6 +335,8 @@ def test_usage_shows_how_reviews_went(ui: UI, reviewed: InProcBroker, mode: str)
         page.locator("#rooms-toggle").click()
     page.locator("#usage-nav").click()
     expect(page.locator("#room-title")).to_have_text("Usage")
+    # the page opens on Today, and just after midnight the board's events, minutes old, are yesterday's
+    page.locator('.usage-switch-btn[data-period="week"]').click()
     row = page.locator("#usage-reviews li")
     expect(row).to_have_count(1)
     expect(row).to_contain_text("rev-1")
