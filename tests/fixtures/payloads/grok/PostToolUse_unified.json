@@ -1,0 +1,50 @@
+{
+  "_source": "grok 2.0.31, Cursor's unified build, macOS, signed in with Cursor; a local stand-in server. Shortened in the recording and made up here at full length: the ids. Stand-ins, their values not recorded: cwd, workspaceRoot, timestamp, transcriptPath. The camelCase copies beside the snake_case keys are as the recording describes them; recorded when the server listed Cursor's tool names to this client, hence switchboard_who: with rule 3 of \u00a749.15 the tool is switchboard__who; <text> stands for text the recording left out",
+  "_unverified": false,
+  "hookEventName": "post_tool_use",
+  "hook_event_name": "PostToolUse",
+  "cwd": "/ws",
+  "workspaceRoot": "/ws",
+  "timestamp": "2027-01-01T00:00:00.000000000+00:00",
+  "transcriptPath": "/grok-home/sessions/%2Fws/00000000-0000-4000-8000-0000000b2001/updates.jsonl",
+  "session_id": "00000000-0000-4000-8000-0000000b2001",
+  "sessionId": "00000000-0000-4000-8000-0000000b2001",
+  "permission_mode": "default",
+  "permissionMode": "default",
+  "tool_name": "switchboard__switchboard_who",
+  "toolName": "switchboard__switchboard_who",
+  "tool_input": {
+    "tool_name": "switchboard__switchboard_who",
+    "tool_input": {
+      "room": "x",
+      "switchboard_session_id": "00000000-0000-4000-8000-0000000b2001",
+      "switchboard_tool_use_id": "call-00000000-0000-4000-8000-0000000b2005-1\nfc_00000000-0000-4000-8000-0000000b2006_0"
+    }
+  },
+  "toolInput": {
+    "tool_name": "switchboard__switchboard_who",
+    "tool_input": {
+      "room": "x",
+      "switchboard_session_id": "00000000-0000-4000-8000-0000000b2001",
+      "switchboard_tool_use_id": "call-00000000-0000-4000-8000-0000000b2005-1\nfc_00000000-0000-4000-8000-0000000b2006_0"
+    }
+  },
+  "tool_response": {
+    "success": {
+      "content": [
+        {
+          "text": {
+            "text": "<text>"
+          }
+        }
+      ],
+      "structuredContent": {
+        "result": "<text>"
+      }
+    }
+  },
+  "tool_use_id": "call-00000000-0000-4000-8000-0000000b2005-1\nfc_00000000-0000-4000-8000-0000000b2006_0",
+  "toolUseId": "call-00000000-0000-4000-8000-0000000b2005-1\nfc_00000000-0000-4000-8000-0000000b2006_0",
+  "duration_ms": 1276,
+  "isBackgrounded": false
+}

@@ -12,9 +12,14 @@ It reports the session's status to the broker at ``/mcp/event`` and prints only 
   and fires no Stop for the last one, so this listens for 7 at most; then it reports a plain Stop and the
   session is idle and not listening until its person types.
 
-It prints nothing else, ever: no permission decision, and no output at all for an event that could carry
-one. Grok's ``PreToolUse`` and ``PermissionDenied`` are not registered: only Codex's and Devin's plugins
-register a hook for a permission event (§49.9). A permission prompt (``Notification``) is only reported,
+- before a call of one of switchboard's tools (``PreToolUse``), and only in Cursor's own build of Grok,
+  whose calls name no session: it reports the session, the call's id and the tool's name to
+  ``/mcp/pretool`` and prints ``hookSpecificOutput.updatedInput``, Grok's own input with those two ids
+  added. Never a ``permissionDecision``, and nothing of the server's answer: Grok's approval is as it was.
+  In the standalone build, whose calls name their session, it sends and prints nothing.
+
+It prints nothing else, ever: nothing that approves or denies a call. ``PermissionDenied`` is not
+registered: only Codex's and Devin's plugins register a hook for a permission event (§49.9). A permission prompt (``Notification``) is only reported,
 and a declined one ends the turn with ``StopCancelled``, which is. It never reports a subagent's hook (Grok
 gives a subagent its own session id and a ``subagentType``), nor the observe-only Stop at session end.
 
@@ -50,7 +55,7 @@ TOKEN = re.compile(r"yk:b\d{1,12}\.[0-9a-f]{8}")
 MAX_TOKENS = 20
 OWN_TOOL = "switchboard__"  # how Grok names the tools of the plugin's server (``<server>__<tool>``)
 ID_MAX = 128  # an id or a tool's name longer than this is not relayed (the broker takes no more)
-# the events this script reports, by Grok's name for them (``hook_event_name``)
+# the events this script reports to /mcp/event, by Grok's name for them (``hook_event_name``)
 EVENTS = frozenset(
     {
         "SessionStart",
@@ -72,6 +77,9 @@ MIN_ROUND_S = 10  # the broker holds a round 5 s less than asked and takes no le
 KEEPALIVE_S = 60  # TCP keepalive: the first probe after this much silence, then one this often
 MAX_WAKES = 7  # Grok allows 8 Stop blocks in one turn and fires no Stop after the 8th
 REPORT_TIMEOUT = 4  # under the 5 s hooks.json gives every other event
+PRETOOL_TIMEOUT = 8  # under the 10 s hooks.json gives the hook before a call
+# how only Cursor's own build of Grok names variables it gives a plugin's hook (recorded, 2.0.31, §49.15)
+UNIFIED_BUILD = "AGENT_HOST_DAEMON_"
 RETRY_STATUSES = (429, 500, 502, 503, 504, 520, 521, 522, 523, 524)
 OUTAGE_LIMIT_S = 120
 INPUT_MAX = 1024 * 1024  # a hook's stdin past this is not read as an event
@@ -158,8 +166,8 @@ def opener():
     return o
 
 
-def send(body, timeout, retry_stop=False, info=None):
-    """POST one report to ``/mcp/event`` and return the broker's JSON answer, or None. Only https, or http to
+def send(body, timeout, retry_stop=False, info=None, path="/mcp/event"):
+    """POST one report to ``path`` and return the broker's JSON answer, or None. Only https, or http to
     this machine, and only with a token: the token is never sent anywhere else. ``info``, when given, gets how
     a held Stop ended (``X-Switchboard-Park``), or None from a broker that doesn't say."""
     base = os.environ.get("SWITCHBOARD_URL", "").rstrip("/")
@@ -175,7 +183,7 @@ def send(body, timeout, retry_stop=False, info=None):
     if version:
         headers["X-Switchboard-Plugin-Version"] = version
     req = urllib.request.Request(
-        base + "/mcp/event", data=json.dumps(body).encode(), headers=headers, method="POST"
+        base + path, data=json.dumps(body).encode(), headers=headers, method="POST"
     )
     try:
         with opener().open(req, timeout=timeout) as response:
@@ -288,6 +296,36 @@ def batch_tokens(value):
     return list(dict.fromkeys(found))[:MAX_TOKENS]
 
 
+def before_call(p, sid):
+    """Cursor's build of Grok only: name the session of a switchboard tool's call, which nothing in the call
+    does. Report it, then print Grok's own input with the two ids added to the tool's arguments (the inner
+    ``tool_input``: Grok drops ids put beside it). Nothing else is printed, and no decision: a report that
+    failed, or an input that is cut short or shaped otherwise, prints nothing, so the call goes on as it was
+    and the broker refuses it."""
+    if not any(name.startswith(UNIFIED_BUILD) for name in os.environ):
+        return  # the standalone build: its MCP header names the session, so nothing is sent or changed
+    tool, use, outer = short(p.get("tool_name")), short(p.get("tool_use_id")), p.get("tool_input")
+    if tool is None or use is None or not tool.startswith(OWN_TOOL):
+        return
+    if p.get("toolInputTruncated") not in (None, False) or not isinstance(outer, dict):
+        return  # a cut input written back would change the call
+    inner = outer.get("tool_input")
+    if outer.get("tool_name") != tool or not isinstance(inner, dict):
+        return
+    body = {
+        "harness": "grok",
+        "event": "PreToolUse",
+        "session_id": sid,
+        "tool_use_id": use,
+        "tool_name": tool[len(OWN_TOOL) :],
+    }
+    if send(body, PRETOOL_TIMEOUT, path="/mcp/pretool") != {}:
+        return
+    ids = {"switchboard_session_id": sid, "switchboard_tool_use_id": use}
+    answer = {"hookEventName": "PreToolUse", "updatedInput": {**outer, "tool_input": {**inner, **ids}}}
+    print(json.dumps({"hookSpecificOutput": answer}))
+
+
 def wakes_file(sid):
     """Where this session's count of wakes in its current turn is kept: Grok's data directory for the plugin,
     one small file a session, named by a hash so no id reaches a path."""
@@ -369,12 +407,15 @@ def main():
     if not isinstance(p, dict):
         return
     event = p.get("hook_event_name")
-    if event not in EVENTS:
+    if event not in EVENTS and event != "PreToolUse":
         return
     if "subagentType" in p or "subagentId" in p or "subagent_type" in p:
         return  # a subagent's hook: it is not in the room, and nothing it does is the session's
     sid = short(p.get("session_id")) or short(p.get("sessionId"))
     if sid is None:
+        return
+    if event == "PreToolUse":
+        before_call(p, sid)
         return
     reason = p.get("reason")
     if event == "Stop" and reason in ("shutdown", "channel_closed"):

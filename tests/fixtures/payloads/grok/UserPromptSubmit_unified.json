@@ -1,0 +1,15 @@
+{
+  "_source": "grok 2.0.31, Cursor's unified build, macOS, signed in with Cursor; a local stand-in server. Shortened in the recording and made up here at full length: the ids. Stand-ins, their values not recorded: cwd, workspaceRoot, timestamp, transcriptPath. The camelCase copies beside the snake_case keys are as the recording describes them; <text> stands for text the recording left out",
+  "_unverified": false,
+  "hookEventName": "user_prompt_submit",
+  "hook_event_name": "UserPromptSubmit",
+  "cwd": "/ws",
+  "workspaceRoot": "/ws",
+  "timestamp": "2027-01-01T00:00:00.000000000+00:00",
+  "session_id": "00000000-0000-4000-8000-0000000b2001",
+  "sessionId": "00000000-0000-4000-8000-0000000b2001",
+  "permission_mode": "default",
+  "permissionMode": "default",
+  "promptId": "00000000-0000-4000-8000-0000000b2003",
+  "prompt": "<text>"
+}
